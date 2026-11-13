@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-07
+
+### Added
+- **Requirement 360° hub.** A relationship panel on the requirement detail page tying the
+  requirement to its test cases, defects, documents, comments, version history, and chat.
+- **Deep-copy test suites.** Clone a suite with its sections, cases, and steps in a single
+  operation, with a warning when cases move; delete is no longer offered while a suite
+  still holds cases or sections.
+- **DeepSeek AI provider.** DeepSeek is now selectable alongside the existing providers.
+- Test plans scope their runs to the plan's linked requirement test cases.
+- Reports: a redesigned quality-trend chart and collapsible report sections.
+- User management: surface the invitation link after inviting so it can be shared.
+- Feature guards can resolve a project from entity ids and require any-of a feature set.
+- A shared URL-state helper standardizes list filters, sorting, and paging across pages.
+- Shared clipboard and date/time formatting utilities for the frontend.
+
+### Changed
+- Removed two traceability endpoints that always returned HTTP 500.
+- Dropped the unused `test_case_ids` field from the test-suite type.
+- Completed `en`/`ar`/`fa` translations and digit/date localization, with RTL and
+  responsive-layout polish across docs, defects, projects, reports, requirements,
+  suites, test cases, and user management.
+- `.gitignore` now ignores SQLite shared-memory and WAL sidecar files.
+
+### Fixed
+- **Docs Hub:** stop the editor racing its own autosave, guard list requests against
+  out-of-order responses, page revision history instead of returning every body, export
+  whole spaces instead of truncating at 500 docs, clamp imported front-matter and bound
+  folder nesting, retry colliding version numbers, drop requirement links invalidated by a
+  cross-project move, stop identical feedback reopening resolved items, never default a
+  failed share load to private, explain revoked/expired public links, confirm before
+  discarding a release-notes draft, and remove stale previews and stray submits from the
+  convert dialog.
+- **Test suites & cases:** idempotent sanitizing, corrected counts and section scoping,
+  fixed detail loading, sequence links, bulk delete and section i18n, corrected list
+  permissions, create flow and navigation guards, purge soft-deleted cases so a suite can
+  be deleted, load a suite's full case list, allow clearing `section_id` when moving a
+  case, and sync the case form with the backend.
+- **Dashboard & analytics:** scope global stats to accessible projects, label stat cards
+  with the totals they show, correct activity navigation targets, make activity rows
+  keyboard accessible, hide zeroed metrics while loading or on error, rank the latest
+  result by execution time, require zero failures and full execution for release
+  readiness, and index legacy reference tokens once.
+- **Custom fields:** enforce the feature flag with correct error handling, delete stored
+  values with their owning entity, validate definition writes against stored project
+  state, enforce one value per entity, share definition validators between create and
+  update, stop escaping input on write, and align frontend types with the engine.
+- **Defects, requirements & assets:** validate linked entities as objects, verify a defect
+  belongs to its project before deletion, repair defect list bugs, localize defect pages
+  and harden forms, correct requirement test-case sequencing, history scope and
+  permissions, stop asset-health detection resurrecting resolved debt, harden bulk
+  actions, and repair Ask-AI share/list bugs and retrieval.
+- **Frontend:** add tab semantics and keyboard navigation to the Tabs primitive, route doc
+  API errors through the shared formatter, fix user-management edit controls and table
+  load states, and translate the blocker panel and remaining UI copy.
+
+### Security
+- Reject refresh tokens presented as bearer credentials.
+- Scope schedules, executions, traceability, and notifications to readable projects.
+- Stop mass-assignment and cross-project links in traceability.
+- Enforce docs share scope, public-link tokens, grant expiry, the `doc_hub` toggle on
+  every document route, space authorization on reorder, and review-gate checks (including
+  reviewer self-approval).
+- Bound the decompressed size of requirement feature-file zips.
+- Stop webhooks following redirects on delivery.
+- Key rate limiting on the socket peer and reclaim expired buckets.
+- Require admin to read a single system-setting.
+- End existing sessions when a user changes their own password and clear cached user data
+  when a session ends.
+- Refuse user deletion instead of destroying records, and harden admin profile updates.
+- Deliver invitation tokens and harden invitation acceptance.
+
+## [0.6.0] - 2026-09-23
+
 ### Added
 - **Installation Guide.** A dedicated [docs/INSTALLATION.md](docs/INSTALLATION.md) covering
   prerequisites, scripted and manual setup, the first-run setup wizard, database options,
@@ -361,7 +435,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial release of TestMona: projects, requirements, test cases, suites, runs,
   defects, milestones, and reports.
 
-[Unreleased]: https://github.com/pricyproject/testmona/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/pricyproject/testmona/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/pricyproject/testmona/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/pricyproject/testmona/compare/v0.5.10...v0.6.0
+[0.5.9]: https://github.com/pricyproject/testmona/compare/v0.5.8...v0.5.9
 [0.5.5]: https://github.com/pricyproject/testmona/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/pricyproject/testmona/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/pricyproject/testmona/compare/v0.5.2...v0.5.3
