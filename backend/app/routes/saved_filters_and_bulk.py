@@ -281,6 +281,7 @@ def register_saved_filters_and_bulk_routes(app) -> None:
         # ``project_id`` — its project is derived through the parent test
         # suite. Load the suite too so we can scope the move properly.
         target_section_project_id: Optional[int] = None
+        target_section_suite_id: Optional[int] = None
         if payload.section_id is not None:
             section_row = (
                 db.query(models.TestCaseSection, models.TestSuite)
@@ -291,6 +292,9 @@ def register_saved_filters_and_bulk_routes(app) -> None:
             if section_row is None:
                 raise HTTPException(status_code=404, detail="Target section not found")
             target_section_project_id = section_row[1].project_id
+            # Keep the placement consistent with the single-case move: a case in
+            # a section must also belong to that section's suite.
+            target_section_suite_id = section_row[0].test_suite_id
 
         # Test-case tags are normalized Tag rows; payloads carry name lists.
         add_tags = payload.add_tags or []
@@ -331,6 +335,8 @@ def register_saved_filters_and_bulk_routes(app) -> None:
                 case.test_type = payload.test_type
             if payload.section_id is not None:
                 case.section_id = payload.section_id
+                if target_section_suite_id is not None:
+                    case.test_suite_id = target_section_suite_id
 
             tags_changed = False
             if payload.tags is not None:

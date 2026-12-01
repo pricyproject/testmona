@@ -38,6 +38,9 @@ interface Props {
   projectId: number | null;
   priorityOptions: PriorityOption[];
   testTypeOptions?: PriorityOption[];
+  /** Offer the section field only when every selected case belongs to a section. */
+  allowSectionChange?: boolean;
+  sectionOptions?: PriorityOption[];
   onApplied: (result: { updated: number; skipped_ids: number[] }) => void;
 }
 
@@ -48,11 +51,14 @@ export function BulkEditTestCasesDialog({
   projectId,
   priorityOptions,
   testTypeOptions,
+  allowSectionChange = false,
+  sectionOptions = [],
   onApplied,
 }: Props) {
   const { t } = useTranslation();
   const { toast } = useToast();
 
+  const [section, setSection] = useState(UNCHANGED);
   const [priority, setPriority] = useState(UNCHANGED);
   const [status, setStatus] = useState(UNCHANGED);
   const [testType, setTestType] = useState(UNCHANGED);
@@ -63,6 +69,7 @@ export function BulkEditTestCasesDialog({
   useEffect(() => {
     if (!open) {
       // Reset fields when the dialog closes so the next open starts clean.
+      setSection(UNCHANGED);
       setPriority(UNCHANGED);
       setStatus(UNCHANGED);
       setTestType(UNCHANGED);
@@ -85,6 +92,18 @@ export function BulkEditTestCasesDialog({
 
   const handleApply = async () => {
     const payload: Parameters<typeof bulkAPI.testCases>[0] = { ids };
+    if (allowSectionChange && section !== UNCHANGED) {
+      const sectionId = Number(section);
+      if (!Number.isInteger(sectionId) || sectionId <= 0) {
+        toast({
+          title: t('error'),
+          description: t('bulkEditFailed'),
+          variant: 'destructive',
+        });
+        return;
+      }
+      payload.section_id = sectionId;
+    }
     if (priority !== UNCHANGED) payload.priority = priority;
     if (status !== UNCHANGED) payload.status = status;
     if (testType !== UNCHANGED) payload.test_type = testType;
@@ -137,6 +156,21 @@ export function BulkEditTestCasesDialog({
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          {allowSectionChange && (
+            <div className="space-y-2">
+              <Label>{t('section')}</Label>
+              <Select value={section} onValueChange={setSection}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={UNCHANGED}>{t('bulkUnchanged')}</SelectItem>
+                  {sectionOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
           <div className="space-y-2">
             <Label>{t('priority')}</Label>
             <Select value={priority} onValueChange={setPriority}>

@@ -939,6 +939,41 @@ export function TestCases() {
     return options;
   };
 
+  // Flat section choices for the bulk-edit dialog (indentation mirrors the
+  // section picker used by the single-case move dialog).
+  const flattenSectionOptions = (sections: Section[], level: number = 0): { value: string; label: string }[] =>
+    sections.flatMap((section) => [
+      {
+        value: section.id,
+        label: `${'　'.repeat(level)}${section.name}`,
+      },
+      ...flattenSectionOptions(section.children || [], level + 1),
+    ]);
+
+  // Fetched hierarchy is stable between reloads, so the flattened option list
+  // (and its indentation labels) only needs rebuilding when sections change.
+  const bulkSectionOptions = useMemo(
+    () => flattenSectionOptions(mockSections),
+    [mockSections],
+  );
+
+  // Section reassignment is only offered when every selected case already lives
+  // in a section. One pass over the loaded cases keeps this O(n) instead of
+  // scanning the list once per selected id.
+  const canBulkChangeSection = () => {
+    if (selectedTestCases.length === 0 || mockSections.length === 0) return false;
+
+    const selectedIds = new Set(selectedTestCases);
+    let matched = 0;
+    for (const testCase of apiTestCases) {
+      if (!selectedIds.has(testCase.id)) continue;
+      if (testCase.section_id == null) return false;
+      matched += 1;
+      if (matched === selectedIds.size) return true;
+    }
+    return false;
+  };
+
   const generateDestinationOptions = (): React.ReactElement[] => {
     if (testSuites.length === 0) {
       return [];
@@ -4895,10 +4930,14 @@ export function TestCases() {
           value: tt,
           label: testTypeOptions.find((o) => o.value === tt)?.label || tt.charAt(0).toUpperCase() + tt.slice(1),
         }))}
+        allowSectionChange={canBulkChangeSection()}
+        sectionOptions={bulkSectionOptions}
         onApplied={() => {
           // Refresh the list so updated rows reflect the new values, and
           // clear the selection so users don't immediately re-apply.
           loadTestCases();
+          // Section counts in the sidebar change when a move was applied.
+          loadSections();
           setSelectedTestCases([]);
         }}
       />
