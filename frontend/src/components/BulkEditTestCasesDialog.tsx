@@ -38,7 +38,7 @@ interface Props {
   projectId: number | null;
   priorityOptions: PriorityOption[];
   testTypeOptions?: PriorityOption[];
-  /** Offer the section field only when every selected case belongs to a section. */
+  /** Show the section field when the project has sections to move into. */
   allowSectionChange?: boolean;
   sectionOptions?: PriorityOption[];
   onApplied: (result: { updated: number; skipped_ids: number[] }) => void;

@@ -952,27 +952,11 @@ export function TestCases() {
 
   // Fetched hierarchy is stable between reloads, so the flattened option list
   // (and its indentation labels) only needs rebuilding when sections change.
+  // Offer it for every selection — unsectioned cases are valid sources too.
   const bulkSectionOptions = useMemo(
     () => flattenSectionOptions(mockSections),
     [mockSections],
   );
-
-  // Section reassignment is only offered when every selected case already lives
-  // in a section. One pass over the loaded cases keeps this O(n) instead of
-  // scanning the list once per selected id.
-  const canBulkChangeSection = () => {
-    if (selectedTestCases.length === 0 || mockSections.length === 0) return false;
-
-    const selectedIds = new Set(selectedTestCases);
-    let matched = 0;
-    for (const testCase of apiTestCases) {
-      if (!selectedIds.has(testCase.id)) continue;
-      if (testCase.section_id == null) return false;
-      matched += 1;
-      if (matched === selectedIds.size) return true;
-    }
-    return false;
-  };
 
   const generateDestinationOptions = (): React.ReactElement[] => {
     if (testSuites.length === 0) {
@@ -4930,7 +4914,7 @@ export function TestCases() {
           value: tt,
           label: testTypeOptions.find((o) => o.value === tt)?.label || tt.charAt(0).toUpperCase() + tt.slice(1),
         }))}
-        allowSectionChange={canBulkChangeSection()}
+        allowSectionChange={bulkSectionOptions.length > 0}
         sectionOptions={bulkSectionOptions}
         onApplied={() => {
           // Refresh the list so updated rows reflect the new values, and
