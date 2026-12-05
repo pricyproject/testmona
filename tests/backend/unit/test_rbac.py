@@ -275,7 +275,7 @@ def test_tester_role_permission_set():
     from app.models import Role
     from app.rbac import ROLE_PERMISSIONS
 
-    assert ROLE_PERMISSIONS[Role.TESTER] == {"read", "write", "execute", "delete"}
+    assert ROLE_PERMISSIONS[Role.TESTER] == {"read", "write", "execute", "delete", "import_export"}
     assert "manage_projects" not in ROLE_PERMISSIONS[Role.TESTER]
 
 

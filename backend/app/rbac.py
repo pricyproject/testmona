@@ -112,9 +112,9 @@ def enforce_viewer_read_only(
 
 
 ROLE_PERMISSIONS = {
-    Role.ADMIN: {"read", "write", "delete", "execute", "manage_users", "manage_projects"},
-    Role.MANAGER: {"read", "write", "delete", "execute", "manage_projects"},
-    Role.TESTER: {"read", "write", "execute", "delete"},
+    Role.ADMIN: {"read", "write", "delete", "execute", "manage_users", "manage_projects", "import_export"},
+    Role.MANAGER: {"read", "write", "delete", "execute", "manage_projects", "import_export"},
+    Role.TESTER: {"read", "write", "execute", "delete", "import_export"},
     Role.VIEWER: {"read"},
 }
 
@@ -303,6 +303,23 @@ def can_manage_project(user: User, project_id: int, db: Session) -> bool:
 def can_assign_users(user: User, project_id: int, db: Session) -> bool:
     """Check if user can assign other users to a project"""
     return can_manage_project(user, project_id, db)
+
+
+def can_import_export_projects(user: User, db: Session) -> bool:
+    """Whether the user may import/export projects (with their test cases).
+
+    Allowed for anyone with the global ``import_export`` permission (admin,
+    manager, tester, superuser) **and** for a globally read-only user who was
+    elevated to tester/manager in at least one project. Project export is still
+    scoped to the projects the user can actually access, so an elevated user only
+    ever exports their own projects.
+    """
+    if has_global_permission(user, "import_export"):
+        return True
+    return any(
+        has_permission(user, "import_export", entry["project"].id, db)
+        for entry in get_user_projects(user, db)
+    )
 
 
 def get_user_projects(user: User, db: Session):

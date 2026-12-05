@@ -141,14 +141,23 @@ export function Projects() {
   const [isImporting, setIsImporting] = useState(false);
   const [validationResult, setValidationResult] = useState<any>(null);
 
-  // Check if user has admin/manager role
+  // Import/export of projects (including their test cases) is available to
+  // admin, manager, and tester roles, plus any reader elevated to tester in at
+  // least one project. Viewers stay read-only.
   const userRole = normalizeRole(user?.role);
-  const canImportExport = isAdminUser(user) || userRole === USER_ROLES.MANAGER;
+  const { permissions } = usePermissions();
+  const canImportExport =
+    isAdminUser(user) ||
+    userRole === USER_ROLES.MANAGER ||
+    userRole === USER_ROLES.TESTER ||
+    Boolean(permissions?.global?.includes('import_export')) ||
+    Object.values(permissions?.projects ?? {}).some((perms) =>
+      perms.includes('import_export'),
+    );
 
   // Deleting/managing a project is a manager+/owner action. Use the server's
   // effective permission map so a project owner (incl. an elevated tester) keeps
   // the control while a plain tester does not. Global admin/manager always can.
-  const { permissions } = usePermissions();
   const canManageProjectById = (projectId: number) =>
     isAdminUser(user) ||
     userRole === USER_ROLES.MANAGER ||

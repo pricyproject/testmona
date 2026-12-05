@@ -67,17 +67,16 @@ async def import_projects(
 ):
     """
     Import project(s) from JSON or CSV file
-    Only accessible by admin and manager roles
+    Accessible to admin, manager, and tester roles
 
     When `selected_rows` is provided, only those 1-based row numbers are imported;
     this lets the import-preview row selection actually take effect.
     """
     # Check role-based access control
-    user_role = str(current_user.role).upper()
-    if user_role not in ["ADMIN", "MANAGER"]:
+    if not rbac.can_import_export_projects(current_user, db):
         raise HTTPException(
             status_code=403,
-            detail="Only admin and manager roles can import projects"
+            detail="Only admin, manager, and tester roles can import projects"
         )
 
     # Validate merge strategy
@@ -213,6 +212,10 @@ async def _perform_import(
                 if project_status not in valid_statuses:
                     project_status = 'active'
                 owner_id = project_data.get('owner_id', current_user.id) if project_data.get('owner_id') else current_user.id
+                # Testers who can import cannot reassign ownership; they may only
+                # import as themselves. Admin/manager keep the owner override.
+                if not rbac.has_global_permission(current_user, "manage_projects"):
+                    owner_id = current_user.id
 
                 if not project_name:
                     errors.append(f"Row {row_num}: Missing required field 'name'")
@@ -317,6 +320,8 @@ async def _perform_import(
                 if project_status not in valid_statuses:
                     project_status = 'active'
                 owner_id = project_data.get('owner_id', current_user.id)
+                if not rbac.has_global_permission(current_user, "manage_projects"):
+                    owner_id = current_user.id
 
                 if not project_name:
                     errors.append(f"Row {row_num}: Missing required field 'name'")

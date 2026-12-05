@@ -112,7 +112,7 @@ async def export_projects(
 ):
     """
     Export project(s) to JSON or CSV format with customization options
-    Only accessible by admin and manager roles
+    Accessible to admin, manager, and tester roles
 
     Parameters:
     - project_id: Optional project ID to export specific project
@@ -122,11 +122,10 @@ async def export_projects(
     - status_filter: Filter projects by status (e.g., 'active', 'archived')
     """
     # Check role-based access control
-    user_role = str(current_user.role).upper()
-    if user_role not in ["ADMIN", "MANAGER"]:
+    if not rbac.can_import_export_projects(current_user, db):
         raise HTTPException(
             status_code=403,
-            detail="Only admin and manager roles can export projects"
+            detail="Only admin, manager, and tester roles can export projects"
         )
 
     if format.lower() not in ["json", "csv"]:

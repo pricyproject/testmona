@@ -64,14 +64,13 @@ def get_project_import_template(
 ):
     """
     Get project import template
-    Only accessible by admin and manager roles
+    Accessible to admin, manager, and tester roles
     """
     # Check role-based access control
-    user_role = str(current_user.role).upper()
-    if user_role not in ["ADMIN", "MANAGER"]:
+    if not rbac.can_import_export_projects(current_user, db):
         raise HTTPException(
             status_code=403,
-            detail="Only admin and manager roles can access project import template"
+            detail="Only admin, manager, and tester roles can access project import template"
         )
 
     if format.lower() == "json":
@@ -115,14 +114,13 @@ async def validate_project_import(
     """
     Validate project import file without actually importing
     Returns detailed row-by-row validation with preview data
-    Only accessible by admin and manager roles
+    Accessible to admin, manager, and tester roles
     """
     # Check role-based access control
-    user_role = str(current_user.role).upper()
-    if user_role not in ["ADMIN", "MANAGER"]:
+    if not rbac.can_import_export_projects(current_user, db):
         raise HTTPException(
             status_code=403,
-            detail="Only admin and manager roles can validate project imports"
+            detail="Only admin, manager, and tester roles can validate project imports"
         )
 
     # Validate file size
