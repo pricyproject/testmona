@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { seqAPI } from '@/lib/api';
 
 /**
@@ -18,37 +19,36 @@ export function useResolvedEntityId(
   entity: string,
   rawParam: string | number | undefined,
 ): { id: number; loading: boolean } {
-  const [id, setId] = useState<number>(NaN);
-  const [loading, setLoading] = useState(true);
+  const sequence = Number(rawParam);
+  const parsedProjectId = Number(projectId);
+  const validSequence = Number.isSafeInteger(sequence) && sequence > 0;
+  const validProject = Number.isSafeInteger(parsedProjectId) && parsedProjectId > 0;
+  const lookupKey = validSequence && validProject ? `${parsedProjectId}/${entity}/${sequence}` : null;
+  const [resolution, setResolution] = useState<{ key: string; id: number } | null>(null);
 
   useEffect(() => {
+    if (!lookupKey) return;
     let cancelled = false;
-    const pid = Number(projectId);
-    const seq = Number(rawParam);
-    if (!Number.isInteger(seq) || seq <= 0 || !Number.isFinite(pid)) {
-      setId(NaN);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
     seqAPI
-      .resolve(pid, entity, seq)
+      .resolve(parsedProjectId, entity, sequence)
       .then((resolved) => {
-        if (!cancelled) {
-          setId(resolved);
-          setLoading(false);
-        }
+        if (!cancelled) setResolution({ key: lookupKey, id: resolved });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
-          setId(seq);
-          setLoading(false);
+          const id = isAxiosError(error) && error.response?.status === 404 ? sequence : NaN;
+          setResolution({ key: lookupKey, id });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [projectId, entity, rawParam]);
+  }, [lookupKey, parsedProjectId, entity, sequence]);
 
-  return { id, loading };
+  if (!lookupKey) {
+    return { id: projectId == null && validSequence ? sequence : NaN, loading: false };
+  }
+  return resolution?.key === lookupKey
+    ? { id: resolution.id, loading: false }
+    : { id: NaN, loading: true };
 }

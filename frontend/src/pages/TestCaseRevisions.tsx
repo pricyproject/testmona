@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -14,6 +14,9 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useToast } from '@/hooks/use-toast';
 import { useTestCaseRevisions, useRestoreRevision } from '@/hooks/queries/testCaseRevisions';
+import { useProjectPermissions } from '@/hooks/useProjectPermissions';
+import { normalizeRole, USER_ROLES } from '@/utils/roles';
+import type { TestCase } from '@/types';
 
 interface Revision {
   id: number;
@@ -35,22 +38,6 @@ interface Revision {
     id: number;
     username: string;
     full_name?: string;
-  };
-}
-
-interface TestCase {
-  id: number;
-  title: string;
-  description?: string;
-  test_type?: string;
-  preconditions?: string;
-  steps?: string;
-  expected_result?: string;
-  priority?: string;
-  tags?: string;
-  test_suite?: {
-    id: number;
-    project_id: number;
   };
 }
 
@@ -107,6 +94,8 @@ const toDisplayText = (value?: string | null): string => {
 export function TestCaseRevisions() {
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedRevision = parsePositiveId(searchParams.get('revision') ?? undefined);
   const { t, isRTL } = useTranslation();
   const { formatDateTime: fmtDateTime } = useDateFormat();
   const { toast } = useToast();
@@ -123,6 +112,10 @@ export function TestCaseRevisions() {
   const restoreRevision = useRestoreRevision(testCaseId);
 
   const currentTestCase: TestCase | null = revisionsQuery.data?.testCase ?? null;
+  const caseProjectId = currentTestCase?.test_suite?.project_id;
+  const { canWrite, user } = useProjectPermissions(routeProjectId ?? caseProjectId);
+  const role = normalizeRole(user?.role);
+  const canRestore = canWrite && (role === USER_ROLES.ADMIN || role === USER_ROLES.MANAGER);
   // A test case whose suite belongs to another project must not surface here.
   const projectMismatch = Boolean(
     routeProjectId &&
@@ -144,18 +137,20 @@ export function TestCaseRevisions() {
   // (initial load and after a restore refetch), matching the previous behaviour.
   useEffect(() => {
     if (revisionsQuery.data) {
-      setSelectedRevision(null);
+      setSelectedRevision(revisionsQuery.data.revisions.find((revision: Revision) =>
+        revision.revision_number === requestedRevision) ?? null);
       setShowDifferences(false);
+      setSelectedRevisions([]);
     }
-  }, [revisionsQuery.data]);
+  }, [revisionsQuery.data, requestedRevision]);
 
   const handleBack = () => {
-    const targetTestCaseId = testCaseId ?? id;
-    const targetProjectId = routeProjectId ?? currentTestCase?.test_suite?.project_id;
+    const targetProjectId = routeProjectId ?? caseProjectId;
     if (targetProjectId) {
+      const targetTestCaseId = currentTestCase?.project_seq ?? (routeProjectId ? id : currentTestCase?.id);
       navigate(`/projects/${targetProjectId}/test-cases/${targetTestCaseId}`);
     } else {
-      navigate(`/test-cases/${targetTestCaseId}`);
+      navigate(`/test-cases/${id}`);
     }
   };
 
@@ -178,6 +173,13 @@ export function TestCaseRevisions() {
 
   const handleBackToList = () => {
     setSelectedRevision(null);
+    if (requestedRevision) {
+      setSearchParams((previous) => {
+        const next = new URLSearchParams(previous);
+        next.delete('revision');
+        return next;
+      }, { replace: true });
+    }
   };
 
   const handleCompare = () => {
@@ -188,7 +190,8 @@ export function TestCaseRevisions() {
   };
 
   const handleRestoreRevision = async (revision: Revision) => {
-    if (!testCaseId) {
+    if (!canRestore || restoringRevisionNumber != null) return;
+    if (!testCaseId || projectMismatch) {
       toast({ title: t('error'), description: t('invalidTestCaseId'), variant: 'destructive' });
       return;
     }
@@ -309,15 +312,15 @@ export function TestCaseRevisions() {
               {t('revisionDetails')} #{revision.revision_number}
             </CardTitle>
             <div className="flex items-center gap-2">
-              <Button
+              {canRestore && <Button
                 variant="outline"
                 onClick={() => handleRestoreRevision(revision)}
-                disabled={restoringRevisionNumber === revision.revision_number}
+                disabled={restoringRevisionNumber != null}
                 className="gap-2"
               >
                 <RotateCcw className="h-4 w-4" />
                 {restoringRevisionNumber === revision.revision_number ? t('loading') : t('restore')}
-              </Button>
+              </Button>}
               {previousRevision && (
                 <Button variant="outline" onClick={() => setSelectedRevision(previousRevision)} className="gap-2">
                   <BackIcon className="h-4 w-4" />
@@ -809,19 +812,19 @@ export function TestCaseRevisions() {
                           )}
                         </div>
                       </div>
-                      <Button
+                      {canRestore && <Button
                         variant="outline"
                         size="sm"
                         onClick={(event) => {
                           event.stopPropagation();
                           void handleRestoreRevision(revision);
                         }}
-                        disabled={restoringRevisionNumber === revision.revision_number}
+                        disabled={restoringRevisionNumber != null}
                         className="shrink-0 gap-2"
                       >
                         <RotateCcw className="h-4 w-4" />
                         {restoringRevisionNumber === revision.revision_number ? t('loading') : t('restore')}
-                      </Button>
+                      </Button>}
                     </div>
                   </div>
                   );

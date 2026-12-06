@@ -345,8 +345,7 @@ def create_test_case(db: Session, test_case: TestCaseCreate, created_by: int):
         db_test_case.is_multistep = True
 
     db.add(db_test_case)
-    safe_commit(db)  # listener denormalises project_id from the suite here
-    db.refresh(db_test_case)
+    db.flush()  # listener denormalises project_id from the suite here
 
     # Resolve tag names to normalized Tag rows now that project_id is populated.
     if tag_names:
@@ -354,8 +353,6 @@ def create_test_case(db: Session, test_case: TestCaseCreate, created_by: int):
             db, db_test_case.project_id, tag_names, created_by=created_by
         )
         sync_tags_cache(db_test_case)
-        safe_commit(db)
-        db.refresh(db_test_case)
 
     # Create test steps if provided (multi-step support)
     if test_steps_data and len(test_steps_data) > 0:
@@ -363,9 +360,9 @@ def create_test_case(db: Session, test_case: TestCaseCreate, created_by: int):
             step_dict = step_data.model_dump(exclude={'test_case_id'})
             db_step = TestCaseStep(**step_dict, test_case_id=db_test_case.id)
             db.add(db_step)
-        safe_commit(db)
-        db.refresh(db_test_case)
 
+    safe_commit(db)
+    db.refresh(db_test_case)
     return db_test_case
 
 

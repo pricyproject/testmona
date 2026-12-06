@@ -503,8 +503,11 @@ export function TestCaseDetail() {
     }
   };
 
-  const revisionsPath = effectiveProjectId ? `/projects/${effectiveProjectId}/test-cases/${testCase?.project_seq ?? testCase?.id}/revisions` : `/test-cases/${testCase?.project_seq ?? testCase?.id}/revisions`;
-  const executionHistoryPath = effectiveProjectId ? `/projects/${effectiveProjectId}/test-cases/${testCase?.project_seq ?? testCase?.id}/execution-history` : `/test-cases/${testCase?.project_seq ?? testCase?.id}/execution-history`;
+  const casePath = effectiveProjectId
+    ? `/projects/${effectiveProjectId}/test-cases/${testCase?.project_seq ?? testCase?.id}`
+    : `/test-cases/${testCase?.id}`;
+  const revisionsPath = `${casePath}/revisions`;
+  const executionHistoryPath = `${casePath}/execution-history`;
   // Project-first requirement URLs carry the per-project sequence; linking by the
   // global id opens whichever requirement happens to own that number in this project.
   const getLinkedRequirementPath = (requirement: Requirement) => (
@@ -547,7 +550,7 @@ export function TestCaseDetail() {
   const openRevisionsPage = () => navigate(revisionsPath);
   const openExecutionHistoryPage = () => navigate(executionHistoryPath);
 
-  if (loading || isValidatingProject) {
+  if (loading || tcIdLoading || isValidatingProject) {
     return (
       <div className="mx-auto max-w-7xl space-y-6 px-4 py-6">
         <div className="h-44 animate-pulse rounded-3xl bg-slate-200 dark:bg-slate-800" />
@@ -1022,7 +1025,7 @@ export function TestCaseDetail() {
                     {testRunHistory.slice(0, 6).map((result) => {
                       const resultProjectId = result.project_id || effectiveProjectId;
                       const linkTarget = resultProjectId && result.test_run_id
-                        ? `/projects/${resultProjectId}/test-runs/${result.test_run_id}/test-cases/${testCase.id}`
+                        ? `/projects/${resultProjectId}/test-runs/${result.test_run_project_seq ?? result.test_run_id}/test-cases/${testCase.project_seq ?? testCase.id}`
                         : null;
                       const rowClassName = 'block rounded-2xl border border-slate-200 p-3 transition hover:border-blue-300 hover:bg-blue-50/50 dark:border-slate-800 dark:hover:border-blue-800 dark:hover:bg-blue-950/20';
                       const rowContents = (

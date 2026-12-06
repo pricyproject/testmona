@@ -75,6 +75,7 @@ export function TestCaseEdit() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadedCaseSequence, setLoadedCaseSequence] = useState<number | null>(null);
   // Snapshot of the record as loaded, used to tell real edits from a pristine
   // form so leaving the page can't silently discard work.
   const pristineSnapshot = useRef<string | null>(null);
@@ -141,7 +142,7 @@ export function TestCaseEdit() {
   const navigateBack = () => {
     const targetProjectId = currentProjectId || (projectId ? parseInt(projectId, 10) : null);
     if (targetProjectId) {
-      navigate(`/projects/${targetProjectId}/test-cases/${id}`);
+      navigate(`/projects/${targetProjectId}/test-cases/${loadedCaseSequence ?? id}`);
     } else {
       navigate(`/test-cases/${id}`);
     }
@@ -211,6 +212,7 @@ export function TestCaseEdit() {
       try {
         const testCaseData = await testCasesAPI.getById(numericId);
         if (!isMounted) return;
+        setLoadedCaseSequence(testCaseData.project_seq ?? numericId);
 
         // The seq resolver falls back to the global id when the project has no
         // such sequence, so the record may belong to another project. Prefer the
@@ -288,12 +290,7 @@ export function TestCaseEdit() {
 
         let loadedSteps: any[] = [];
         if (isMultistep) {
-          try {
-            const steps = await testCasesAPI.getSteps(numericId);
-            loadedSteps = Array.isArray(steps) ? steps : [];
-          } catch (stepsError) {
-            console.error('Failed to load test steps:', stepsError);
-          }
+          loadedSteps = testCaseData.test_steps ?? await testCasesAPI.getSteps(numericId);
         }
         if (!isMounted) return;
         setTestSteps(loadedSteps);
@@ -929,6 +926,11 @@ export function TestCaseEdit() {
 
       if (existingValueId && value.trim() === '') {
         await customFieldsAPI.deleteValue(existingValueId);
+        setExistingCustomFieldValueIds((previous) => {
+          const next = { ...previous };
+          delete next[field.id];
+          return next;
+        });
         return;
       }
 
@@ -938,11 +940,12 @@ export function TestCaseEdit() {
       }
 
       if (value.trim() !== '') {
-        await customFieldsAPI.createValue({
+        const createdValue = await customFieldsAPI.createValue({
           field_definition_id: field.id,
           test_case_id: testCaseId,
           value,
         });
+        setExistingCustomFieldValueIds((previous) => ({ ...previous, [field.id]: createdValue.id }));
       }
     }));
 
@@ -959,7 +962,7 @@ export function TestCaseEdit() {
   };
 
   const handleSave = async () => {
-    if (!canWrite) return;
+    if (!canWrite || saving || customFieldsLoading) return;
     // Write against the resolved global id, never the raw URL param: that param is
     // the per-project sequence, so PUTting to it would overwrite whichever test case
     // happens to own that global id.
@@ -1029,8 +1032,6 @@ export function TestCaseEdit() {
 
       await testCasesAPI.update(numericId, payload);
 
-      const { failedFields } = await syncCustomFieldValues(numericId);
-
       // Avoid an extra round-trip when the user was never in multistep mode
       // and didn't toggle on — there's nothing to clear.
       if (formData.is_multistep) {
@@ -1038,6 +1039,9 @@ export function TestCaseEdit() {
       } else if (originalIsMultistep) {
         await testCasesAPI.createWithSteps(numericId, []);
       }
+      setOriginalIsMultistep(formData.is_multistep);
+
+      const { failedFields } = await syncCustomFieldValues(numericId);
 
       if (failedFields.length > 0) {
         toast({
@@ -1062,7 +1066,7 @@ export function TestCaseEdit() {
     }
   };
 
-  if (loading || isValidatingProject) {
+  if (loading || tcIdLoading || isValidatingProject) {
     return (
       <div className="container mx-auto p-6">
         <div className="animate-pulse">
