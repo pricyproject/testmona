@@ -34,8 +34,23 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
   const {
     traceabilityData, traceabilityFilters, setTraceabilityFilters, traceabilityPage,
     setTraceabilityPage, TRACEABILITY_PAGE_SIZE, searchQuery, setSearchQuery, selectedProject,
+    loadTraceabilityData,
   } = ctx;
   const isLoading = !!ctx.loadingByTab.traceability;
+  const error = ctx.errorByTab.traceability;
+  const searchPending = searchQuery.trim() !== traceabilityFilters.search;
+  const hasFilters = searchQuery.trim() !== '' ||
+    traceabilityFilters.priority !== 'all' ||
+    traceabilityFilters.coverage_status !== 'all' ||
+    traceabilityFilters.test_status !== 'all';
+  const dir = isRTL ? 'rtl' : 'ltr';
+  const statusLabels: Record<string, string> = {
+    passed: t('reports_statusPassed'),
+    failed: t('reports_statusFailed'),
+    blocked: t('reports_statusBlocked'),
+    skipped: t('reports_statusSkipped'),
+    not_started: t('reports_statusNotStarted'),
+  };
 
   // A small inline list of open defects linked to a test case (task: surface
   // open defects directly in the Req→TC area so risk is visible in context).
@@ -70,7 +85,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
   return (
     <div className="space-y-6">
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+      {traceabilityData && <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
         <Card>
           <CardContent className="p-6">
             <div className="flex items-center justify-between">
@@ -150,7 +165,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
             </div>
           </CardContent>
         </Card>
-      </div>
+      </div>}
 
       {/* Filter Bar — search and dropdowns are server-side; pagination resets on change */}
       <div className="bg-white dark:bg-gray-900 p-4 rounded-lg shadow-xs border dark:border-gray-700">
@@ -158,6 +173,8 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
           <div className="md:col-span-4 relative">
             <Search className={`absolute top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 ${isRTL ? 'right-3' : 'left-3'}`} />
             <Input
+              type="search"
+              aria-label={t('searchRequirementsOrTestCases')}
               placeholder={t('searchRequirementsOrTestCases')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -166,13 +183,14 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
           </div>
           <div className="md:col-span-3">
             <Select
+              dir={dir}
               value={traceabilityFilters.priority}
               onValueChange={(v) => {
                 setTraceabilityFilters((prev) => ({ ...prev, priority: v }));
                 setTraceabilityPage(0);
               }}
             >
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('priority')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('reports_filterPriorityAll')}</SelectItem>
                 <SelectItem value="critical">{t('reports_filterPriorityCritical')}</SelectItem>
@@ -184,13 +202,14 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
           </div>
           <div className="md:col-span-2">
             <Select
+              dir={dir}
               value={traceabilityFilters.coverage_status}
               onValueChange={(v) => {
                 setTraceabilityFilters((prev) => ({ ...prev, coverage_status: v }));
                 setTraceabilityPage(0);
               }}
             >
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('coverage')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('reports_filterCoverageAll')}</SelectItem>
                 <SelectItem value="covered">{t('reports_coveredLabel')}</SelectItem>
@@ -200,13 +219,14 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
           </div>
           <div className="md:col-span-3">
             <Select
+              dir={dir}
               value={traceabilityFilters.test_status}
               onValueChange={(v) => {
                 setTraceabilityFilters((prev) => ({ ...prev, test_status: v }));
                 setTraceabilityPage(0);
               }}
             >
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('reports_colStatus')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('reports_filterStatusAll')}</SelectItem>
                 <SelectItem value="passed">{t('reports_statusPassed')}</SelectItem>
@@ -218,18 +238,16 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
             </Select>
           </div>
         </div>
-        {(traceabilityFilters.priority !== 'all' ||
-          traceabilityFilters.coverage_status !== 'all' ||
-          traceabilityFilters.test_status !== 'all' ||
-          searchQuery) && (
-          <div className="mt-3 flex items-center justify-between text-xs text-gray-500">
-            <span>
+        {hasFilters && (
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2 text-xs text-gray-500">
+            {!isLoading && !searchPending && traceabilityData && <span className="me-auto" aria-live="polite">
               {t('reports_showingMatched', {
-                matched: traceabilityData?.matched_requirements ?? 0,
-                total: traceabilityData?.total_requirements ?? 0,
+                matched: traceabilityData.matched_requirements,
+                total: traceabilityData.total_requirements,
               })}
-            </span>
+            </span>}
             <button
+              type="button"
               className="text-blue-600 hover:underline"
               onClick={() => {
                 setSearchQuery('');
@@ -243,15 +261,22 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
         )}
       </div>
 
-      {isLoading && (
-        <div className="flex items-center justify-center py-8">
+      {(isLoading || searchPending) && (
+        <div role="status" className="flex items-center justify-center py-8">
           <Loader2 className="h-8 w-8 animate-spin text-blue-600 me-2" />
           <span className="text-gray-600 dark:text-gray-400">{t('reports_loadingTraceability')}</span>
         </div>
       )}
 
+      {!isLoading && !searchPending && error && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border p-4">
+          <p role="alert" className="text-sm">{error}</p>
+          <Button variant="outline" size="sm" onClick={() => void loadTraceabilityData()}>{t('retry')}</Button>
+        </div>
+      )}
+
       {/* Traceability Matrix — server already filtered/paginated */}
-      {!isLoading && traceabilityData && (
+      {!isLoading && !searchPending && traceabilityData && (
         <div className="space-y-4">
           {(traceabilityData?.requirements || []).map((item: any) => (
             <Card key={item.requirement_id} className="overflow-hidden">
@@ -287,7 +312,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                       </CardTitle>
                     </div>
                   </div>
-                  <div className="grid grid-cols-5 gap-3 text-sm md:flex md:items-center md:gap-4">
+                  <div className="grid grid-cols-3 gap-3 text-sm md:flex md:items-center md:gap-4">
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatTestCases')}</div>
                       <div className="font-bold">{item.total_test_cases || 0}</div>
@@ -302,11 +327,15 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                     </div>
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatBlocked')}</div>
-                      <div className="font-bold text-yellow-600">{(item.test_cases || []).filter((tc: any) => normalizeStatus(tc.status) === 'blocked').length}</div>
+                      <div className="font-bold text-yellow-600">{item.blocked_count ?? 0}</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_statusSkipped')}</div>
+                      <div className="font-bold">{item.skipped_count ?? 0}</div>
                     </div>
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatNotStarted')}</div>
-                      <div className="font-bold text-gray-600">{(item.test_cases || []).filter((tc: any) => normalizeStatus(tc.status) === 'not_started').length}</div>
+                      <div className="font-bold text-gray-600">{item.not_started_count ?? 0}</div>
                     </div>
                   </div>
                 </div>
@@ -361,7 +390,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                                     className="flex items-center justify-center gap-2 rounded-md px-2 py-1 underline-offset-4 hover:bg-blue-50 hover:text-blue-700 hover:underline dark:hover:bg-blue-950/30 dark:hover:text-blue-300"
                                   >
                                     {getStatusIcon(tc.status)}
-                                    <span className="capitalize text-sm">{normalizedStatus.replace('_', ' ')}</span>
+                                    <span className="capitalize text-sm">{statusLabels[normalizedStatus] ?? normalizedStatus.replace(/_/g, ' ')}</span>
                                   </Link>
                                 </td>
                                 <td className="px-6 py-4 text-center">{renderDefects(tc)}</td>
@@ -418,7 +447,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                                 className="flex items-center gap-1.5 rounded-md px-2 py-1 -ms-2 hover:bg-blue-50 dark:hover:bg-blue-950/30"
                               >
                                 {getStatusIcon(tc.status)}
-                                <span className="capitalize">{normalizedStatus.replace('_', ' ')}</span>
+                                <span className="capitalize">{statusLabels[normalizedStatus] ?? normalizedStatus.replace(/_/g, ' ')}</span>
                               </Link>
                               <span className="text-xs text-gray-500">
                                 {tc.last_executed ? formatDate(tc.last_executed) : t('reports_never')}
@@ -458,12 +487,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                 <FileCheck className="h-16 w-16 mx-auto mb-4 text-gray-400" />
                 <h3 className="text-lg font-semibold mb-2">{t('reports_noRequirementsFound')}</h3>
                 <p className="text-gray-600 dark:text-gray-400">
-                  {searchQuery ||
-                  traceabilityFilters.priority !== 'all' ||
-                  traceabilityFilters.coverage_status !== 'all' ||
-                  traceabilityFilters.test_status !== 'all'
-                    ? t('reports_noReqsFilteredMsg')
-                    : t('reports_noReqsMsg')}
+                  {hasFilters ? t('reports_noReqsFilteredMsg') : t('reports_noReqsMsg')}
                 </p>
                 <div className="mt-4 flex justify-center gap-2">
                   <Link
