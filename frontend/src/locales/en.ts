@@ -283,6 +283,7 @@ export const en = {
   deletedTestSuite: 'Deleted test suite "{name}"',
   failedToDeleteTestSuiteError: 'Failed to delete test suite',
   suiteCopy: '{name} (Copy)',
+  suiteCasesNotMoved: '{count} selected test cases were no longer available to move.',
   duplicatedTestSuite: 'Duplicated test suite "{name}"',
   failedToDuplicateTestSuiteError: 'Failed to duplicate test suite',
 

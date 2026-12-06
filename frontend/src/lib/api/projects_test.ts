@@ -78,14 +78,14 @@ export const projectsAPI = {
 
 // Test Suites API
 export const testSuitesAPI = {
-  getAll: async (projectId?: number, skip = 0, limit = 100) => {
+  getAll: async (projectId?: number, skip = 0, limit = 100, signal?: AbortSignal) => {
     const params = new URLSearchParams({ skip: skip.toString(), limit: limit.toString() });
     if (projectId) params.append('project_id', projectId.toString());
-    const response = await api.get(`/test-suites?${params}`);
+    const response = await api.get<TestSuite[]>(`/test-suites?${params}`, { signal });
     return response.data;
   },
-  getById: async (id: number) => {
-    const response = await api.get(`/test-suites/${id}`);
+  getById: async (id: number, signal?: AbortSignal) => {
+    const response = await api.get<TestSuite>(`/test-suites/${id}`, { signal });
     return response.data;
   },
   getBySeq: async (projectId: number, seq: number) => {
@@ -93,12 +93,14 @@ export const testSuitesAPI = {
     const response = await api.get(`/test-suites/${id}`);
     return response.data;
   },
-  create: async (testSuite: any) => {
-    const response = await api.post('/test-suites', testSuite);
+  create: async (testSuite: Pick<TestSuite, 'name' | 'project_id'> & Partial<Pick<TestSuite, 'description' | 'status'>> & {
+    test_case_ids?: number[];
+  }) => {
+    const response = await api.post<TestSuite>('/test-suites', testSuite);
     return response.data;
   },
   update: async (id: number, testSuite: any) => {
-    const response = await api.put(`/test-suites/${id}`, testSuite);
+    const response = await api.put<TestSuite>(`/test-suites/${id}`, testSuite);
     return response.data;
   },
   delete: async (id: number) => {
@@ -107,7 +109,7 @@ export const testSuitesAPI = {
   },
   // Deep copy (sections, cases, steps, tags) inside the same project.
   clone: async (id: number, name?: string) => {
-    const response = await api.post(`/test-suites/${id}/clone`, name ? { name } : {});
+    const response = await api.post<TestSuite>(`/test-suites/${id}/clone`, name ? { name } : {});
     return response.data;
   },
   createRun: async (id: number, testRun: any) => {

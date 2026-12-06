@@ -252,6 +252,7 @@ export const fa = {
     deletedTestSuite: 'مجموعه تست "{name}" حذف شد',
     failedToDeleteTestSuiteError: 'حذف مجموعه تست شکست خورد',
     suiteCopy: '{name} (کپی)',
+    suiteCasesNotMoved: '{count} مورد آزمون انتخاب‌شده دیگر برای انتقال در دسترس نبود.',
     duplicatedTestSuite: 'مجموعه تست "{name}" کپی شد',
     failedToDuplicateTestSuiteError: 'کپی مجموعه تست شکست خورد',
 

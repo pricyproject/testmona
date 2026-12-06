@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useMemo, type KeyboardEvent } from 'react';
+import { useState, useRef, useMemo, type KeyboardEvent } from 'react';
+import { isAxiosError } from 'axios';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -64,18 +65,19 @@ import {
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
+import { getApiErrorMessage } from '@/lib/api';
 
-interface SectionNode {
-  id: number;
-  name: string;
-  test_suite_id: number;
-  test_case_count?: number;
-  subsections?: SectionNode[];
-}
+const UNSECTIONED = 'unsectioned';
 
 export function TestSuites() {
-  const navigate = useNavigate();
   const { projectId } = useParams<{ projectId?: string }>();
+  const parsedProjectId = Number(projectId);
+  const currentProjectId = Number.isSafeInteger(parsedProjectId) && parsedProjectId > 0 ? parsedProjectId : null;
+  return <ProjectTestSuites key={projectId} currentProjectId={currentProjectId} />;
+}
+
+function ProjectTestSuites({ currentProjectId }: { currentProjectId: number | null }) {
+  const navigate = useNavigate();
   const { toast } = useToast();
   const { t, isRTL } = useTranslation();
   const { formatDate } = useDateFormat();
@@ -84,20 +86,18 @@ export function TestSuites() {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [suiteName, setSuiteName] = useState('');
   const [suiteDescription, setSuiteDescription] = useState('');
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
   
   // Selection states
   const [selectedTestCases, setSelectedTestCases] = useState<number[]>([]);
-  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(['all']));
+  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set([UNSECTIONED]));
 
   // Filter and search states
   const [searchQuery, setSearchQuery] = useState('');
   const [suiteSearchQuery, setSuiteSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
-  const [error, setError] = useState<string | null>(null);
   // Kept separate from `error` so a failed create doesn't replace the suite list
   // (which renders `error` as a full-page failure state) while the dialog is open.
   const [createError, setCreateError] = useState<string | null>(null);
@@ -109,14 +109,7 @@ export function TestSuites() {
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<TestSuite | null>(null);
 
-  const currentProjectId = useMemo(() => {
-    const parsedProjectId = Number(projectId);
-    return projectId && Number.isInteger(parsedProjectId) && parsedProjectId > 0 ? parsedProjectId : null;
-  }, [projectId]);
-
-  // Project-scoped write permission: a user's effective role can differ per
-  // project, so the global role is wrong for deciding create/delete affordances.
-  const { canWrite } = useProjectPermissions(currentProjectId);
+  const { canWrite, canDelete } = useProjectPermissions(currentProjectId);
 
   const testSuitesQuery = useTestSuites(currentProjectId);
   const testSuites: TestSuite[] = testSuitesQuery.data ?? [];
@@ -124,7 +117,7 @@ export function TestSuites() {
 
   const selectionQuery = useTestSuiteSelectionData(currentProjectId, isDialogOpen);
   const testCases: TestCase[] = selectionQuery.data?.testCases ?? [];
-  const sections: SectionNode[] = selectionQuery.data?.sections ?? [];
+  const sections = selectionQuery.data?.sections;
   const isLoadingTestCases = selectionQuery.isLoading;
 
   const createTestSuite = useCreateTestSuite(currentProjectId);
@@ -134,54 +127,14 @@ export function TestSuites() {
   const isDeleting = deleteTestSuite.isPending;
   const isDuplicating = cloneTestSuite.isPending;
 
-  // Surface list-load failures (status-specific) in the error banner + a toast,
-  // and the no-project state, mirroring the previous imperative loader.
-  useEffect(() => {
-    if (!currentProjectId) {
-      setError(t('noProjectSelected'));
-      return;
-    }
-    if (testSuitesQuery.isError) {
-      const status = (testSuitesQuery.error as any)?.response?.status;
-      const message =
-        status === 401
-          ? t('authenticationRequired')
-          : status === 403
-          ? t('permissionDeniedViewTestSuites')
-          : status === 404
-          ? t('projectNotFound')
-          : t('failedToLoadTestSuitesError');
-      setError(message);
-      toast({ title: t('error'), description: message, variant: 'destructive' });
-    } else if (testSuitesQuery.isSuccess) {
-      setError(null);
-    }
-  }, [currentProjectId, testSuitesQuery.status, testSuitesQuery.isError, testSuitesQuery.isSuccess, testSuitesQuery.error, t, toast]);
-
-  // Surface the test-case selection load failure (dialog picker).
-  useEffect(() => {
-    if (selectionQuery.isError) {
-      toast({
-        title: t('warning'),
-        description: t('failedToLoadTestCasesForSelectionError'),
-        variant: 'destructive',
-      });
-    }
-  }, [selectionQuery.isError, t, toast]);
-
-  // Focus the name input shortly after the dialog opens.
-  useEffect(() => {
-    if (!isDialogOpen) return;
-    const timer = window.setTimeout(() => nameInputRef.current?.focus(), 80);
-    return () => window.clearTimeout(timer);
-  }, [isDialogOpen]);
-
-  // Track unsaved changes
-  useEffect(() => {
-    setHasUnsavedChanges(
-      suiteName.trim() !== '' || suiteDescription.trim() !== '' || selectedTestCases.length > 0,
-    );
-  }, [suiteName, suiteDescription, selectedTestCases]);
+  const status = isAxiosError(testSuitesQuery.error) ? testSuitesQuery.error.response?.status : undefined;
+  const error = currentProjectId == null ? t('noProjectSelected')
+    : !testSuitesQuery.isError ? null
+    : status === 401 ? t('authenticationRequired')
+    : status === 403 ? t('permissionDeniedViewTestSuites')
+    : status === 404 ? t('projectNotFound')
+    : t('failedToLoadTestSuitesError');
+  const hasUnsavedChanges = !!(suiteName.trim() || suiteDescription.trim() || selectedTestCases.length);
 
   // Helper functions for test case selection
   const toggleSectionExpansion = (sectionId: string) => {
@@ -195,30 +148,22 @@ export function TestSuites() {
   };
 
   const toggleTestCaseSelection = (testCaseId: number) => {
-    const newSelected = new Set(selectedTestCases);
-    if (newSelected.has(testCaseId)) {
-      newSelected.delete(testCaseId);
-    } else {
-      newSelected.add(testCaseId);
-    }
-    setSelectedTestCases(Array.from(newSelected));
+    setSelectedTestCases((previous) => previous.includes(testCaseId)
+      ? previous.filter((id) => id !== testCaseId)
+      : [...previous, testCaseId]);
   };
 
   const selectAllInSection = (sectionTestCases: TestCase[]) => {
-    const sectionIds = sectionTestCases.map(tc => tc.id);
-    const newSelected = new Set(selectedTestCases);
-    sectionIds.forEach(id => newSelected.add(id));
-    setSelectedTestCases(Array.from(newSelected));
+    setSelectedTestCases((previous) => [...new Set([...previous, ...sectionTestCases.map((tc) => tc.id)])]);
   };
 
   const deselectAllInSection = (sectionTestCases: TestCase[]) => {
-    const sectionIds = sectionTestCases.map(tc => tc.id);
-    const newSelected = selectedTestCases.filter(id => !sectionIds.includes(id));
-    setSelectedTestCases(newSelected);
+    const sectionIds = new Set(sectionTestCases.map((tc) => tc.id));
+    setSelectedTestCases((previous) => previous.filter((id) => !sectionIds.has(id)));
   };
 
   const selectAllFiltered = () => {
-    setSelectedTestCases(filteredTestCases.map(tc => tc.id));
+    selectAllInSection(filteredTestCases);
   };
 
   const deselectAll = () => {
@@ -230,11 +175,12 @@ export function TestSuites() {
     let filtered = testCases;
     
     // Search filter
-    if (searchQuery.trim()) {
+    const term = searchQuery.trim().toLowerCase();
+    if (term) {
       filtered = filtered.filter(tc => 
-        tc.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (tc.description && tc.description.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (tc.tags || []).some((tag) => tag.name.toLowerCase().includes(searchQuery.toLowerCase()))
+        tc.title.toLowerCase().includes(term) ||
+        tc.description?.toLowerCase().includes(term) ||
+        (tc.tags || []).some((tag) => tag.name.toLowerCase().includes(term))
       );
     }
     
@@ -246,31 +192,35 @@ export function TestSuites() {
     return filtered;
   }, [testCases, searchQuery, priorityFilter]);
 
-  // Unsectioned cases for the "all" group; sectioned cases render under
-  // their own section below, so the "all" group must exclude them to
-  // avoid double-listing the same case twice.
-  const unsectionedTestCases = useMemo(
-    () => filteredTestCases.filter((tc) => tc.section_id == null),
-    [filteredTestCases],
-  );
+  const casesBySection = useMemo(() => {
+    const groups = new Map<number | null, TestCase[]>();
+    for (const testCase of filteredTestCases) {
+      const sectionId = testCase.section_id ?? null;
+      const key = sectionId != null && sections?.has(sectionId) ? sectionId : null;
+      const group = groups.get(key);
+      if (group) group.push(testCase);
+      else groups.set(key, [testCase]);
+    }
+    return groups;
+  }, [filteredTestCases, sections]);
+  const unsectionedTestCases = casesBySection.get(null) ?? [];
 
   // Paginated test cases for better performance (applies to the "all" group only)
-  const filteredAndPaginatedTestCases = useMemo(() => {
-    const startIndex = (testCasePage - 1) * testCasesPerPage;
-    const endIndex = startIndex + testCasesPerPage;
-    return unsectionedTestCases.slice(startIndex, endIndex);
-  }, [unsectionedTestCases, testCasePage]);
-
   const totalPages = Math.ceil(unsectionedTestCases.length / testCasesPerPage);
+  const visiblePage = Math.max(1, Math.min(testCasePage, totalPages));
+  const filteredAndPaginatedTestCases = unsectionedTestCases.slice(
+    (visiblePage - 1) * testCasesPerPage, visiblePage * testCasesPerPage,
+  );
 
   // Filter test suites
   const filteredTestSuites = useMemo(() => {
     let filtered = testSuites;
     
-    if (suiteSearchQuery.trim()) {
+    const term = suiteSearchQuery.trim().toLowerCase();
+    if (term) {
       filtered = filtered.filter(suite =>
-        suite.name.toLowerCase().includes(suiteSearchQuery.toLowerCase()) ||
-        (suite.description && suite.description.toLowerCase().includes(suiteSearchQuery.toLowerCase()))
+        suite.name.toLowerCase().includes(term) ||
+        suite.description?.toLowerCase().includes(term)
       );
     }
     
@@ -311,8 +261,20 @@ export function TestSuites() {
   const deleteTargetHasCases = (deleteTarget?.test_case_count ?? 0) > 0;
   const deleteTargetHasSections = (deleteTarget?.section_count ?? 0) > 0;
 
+  const resetCreateForm = () => {
+    setSuiteName('');
+    setSuiteDescription('');
+    setSelectedTestCases([]);
+    setExpandedSections(new Set([UNSECTIONED]));
+    setSearchQuery('');
+    setPriorityFilter('all');
+    setTestCasePage(1);
+    setCreateError(null);
+    setIsDialogOpen(false);
+  };
+
   const handleCreateTestSuite = async () => {
-    if (isCreating) return;
+    if (!canWrite || isCreating || showUnsavedDialog) return;
     if (!currentProjectId) {
       setCreateError(t('noProjectSelected'));
       toast({
@@ -346,41 +308,30 @@ export function TestSuites() {
         test_case_ids: selectedTestCases,
       });
 
-      // Reset form before navigating so reopening starts clean
-      setSuiteName('');
-      setSuiteDescription('');
-      setSelectedTestCases([]);
-      setSearchQuery('');
-      setPriorityFilter('all');
-      setTestCasePage(1);
-      setHasUnsavedChanges(false);
-      setCreateError(null);
-      setIsDialogOpen(false);
-
+      resetCreateForm();
       toast({
         title: t('success'),
         description: t('testSuiteCreatedSuccessfully', { name: trimmedName }),
       });
+      const skipped = selectedTestCases.length - (newTestSuite.test_case_count ?? 0);
+      if (skipped > 0) {
+        toast({ title: t('warning'), description: t('suiteCasesNotMoved', { count: skipped }) });
+      }
 
-      // Navigate to the new test suite detail page
       navigate(`/projects/${currentProjectId}/test-suites/${newTestSuite.project_seq ?? newTestSuite.id}`);
-    } catch (err: any) {
-      const status = err?.response?.status;
-      const detail = err?.response?.data?.detail;
-      const apiMessage = typeof detail === 'string' ? detail : null;
-      const message =
+    } catch (err: unknown) {
+      const status = isAxiosError(err) ? err.response?.status : undefined;
+      const message = getApiErrorMessage(err,
         status === 403
-          ? apiMessage || t('permissionDeniedCreateTestSuites')
-          : status === 400 || status === 422
-          ? apiMessage || t('invalidDataProvided')
-          : apiMessage || t('failedToCreateTestSuiteRetryError');
+          ? t('permissionDeniedCreateTestSuites')
+          : t('failedToCreateTestSuiteRetryError'));
       setCreateError(message);
       toast({ title: t('error'), description: message, variant: 'destructive' });
     }
   };
 
   const confirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!canDelete || !deleteTarget || isDeleting || deleteTargetHasCases || deleteTargetHasSections) return;
     const target = deleteTarget;
     try {
       await deleteTestSuite.mutateAsync(target.id);
@@ -389,80 +340,59 @@ export function TestSuites() {
         description: t('deletedTestSuite', { name: target.name }),
       });
       setDeleteTarget(null);
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      const apiMessage = typeof detail === 'string' ? detail : null;
-      const message = apiMessage || t('failedToDeleteTestSuite');
+    } catch (err: unknown) {
+      const message = getApiErrorMessage(err, t('failedToDeleteTestSuite'));
       toast({ title: t('error'), description: message, variant: 'destructive' });
+      if (isAxiosError(err) && (err.response?.status === 404 || err.response?.status === 409)) {
+        setDeleteTarget(null);
+        void testSuitesQuery.refetch();
+      }
     }
   };
 
   const handleDuplicateSuite = async (suite: TestSuite) => {
+    if (!canWrite || isDuplicating) return;
     try {
-      // Server-side deep copy: section tree, cases, steps and tags come along.
+      const suffixLength = t('suiteCopy', { name: '' }).length;
       const copy = await cloneTestSuite.mutateAsync({
         id: suite.id,
-        name: t('suiteCopy', { name: suite.name }),
+        name: t('suiteCopy', { name: Array.from(suite.name).slice(0, 255 - suffixLength).join('').trimEnd() }),
       });
       toast({
         title: t('success'),
         description: t('testSuiteDuplicatedSuccessfully'),
       });
       navigate(`/projects/${currentProjectId}/test-suites/${copy.project_seq ?? copy.id}`);
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      const apiMessage = typeof detail === 'string' ? detail : null;
+    } catch (err: unknown) {
       toast({
         title: t('error'),
-        description: apiMessage || t('failedToDuplicateTestSuite'),
+        description: getApiErrorMessage(err, t('failedToDuplicateTestSuite')),
         variant: 'destructive',
       });
     }
   };
 
   const handleDialogClose = (open: boolean) => {
-    if (!open && hasUnsavedChanges) {
-      setShowUnsavedDialog(true);
-    } else {
-      setIsDialogOpen(open);
-      if (open) setCreateError(null);
-      if (!open) {
-        setSuiteName('');
-        setSuiteDescription('');
-        setSelectedTestCases([]);
-        setSearchQuery('');
-        setPriorityFilter('all');
-        setTestCasePage(1);
-        setHasUnsavedChanges(false);
-        setCreateError(null);
-      }
-    }
+    if (isCreating || showUnsavedDialog) return;
+    if (open) setIsDialogOpen(true);
+    else if (hasUnsavedChanges) setShowUnsavedDialog(true);
+    else resetCreateForm();
   };
 
   const handleUnsavedConfirm = (discard: boolean) => {
     setShowUnsavedDialog(false);
-    if (discard) {
-      setSuiteName('');
-      setSuiteDescription('');
-      setSelectedTestCases([]);
-      setSearchQuery('');
-      setPriorityFilter('all');
-      setTestCasePage(1);
-      setHasUnsavedChanges(false);
-      setCreateError(null);
-      setIsDialogOpen(false);
-    }
+    if (discard) resetCreateForm();
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.repeat && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleCreateTestSuite();
     }
   };
 
   return (
-    <div className={`relative -m-6 min-h-[calc(100vh-4rem)] overflow-hidden bg-slate-50 p-4 text-slate-950 dark:bg-slate-950 dark:text-slate-50 sm:p-6 lg:p-8 ${isRTL ? 'rtl' : 'ltr'}`}>
+    <div dir={isRTL ? 'rtl' : 'ltr'} className="relative -m-6 min-h-[calc(100vh-4rem)] overflow-hidden bg-slate-50 p-4 text-slate-950 dark:bg-slate-950 dark:text-slate-50 sm:p-6 lg:p-8">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(circle_at_top_left,rgba(14,165,233,0.22),transparent_34%),radial-gradient(circle_at_top_right,rgba(37,99,235,0.18),transparent_30%)] dark:bg-[radial-gradient(circle_at_top_left,rgba(56,189,248,0.18),transparent_34%),radial-gradient(circle_at_top_right,rgba(59,130,246,0.15),transparent_30%)]" />
       <div className="relative mx-auto max-w-7xl space-y-6">
         <section className="overflow-hidden rounded-4xl border border-slate-200 bg-white/90 shadow-xl shadow-slate-200/70 backdrop-blur-sm dark:border-white/10 dark:bg-linear-to-br dark:from-slate-950 dark:via-blue-950 dark:to-slate-900 dark:shadow-2xl dark:shadow-blue-950/20">
@@ -497,6 +427,10 @@ export function TestSuites() {
                   isRTL={isRTL}
                   className={`max-h-[92vh] overflow-hidden p-0 sm:max-w-[980px] ${isRTL ? 'rtl' : 'ltr'}`}
                   onKeyDown={handleKeyDown}
+                  onOpenAutoFocus={(event) => {
+                    event.preventDefault();
+                    nameInputRef.current?.focus();
+                  }}
                 >
                   <div className="max-h-[92vh] overflow-y-auto bg-slate-50 dark:bg-slate-950">
                     <DialogHeader className="border-b border-slate-200 bg-white px-6 py-5 dark:border-slate-800 dark:bg-slate-900">
@@ -515,7 +449,7 @@ export function TestSuites() {
                       </div>
                     </DialogHeader>
 
-                    <div className="grid gap-5 p-6 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.35fr)]">
+                    <fieldset disabled={isCreating} className="grid min-w-0 gap-5 p-6 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.35fr)]">
                       <Card className="border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
                         <CardHeader className="pb-4">
                           <CardTitle className="flex items-center text-lg">
@@ -567,7 +501,7 @@ export function TestSuites() {
                           <div className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-900 dark:border-blue-900/40 dark:bg-blue-950/30 dark:text-blue-100">
                             <div className="flex items-center font-semibold">
                               <CheckSquare className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
-                              {selectedTestCases.length} {t('of')} {filteredTestCases.length} {t('selected')}
+                              {t('selectedCount', { count: selectedTestCases.length })}
                             </div>
                             {filteredTestCases.length < testCases.length && (
                               <p className="mt-1 text-xs text-blue-700 dark:text-blue-200">
@@ -607,7 +541,8 @@ export function TestSuites() {
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={selectAllFiltered}
+                                  onClick={selectAllFiltered}
+                                  disabled={filteredTestCases.length === 0 || selectionQuery.isError}
                                 className="rounded-xl"
                               >
                                 {t('selectAllFiltered')}
@@ -629,8 +564,8 @@ export function TestSuites() {
                                 }}
                               />
                             </div>
-                            <Select value={priorityFilter} onValueChange={(v) => { setPriorityFilter(v); setTestCasePage(1); }}>
-                              <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
+                            <Select dir={isRTL ? 'rtl' : 'ltr'} value={priorityFilter} disabled={isCreating} onValueChange={(v) => { setPriorityFilter(v); setTestCasePage(1); }}>
+                              <SelectTrigger aria-label={t('priority')} className="h-11 rounded-xl border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
                                 <SelectValue placeholder={t('priority')} />
                               </SelectTrigger>
                               <SelectContent>
@@ -653,6 +588,13 @@ export function TestSuites() {
                                   </p>
                                 </div>
                               </div>
+                            ) : selectionQuery.isError ? (
+                              <div className="space-y-3 p-6 text-center" role="alert">
+                                <p>{t('failedToLoadTestCasesForSelectionError')}</p>
+                                <Button variant="outline" disabled={selectionQuery.isFetching} onClick={() => void selectionQuery.refetch()}>
+                                  {t('retry')}
+                                </Button>
+                              </div>
                             ) : filteredTestCases.length === 0 ? (
                               <div className="flex min-h-64 items-center justify-center bg-slate-50 p-6 text-center dark:bg-slate-950">
                                 <div>
@@ -660,22 +602,23 @@ export function TestSuites() {
                                   <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
                                     {t('noTestCasesFound')}
                                   </h3>
-                                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                                  {testCases.length > 0 && <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                                     {t('tryAdjustingSearchFilters')}
-                                  </p>
+                                  </p>}
                                 </div>
                               </div>
                             ) : (
                               <div className="max-h-[360px] overflow-y-auto bg-white dark:bg-slate-900">
-                                <div className="border-b border-slate-200 dark:border-slate-800">
+                                {unsectionedTestCases.length > 0 && <div className="border-b border-slate-200 dark:border-slate-800">
                                   <div className="flex flex-col gap-3 bg-slate-50 p-3 dark:bg-slate-950 sm:flex-row sm:items-center sm:justify-between">
                                     <button
                                       type="button"
-                                      onClick={() => toggleSectionExpansion('all')}
+                                      onClick={() => toggleSectionExpansion(UNSECTIONED)}
+                                      aria-expanded={expandedSections.has(UNSECTIONED)}
                                       className="flex min-w-0 items-center gap-2 text-start"
                                     >
                                       <span className="rounded-lg bg-white p-1.5 shadow-xs dark:bg-slate-900">
-                                        {expandedSections.has('all') ? (
+                                        {expandedSections.has(UNSECTIONED) ? (
                                           <ChevronDown className="h-4 w-4 text-slate-500" />
                                         ) : (
                                           <ChevronRight className={`h-4 w-4 text-slate-500 ${isRTL ? 'rotate-180' : ''}`} />
@@ -683,7 +626,7 @@ export function TestSuites() {
                                       </span>
                                       <Folder className="h-4 w-4 shrink-0 text-blue-600" />
                                       <span className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                                        {t('allTestCases')}
+                                        {t('unsectioned')}
                                       </span>
                                       <Badge variant="secondary" className="bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                                         {unsectionedTestCases.length}
@@ -699,7 +642,7 @@ export function TestSuites() {
                                     </div>
                                   </div>
 
-                                  {expandedSections.has('all') && (
+                                  {expandedSections.has(UNSECTIONED) && (
                                     <div className="divide-y divide-slate-100 dark:divide-slate-800">
                                       {filteredAndPaginatedTestCases.map((testCase) => (
                                         <label
@@ -731,26 +674,20 @@ export function TestSuites() {
                                       ))}
                                     </div>
                                   )}
-                                </div>
+                                </div>}
 
-                                {sections.map((section) => {
-                                  const sectionKey = String(section.id);
-                                  // `sections` is a flat list (the hook pushes parents
-                                  // and children as separate rows), so match cases by
-                                  // their own section only. Including descendants here
-                                  // would list every nested case once per ancestor.
-                                  const sectionTestCases = filteredTestCases.filter(
-                                    (tc) => tc.section_id === section.id,
-                                  );
-
-                                  if (sectionTestCases.length === 0) return null;
+                                {Array.from(sections ?? [], ([sectionId, path]) => {
+                                  const sectionKey = String(sectionId);
+                                  const sectionTestCases = casesBySection.get(sectionId);
+                                  if (!sectionTestCases) return null;
 
                                   return (
-                                    <div key={section.id} className="border-b border-slate-200 last:border-b-0 dark:border-slate-800">
+                                    <div key={sectionId} className="border-b border-slate-200 last:border-b-0 dark:border-slate-800">
                                       <div className="flex flex-col gap-3 bg-slate-50 p-3 dark:bg-slate-950 sm:flex-row sm:items-center sm:justify-between">
                                         <button
                                           type="button"
                                           onClick={() => toggleSectionExpansion(sectionKey)}
+                                          aria-expanded={expandedSections.has(sectionKey)}
                                           className="flex min-w-0 items-center gap-2 text-start"
                                         >
                                           <span className="rounded-lg bg-white p-1.5 shadow-xs dark:bg-slate-900">
@@ -761,8 +698,8 @@ export function TestSuites() {
                                             )}
                                           </span>
                                           <Folder className="h-4 w-4 shrink-0 text-blue-600" />
-                                          <span className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                                            {section.name}
+                                          <span className="truncate text-sm font-semibold text-slate-900 dark:text-white" title={path}>
+                                            {path}
                                           </span>
                                           <Badge variant="secondary" className="bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                                             {sectionTestCases.length}
@@ -817,29 +754,29 @@ export function TestSuites() {
                             )}
                           </div>
 
-                          {totalPages > 1 && (
+                          {!selectionQuery.isError && totalPages > 1 && expandedSections.has(UNSECTIONED) && (
                             <div className="flex flex-col gap-3 text-sm text-slate-600 dark:text-slate-400 sm:flex-row sm:items-center sm:justify-between">
                               <span>
-                                {t('showingRange', { start: ((testCasePage - 1) * testCasesPerPage) + 1, end: Math.min(testCasePage * testCasesPerPage, unsectionedTestCases.length), total: unsectionedTestCases.length })}
+                                {t('showingRange', { start: ((visiblePage - 1) * testCasesPerPage) + 1, end: Math.min(visiblePage * testCasesPerPage, unsectionedTestCases.length), total: unsectionedTestCases.length })}
                               </span>
                               <div className="flex items-center gap-2">
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => setTestCasePage(p => Math.max(1, p - 1))}
-                                  disabled={testCasePage === 1}
+                                  onClick={() => setTestCasePage(visiblePage - 1)}
+                                  disabled={visiblePage === 1}
                                   className="h-8 rounded-lg"
                                 >
                                   {t('previous')}
                                 </Button>
                                 <span className="min-w-20 text-center text-xs font-medium">
-                                  {t('pageOf', { current: testCasePage, total: totalPages })}
+                                  {t('pageOf', { current: visiblePage, total: totalPages })}
                                 </span>
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => setTestCasePage(p => Math.min(totalPages, p + 1))}
-                                  disabled={testCasePage === totalPages}
+                                  onClick={() => setTestCasePage(visiblePage + 1)}
+                                  disabled={visiblePage === totalPages}
                                   className="h-8 rounded-lg"
                                 >
                                   {t('next')}
@@ -849,7 +786,7 @@ export function TestSuites() {
                           )}
                         </CardContent>
                       </Card>
-                    </div>
+                    </fieldset>
 
                     {createError && (
                       <div className="mx-6 mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-200">
@@ -861,13 +798,13 @@ export function TestSuites() {
                       <div className="text-xs text-slate-500 sm:mr-auto sm:rtl:ml-auto sm:rtl:mr-0">
                         {t('toSubmit')}
                       </div>
-                      <Button variant="outline" onClick={() => handleDialogClose(false)} className="rounded-xl">
+                      <Button variant="outline" onClick={() => handleDialogClose(false)} disabled={isCreating} className="rounded-xl">
                         {t('cancel')}
                       </Button>
                       <Button
                         type="submit"
                         onClick={handleCreateTestSuite}
-                        disabled={!currentProjectId || !suiteName.trim() || isCreating}
+                        disabled={!canWrite || !currentProjectId || !suiteName.trim() || isCreating}
                         className="rounded-xl bg-blue-600 shadow-lg shadow-blue-600/20 hover:bg-blue-700"
                       >
                         {isCreating && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
@@ -955,8 +892,8 @@ export function TestSuites() {
                     onChange={(e) => setSuiteSearchQuery(e.target.value)}
                   />
                 </div>
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
-                  <SelectTrigger className="h-11 rounded-2xl border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
+                <Select dir={isRTL ? 'rtl' : 'ltr'} value={statusFilter} onValueChange={setStatusFilter}>
+                  <SelectTrigger aria-label={t('statusLabel')} className="h-11 rounded-2xl border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
                     <SlidersHorizontal className={`h-4 w-4 text-slate-400 ${isRTL ? 'ml-2' : 'mr-2'}`} />
                     <SelectValue placeholder={t('statusLabel')} />
                   </SelectTrigger>
@@ -988,6 +925,11 @@ export function TestSuites() {
                 </div>
                 <h3 className="mt-4 text-base font-bold text-slate-950 dark:text-white">{t('error')}</h3>
                 <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{error}</p>
+                {currentProjectId != null && (
+                  <Button variant="outline" className="mt-4" disabled={testSuitesQuery.isFetching} onClick={() => void testSuitesQuery.refetch()}>
+                    {t('retry')}
+                  </Button>
+                )}
               </div>
             </div>
           ) : testSuites.length === 0 ? (
@@ -1067,9 +1009,9 @@ export function TestSuites() {
                           >
                             {t(suite.status)}
                           </Badge>
-                          <DropdownMenu>
+                          <DropdownMenu dir={isRTL ? 'rtl' : 'ltr'}>
                             <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="sm" className="h-9 w-9 rounded-xl p-0">
+                              <Button variant="ghost" size="sm" aria-label={t('actionsLabel')} className="h-9 w-9 rounded-xl p-0">
                                 <MoreVertical className="h-4 w-4" />
                               </Button>
                             </DropdownMenuTrigger>
@@ -1079,7 +1021,6 @@ export function TestSuites() {
                                 {t('viewDetails')}
                               </DropdownMenuItem>
                               {canWrite && (
-                                <>
                                   <DropdownMenuItem
                                     onClick={() => handleDuplicateSuite(suite)}
                                     disabled={isDuplicating}
@@ -1087,6 +1028,9 @@ export function TestSuites() {
                                     <Copy className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
                                     {isDuplicating ? t('creating') : t('duplicateSuite')}
                                   </DropdownMenuItem>
+                              )}
+                              {canDelete && (
+                                <>
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     onClick={() => setDeleteTarget(suite)}
@@ -1141,7 +1085,7 @@ export function TestSuites() {
           )}
         </section>
 
-        <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+        <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open && !isDeleting) setDeleteTarget(null); }}>
           <DialogContent isRTL={isRTL} className="sm:max-w-[460px]">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">

@@ -252,6 +252,7 @@ export const ar = {
     deletedTestSuite: 'تم حذف مجموعة الاختبار "{name}"',
     failedToDeleteTestSuiteError: 'فشل حذف مجموعة الاختبار',
     suiteCopy: '{name} (نسخة)',
+    suiteCasesNotMoved: 'لم تعد حالات الاختبار المحددة ({count}) متاحة للنقل.',
     duplicatedTestSuite: 'تم نسخ مجموعة الاختبار "{name}"',
     failedToDuplicateTestSuiteError: 'فشل نسخ مجموعة الاختبار',
 

@@ -1,6 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { testSuitesAPI, testCasesAPI, sectionsAPI } from '@/lib/api';
-import type { TestSuite, TestCase } from '@/types';
+import type { TestSuite } from '@/types';
+import type { SectionTreeNode } from '@/components/SectionTree';
+import { testCasesPageKeys } from './testCasesPage';
+import { testSuiteDetailKeys } from './testSuiteDetail';
+import type { QueryClient } from '@tanstack/react-query';
 
 export const testSuiteKeys = {
   list: (projectId: number | null) => ['testSuites', 'list', projectId] as const,
@@ -10,24 +14,25 @@ export const testSuiteKeys = {
 // The API caps a single page at 500 suites and returns no total, so page through
 // until a short page comes back — otherwise a large project silently loses suites.
 const SUITE_PAGE_SIZE = 500;
-const MAX_SUITE_PAGES = 20;
 
 export function useTestSuites(projectId: number | null) {
   return useQuery({
     queryKey: testSuiteKeys.list(projectId),
-    queryFn: async () => {
-      const all: TestSuite[] = [];
-      for (let page = 0; page < MAX_SUITE_PAGES; page += 1) {
+    queryFn: async ({ signal }) => {
+      const all = new Map<number, TestSuite>();
+      for (let offset = 0; ; offset += SUITE_PAGE_SIZE) {
         const data = await testSuitesAPI.getAll(
-          projectId as number,
-          page * SUITE_PAGE_SIZE,
+          projectId!,
+          offset,
           SUITE_PAGE_SIZE,
+          signal,
         );
-        if (!Array.isArray(data) || data.length === 0) break;
-        all.push(...(data as TestSuite[]));
+        const previousSize = all.size;
+        data.forEach((suite) => all.set(suite.id, suite));
         if (data.length < SUITE_PAGE_SIZE) break;
+        if (all.size === previousSize) throw new Error('Test suite pagination did not advance');
       }
-      return all;
+      return [...all.values()];
     },
     enabled: projectId != null,
   });
@@ -38,43 +43,45 @@ export function useTestSuites(projectId: number | null) {
 export function useTestSuiteSelectionData(projectId: number | null, enabled: boolean) {
   return useQuery({
     queryKey: testSuiteKeys.selection(projectId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const [testCasesData, hierarchyData] = await Promise.all([
-        testCasesAPI.getAllPages(projectId as number),
-        sectionsAPI.getProjectSectionHierarchy(projectId as number),
+        testCasesAPI.getAllPages(projectId!, { signal, maxPages: Infinity }),
+        sectionsAPI.getProjectSectionHierarchy(projectId!, signal),
       ]);
-      const flatSections: any[] = [];
-      const walk = (nodes: any[], suiteId: number) => {
-        nodes.forEach((node) => {
-          flatSections.push({
-            id: node.id,
-            name: node.name,
-            test_suite_id: suiteId,
-            test_case_count: node.test_case_count,
-            subsections: node.subsections,
-          });
-          if (Array.isArray(node.subsections) && node.subsections.length > 0) {
-            walk(node.subsections, suiteId);
-          }
-        });
+      const sections = new Map<number, string>();
+      const walk = (nodes: SectionTreeNode[], parentPath: string): void => {
+        for (const node of nodes) {
+          const path = `${parentPath} / ${node.name}`;
+          sections.set(node.id, path);
+          walk(node.subsections, path);
+        }
       };
-      (hierarchyData?.hierarchy || []).forEach((suiteData: any) => {
-        walk(suiteData.sections || [], suiteData.test_suite?.id);
+      hierarchyData.hierarchy.forEach(({ sections, test_suite }) => {
+        walk(sections, test_suite.name);
       });
       return {
-        testCases: (Array.isArray(testCasesData) ? testCasesData : []) as TestCase[],
-        sections: flatSections,
+        testCases: testCasesData,
+        sections,
       };
     },
     enabled: enabled && projectId != null,
   });
 }
 
+export function invalidateSuiteProjectData(queryClient: QueryClient, projectId: number | null) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: testSuiteKeys.list(projectId) }),
+    queryClient.invalidateQueries({ queryKey: testSuiteKeys.selection(projectId) }),
+    queryClient.invalidateQueries({ queryKey: testSuiteDetailKeys.project(projectId) }),
+    queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(projectId) }),
+  ]);
+}
+
 export function useCreateTestSuite(projectId: number | null) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: any) => testSuitesAPI.create(payload),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: testSuiteKeys.list(projectId) }),
+    mutationFn: testSuitesAPI.create,
+    onSuccess: () => { void invalidateSuiteProjectData(queryClient, projectId); },
   });
 }
 
@@ -82,7 +89,7 @@ export function useDeleteTestSuite(projectId: number | null) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => testSuitesAPI.delete(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: testSuiteKeys.list(projectId) }),
+    onSuccess: () => { void invalidateSuiteProjectData(queryClient, projectId); },
   });
 }
 
@@ -91,6 +98,6 @@ export function useCloneTestSuite(projectId: number | null) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, name }: { id: number; name?: string }) => testSuitesAPI.clone(id, name),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: testSuiteKeys.list(projectId) }),
+    onSuccess: () => { void invalidateSuiteProjectData(queryClient, projectId); },
   });
 }
