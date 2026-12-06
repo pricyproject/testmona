@@ -188,13 +188,12 @@ export function TestCaseDetail() {
         const projectForCustomFields = owningProjectId;
         if (projectForCustomFields && !Number.isNaN(projectForCustomFields)) {
           setCustomFieldsLoading(true);
-          customFieldsAPI.getDefinitions(projectForCustomFields, 'test_case')
+          customFieldsAPI.getDefinitions(projectForCustomFields, 'test_case', controller.signal)
             .then((fields) => {
               if (isMounted) setCustomFields(Array.isArray(fields) ? fields : []);
             })
             .catch((customFieldError) => {
-              console.error('Failed to fetch custom field definitions:', customFieldError);
-              if (isMounted) setCustomFields([]);
+              if (isMounted) console.error('Failed to fetch custom field definitions:', customFieldError);
             })
             .finally(() => {
               if (isMounted) setCustomFieldsLoading(false);
@@ -235,7 +234,7 @@ export function TestCaseDetail() {
             });
         }
 
-        void testCasesAPI.getExecutionHistory(testCaseId, 50)
+        void testCasesAPI.getExecutionHistory(testCaseId, 50, controller.signal)
           .then((historyData) => {
             if (!isMounted) return;
             setTestRunHistory(Array.isArray(historyData) ? historyData : []);

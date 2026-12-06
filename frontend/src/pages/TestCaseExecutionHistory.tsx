@@ -44,25 +44,27 @@ export function TestCaseExecutionHistory() {
   // The URL carries the per-project sequence; resolve it to the global test-case id.
   const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
   const navigate = useNavigate();
-  const { t, isRTL, language } = useTranslation();
+  const { t, isRTL } = useTranslation();
   const { formatDateTime: fmtDateTime } = useDateFormat();
   const formatDateTime = (value?: string | null) =>
     value
       ? fmtDateTime(value, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) || 'N/A'
       : 'N/A';
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<'invalidTestCaseData' | 'invalidProjectId' | 'failedToLoadExecutionHistory' | null>(null);
   const [testCase, setTestCase] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
-    let isMounted = true;
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const loadHistory = async () => {
       if (tcIdLoading) return;  // wait for the seq -> id resolution
       const testCaseId = resolvedTcId;
       if (!testCaseId || Number.isNaN(testCaseId)) {
-        setError(t('invalidTestCaseData'));
+        setError('invalidTestCaseData');
         setLoading(false);
         return;
       }
@@ -72,31 +74,32 @@ export function TestCaseExecutionHistory() {
 
       try {
         const [caseData, historyData] = await Promise.all([
-          testCasesAPI.getById(testCaseId),
-          testCasesAPI.getExecutionHistory(testCaseId, 200),
+          testCasesAPI.getById(testCaseId, { signal }),
+          testCasesAPI.getExecutionHistory(testCaseId, 200, signal),
         ]);
 
-        if (!isMounted) return;
+        if (signal.aborted) return;
         if (projectId && Number(caseData.test_suite?.project_id ?? caseData.project_id) !== Number(projectId)) {
-          setError(t('invalidProjectId'));
+          setError('invalidProjectId');
           return;
         }
         setTestCase(caseData);
-        setHistory(historyData || []);
+        setHistory(Array.isArray(historyData) ? historyData : []);
       } catch (loadError) {
+        if (signal.aborted) return;
         console.error('Failed to load execution history:', loadError);
-        if (isMounted) setError(t('failedToLoadExecutionHistory'));
+        setError('failedToLoadExecutionHistory');
       } finally {
-        if (isMounted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     loadHistory();
 
     return () => {
-      isMounted = false;
+      controller.abort();
     };
-  }, [projectId, language, t, resolvedTcId, tcIdLoading]);
+  }, [projectId, resolvedTcId, tcIdLoading, retryCount]);
 
   const groupedRuns = useMemo(() => {
     const grouped = new Map<number, any[]>();
@@ -151,8 +154,13 @@ export function TestCaseExecutionHistory() {
         <Card className="max-w-lg text-center">
           <CardHeader><CardTitle>{t('executionHistory')}</CardTitle></CardHeader>
           <CardContent className="space-y-4">
-            <p className="text-sm text-muted-foreground">{error}</p>
-            <Button onClick={backToTestCase}>{t('backToTestCase')}</Button>
+            <p role="alert" className="text-sm text-muted-foreground">{t(error)}</p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {error === 'failedToLoadExecutionHistory' && (
+                <Button variant="outline" onClick={() => setRetryCount((count) => count + 1)}>{t('retry')}</Button>
+              )}
+              <Button onClick={backToTestCase}>{t('backToTestCase')}</Button>
+            </div>
           </CardContent>
         </Card>
       </div>

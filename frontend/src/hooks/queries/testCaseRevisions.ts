@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, testCasesAPI } from '@/lib/api';
+import { testCasesPageKeys } from './testCasesPage';
 
 export const testCaseRevisionKeys = {
   detail: (testCaseId: number | null) => ['testCaseRevisions', testCaseId] as const,
@@ -10,10 +11,10 @@ export const testCaseRevisionKeys = {
 export function useTestCaseRevisions(testCaseId: number | null, enabled: boolean) {
   return useQuery({
     queryKey: testCaseRevisionKeys.detail(testCaseId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const [testCase, revisionsRes] = await Promise.all([
-        testCasesAPI.getById(testCaseId as number),
-        api.get(`/test-cases/${testCaseId}/revisions`),
+        testCasesAPI.getById(testCaseId as number, { signal }),
+        api.get(`/test-cases/${testCaseId}/revisions`, { signal }),
       ]);
       return {
         testCase,
@@ -29,6 +30,12 @@ export function useRestoreRevision(testCaseId: number | null) {
   return useMutation({
     mutationFn: (revisionNumber: number) =>
       api.post(`/test-cases/${testCaseId}/revisions/${revisionNumber}/restore`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: testCaseRevisionKeys.detail(testCaseId) }),
+    onSuccess: async ({ data }) => {
+      const projectId = data.test_suite?.project_id ?? data.project_id;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: testCaseRevisionKeys.detail(testCaseId) }),
+        projectId && queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(projectId) }),
+      ]);
+    },
   });
 }

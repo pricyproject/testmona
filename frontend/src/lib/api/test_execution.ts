@@ -106,8 +106,8 @@ export const testCasesAPI = {
     const response = await api.get(`/test-cases/${id}/steps`);
     return response.data;
   },
-  getExecutionHistory: async (id: number, limit: number = 50) => {
-    const response = await api.get(`/test-cases/${id}/execution-history?limit=${limit}`);
+  getExecutionHistory: async (id: number, limit: number = 50, signal?: AbortSignal) => {
+    const response = await api.get(`/test-cases/${id}/execution-history?limit=${limit}`, { signal });
     return response.data;
   },
   createWithSteps: async (testCaseId: number, steps: any[]) => {

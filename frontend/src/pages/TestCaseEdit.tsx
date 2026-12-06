@@ -1,5 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { testCasesPageKeys } from '@/hooks/queries/testCasesPage';
+import { testCaseRevisionKeys } from '@/hooks/queries/testCaseRevisions';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -65,6 +68,7 @@ const parseBooleanFlag = (value: unknown): boolean => {
 };
 
 export function TestCaseEdit() {
+  const queryClient = useQueryClient();
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   // The URL carries the per-project sequence; resolve it to the global test-case id.
   const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
@@ -755,6 +759,7 @@ export function TestCaseEdit() {
         test_steps: draftSteps.length > 0 ? draftSteps : undefined,
       });
       setCreatedDraftInfo((prev) => ({ ...prev, [index]: { id: created.id, title } }));
+      if (currentProjectId) void queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(currentProjectId) });
       toast({ title: t('aiDraftCreated'), description: title });
       return { id: created.id, title };
     } catch (error: any) {
@@ -1017,6 +1022,7 @@ export function TestCaseEdit() {
     }
 
     setSaving(true);
+    let caseUpdated = false;
     try {
       // Payload notes:
       //   - test_suite_id: must be a number (backend column is non-nullable). Null was
@@ -1031,6 +1037,7 @@ export function TestCaseEdit() {
       };
 
       await testCasesAPI.update(numericId, payload);
+      caseUpdated = true;
 
       // Avoid an extra round-trip when the user was never in multistep mode
       // and didn't toggle on — there's nothing to clear.
@@ -1062,6 +1069,10 @@ export function TestCaseEdit() {
         description: t('failedToSaveTestCase'),
       });
     } finally {
+      if (caseUpdated) {
+        if (currentProjectId) void queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(currentProjectId) });
+        void queryClient.invalidateQueries({ queryKey: testCaseRevisionKeys.detail(numericId) });
+      }
       setSaving(false);
     }
   };
