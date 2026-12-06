@@ -18,7 +18,7 @@ type ScopedReportEntity = {
 
 const parsePositiveId = (value: string | null): number | null => {
   const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  return /^\d+$/.test(value ?? '') && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 };
 
 /**
@@ -31,26 +31,22 @@ const parsePositiveId = (value: string | null): number | null => {
  */
 export function ReportsLayout() {
   const { projectId } = useParams<{ projectId: string }>();
+  return <ProjectReports key={projectId} projectId={projectId} />;
+}
+
+function ProjectReports({ projectId }: { projectId: string | undefined }) {
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
   const { t, isRTL } = useTranslation();
-  const ctx = useReportsData(projectId);
+  const activeSection = sectionFromPath(location.pathname);
+  const numericProjectId = parsePositiveId(projectId ?? null);
+  const ctx = useReportsData(numericProjectId, activeSection);
   const [shareOpen, setShareOpen] = useState(false);
   const [scopedEntity, setScopedEntity] = useState<ScopedReportEntity | null>(null);
 
-  const { activeSection, setActiveSection, error, sectionLoading, handleGenerateAnalytics } = ctx;
-
-  // The URL is the source of truth for the active section. Each section has its
-  // own route, so derive the active section from the current path and sync it into
-  // the data hook (which drives section-scoped loading).
-  useEffect(() => {
-    const next = sectionFromPath(location.pathname);
-    if (next !== activeSection) setActiveSection(next);
-  }, [location.pathname, activeSection, setActiveSection]);
-
+  const { error, sectionLoading, handleGenerateAnalytics } = ctx;
   const isLoading = sectionLoading(activeSection);
-  const numericProjectId = parsePositiveId(projectId || null);
   const testPlanId = parsePositiveId(searchParams.get('test_plan_id'));
   const milestoneId = parsePositiveId(searchParams.get('milestone_id'));
   const scope = useMemo(() => {
@@ -108,7 +104,7 @@ export function ReportsLayout() {
         </div>
       </div>
 
-      {scopedEntity && (
+      {scopedEntity && scopedEntity.type === scope?.type && scopedEntity.id === scope.id && (
         <div className="flex flex-col gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -126,7 +122,7 @@ export function ReportsLayout() {
 
       {/* Surface load failures instead of leaving the page silently empty */}
       {error && !isLoading && (
-        <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+        <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>

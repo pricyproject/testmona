@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useToast } from '@/hooks/use-toast';
 import { useAuthStore } from '@/stores/authStore';
@@ -17,10 +17,10 @@ import {
 const timeRangeToDays = (timeRange: string) =>
   timeRange === '24h' ? 1 : timeRange === '7d' ? 7 : timeRange === '30d' ? 30 : 90;
 
-const parseReportProjectId = (value: string | undefined): number | null => {
-  if (!value) return null;
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
+const sectionPanels: Record<SectionKey, LoadKey[]> = {
+  overview: ['dashboard'],
+  'coverage-risk': ['coverage', 'traceability', 'granular'],
+  activity: ['activity', 'test-activity'],
 };
 
 export interface TraceabilityFilters {
@@ -38,28 +38,23 @@ export interface TraceabilityFilters {
  * A monotonic `requestSeq` discards responses from superseded requests (section
  * switches / project changes / refreshes) so stale data never overwrites fresh data.
  */
-export function useReportsData(projectId: string | undefined) {
+export function useReportsData(selectedProject: number | null, activeSection: SectionKey) {
   const { t } = useTranslation();
   const { toast } = useToast();
   const currentUser = useAuthStore((s) => s.user);
 
   const [layoutWidgetId, setLayoutWidgetId] = useState<number | null>(null);
-  const [activeSection, setActiveSection] = useState<SectionKey>('overview');
   const [searchQuery, setSearchQuery] = useState('');
   const [timeRange, setTimeRange] = useState('7d');
   const [isEditMode, setIsEditMode] = useState(false);
   const [loadingByTab, setLoadingByTab] = useState<Partial<Record<LoadKey, boolean>>>({});
   const setTabLoading = (tab: LoadKey, value: boolean) =>
     setLoadingByTab((prev) => ({ ...prev, [tab]: value }));
-  // Errors are tracked per panel. Many sections load several panels sequentially;
-  // a single shared error slot would let a later success wipe an earlier failure
-  // (e.g. traceability fails, coverage then succeeds → failure vanishes). `error`
-  // exposes the first active message so the banner and empty states are unchanged.
   const [errorByTab, setErrorByTab] = useState<Partial<Record<LoadKey, string | null>>>({});
   const setError = (tab: LoadKey, value: string | null) =>
     setErrorByTab((prev) => ({ ...prev, [tab]: value }));
-  const error = useMemo(() => Object.values(errorByTab).find(Boolean) ?? null, [errorByTab]);
-  const [selectedProject, setSelectedProject] = useState<number | null>(() => parseReportProjectId(projectId));
+  const sectionErrors = sectionPanels[activeSection].map((panel) => errorByTab[panel]).filter(Boolean);
+  const error = sectionErrors.join(' ');
 
   const requestSeq = useRef(0);
   // Per-tab record of the most recent request's sequence. The loading flag is
@@ -69,8 +64,6 @@ export function useReportsData(projectId: string | undefined) {
   // on initial deep-link navigation).
   const tabSeq = useRef<Partial<Record<LoadKey, number>>>({});
 
-  // Start a tracked request: bump the global sequence (used to discard stale
-  // data from superseded requests) and mark this as the latest request for `tab`.
   const beginRequest = (tab: LoadKey): number => {
     const seq = ++requestSeq.current;
     tabSeq.current[tab] = seq;
@@ -100,8 +93,7 @@ export function useReportsData(projectId: string | undefined) {
   const [shareableReports, setShareableReports] = useState<any[]>([]);
   const [dashboardWidgets, setDashboardWidgets] = useState<DashboardWidgetDef[]>(
     () => {
-      const id = parseReportProjectId(projectId);
-      return id == null ? DEFAULT_WIDGETS : loadWidgetLayout(id);
+      return selectedProject == null ? DEFAULT_WIDGETS : loadWidgetLayout(selectedProject);
     }
   );
 
@@ -122,11 +114,10 @@ export function useReportsData(projectId: string | undefined) {
   const [traceabilityPage, setTraceabilityPage] = useState(0);
   const TRACEABILITY_PAGE_SIZE = 25;
 
-  // Update selected project (and its saved widget layout) when the URL parameter changes.
+  // The layout remounts this hook when the route's project changes.
   useEffect(() => {
-    const id = parseReportProjectId(projectId);
+    const id = selectedProject;
     if (id == null) return;
-    setSelectedProject(id);
     setDashboardWidgets(loadWidgetLayout(id));
     setLayoutWidgetId(null);
 
@@ -154,7 +145,7 @@ export function useReportsData(projectId: string | undefined) {
     return () => {
       cancelled = true;
     };
-  }, [projectId, currentUser]);
+  }, [selectedProject, currentUser?.id]);
 
   const loadDashboardAnalytics = async (): Promise<boolean> => {
     if (!selectedProject) return false;
@@ -234,11 +225,19 @@ export function useReportsData(projectId: string | undefined) {
         priority: traceabilityFilters.priority === 'all' ? undefined : traceabilityFilters.priority,
         coverage_status: traceabilityFilters.coverage_status === 'all' ? undefined : traceabilityFilters.coverage_status,
         test_status: traceabilityFilters.test_status === 'all' ? undefined : traceabilityFilters.test_status,
-        search: traceabilityFilters.search || undefined,
+        search: traceabilityFilters.search.trim() || undefined,
         skip: traceabilityPage * TRACEABILITY_PAGE_SIZE,
         limit: TRACEABILITY_PAGE_SIZE,
       });
       if (!isLatestRequest('traceability', seq)) return true;
+      const matched = data?.matched_requirements;
+      if (typeof matched === 'number') {
+        const lastPage = Math.max(0, Math.ceil(matched / TRACEABILITY_PAGE_SIZE) - 1);
+        if (traceabilityPage > lastPage) {
+          setTraceabilityPage(lastPage);
+          return true;
+        }
+      }
       setTraceabilityData(data);
       return true;
     } catch (err) {
@@ -326,43 +325,23 @@ export function useReportsData(projectId: string | undefined) {
 
   const handleGenerateCoverageReport = () => loadCoverageData(true);
 
-  // Load all data backing a section. Loaders run sequentially so the requestSeq
-  // staleness guard still protects against a mid-load section switch.
-  const loadSection = async (section: SectionKey, generateCoverage = false): Promise<boolean> => {
-    // Drop stale errors from a previously-viewed section before reloading, so an
-    // old failure can't linger on a section that now loads cleanly.
-    setErrorByTab({});
+  const loadSection = async (section: SectionKey): Promise<boolean> => {
     switch (section) {
       case 'overview':
         return loadDashboardAnalytics();
       case 'coverage-risk': {
-        const a = await loadTraceabilityData();
-        const b = await loadCoverageData(generateCoverage);
-        const c = await loadGranularInsights();
-        return a && b && c;
+        const results = await Promise.all([loadTraceabilityData(), loadCoverageData(true), loadGranularInsights()]);
+        return results.every(Boolean);
       }
       case 'activity': {
-        const a = await loadActivityStatistics();
-        const b = await loadTestActivity();
-        return a && b;
+        const results = await Promise.all([loadActivityStatistics(), loadTestActivity()]);
+        return results.every(Boolean);
       }
-      default:
-        return true;
     }
   };
 
-  const sectionLoading = (section: SectionKey): boolean => {
-    switch (section) {
-      case 'overview':
-        return !!loadingByTab.dashboard;
-      case 'coverage-risk':
-        return !!(loadingByTab.traceability || loadingByTab.coverage || loadingByTab.granular);
-      case 'activity':
-        return !!(loadingByTab.activity || loadingByTab['test-activity']);
-      default:
-        return false;
-    }
-  };
+  const sectionLoading = (section: SectionKey): boolean =>
+    sectionPanels[section].some((panel) => Boolean(loadingByTab[panel]));
 
   // Toggle dashboard edit mode; persist the widget layout when leaving edit mode.
   const handleToggleEditMode = async () => {
@@ -410,7 +389,7 @@ export function useReportsData(projectId: string | undefined) {
   // Refresh the data for the active section and report the outcome honestly.
   const handleGenerateAnalytics = async () => {
     const section = activeSection;
-    const ok = await loadSection(section, section === 'coverage-risk');
+    const ok = await loadSection(section);
     toast({
       title: ok ? t('reports_toast_analyticsUpdated') : t('reports_toast_updateFailed'),
       description: ok
@@ -428,13 +407,14 @@ export function useReportsData(projectId: string | undefined) {
       return { data: { dashboard: dashboardAnalytics, timeSeries: analyticsTimeSeries }, filename: 'overview-analytics.json' };
     }
     if (section === 'coverage-risk') {
-      const hasData = (coverageReports && coverageReports.length) || traceabilityData;
+      const hasData = coverageReports.length || traceabilityData || granularInsights || testExecutionStatus;
       if (!hasData) return null;
       return {
         data: {
           coverage: coverageReports,
           traceability: traceabilityData,
           granular_insights: granularInsights,
+          test_execution_status: testExecutionStatus,
         },
         filename: 'coverage-and-risk.json',
       };
@@ -471,41 +451,43 @@ export function useReportsData(projectId: string | undefined) {
     });
   };
 
-  // Reload a whole section only when the section, project, or time range changes.
-  // Section-scoped filters are handled by their own effects below so that, say,
-  // changing the traceability pagination doesn't refetch the coverage report and
-  // granular insights (three parallel spinners and wasted round-trips).
   useEffect(() => {
-    loadSection(activeSection);
+    if (activeSection === 'overview') void loadDashboardAnalytics();
+    if (activeSection === 'activity') {
+      void loadActivityStatistics();
+      void loadTestActivity();
+    }
   }, [activeSection, selectedProject, timeRange]);
 
-  // Fine-grained filter changes refresh only the panel they belong to.
+  useEffect(() => {
+    if (activeSection === 'coverage-risk') void loadCoverageData();
+  }, [activeSection, selectedProject]);
+
   useEffect(() => {
     if (activeSection !== 'coverage-risk') return;
     void loadGranularInsights();
-  }, [granularFilter]);
+  }, [activeSection, selectedProject, timeRange, granularFilter]);
 
   useEffect(() => {
     if (activeSection !== 'coverage-risk') return;
     void loadTraceabilityData();
-  }, [traceabilityFilters, traceabilityPage]);
+  }, [activeSection, selectedProject, traceabilityFilters, traceabilityPage]);
 
   // Debounce free-text traceability search → applied filter (server-side).
   useEffect(() => {
+    const search = searchQuery.trim();
+    if (traceabilityFilters.search === search) return;
     const handle = setTimeout(() => {
-      setTraceabilityFilters((prev) =>
-        prev.search === searchQuery ? prev : { ...prev, search: searchQuery }
-      );
+      setTraceabilityFilters((prev) => ({ ...prev, search }));
       setTraceabilityPage(0);
     }, 350);
     return () => clearTimeout(handle);
-  }, [searchQuery]);
+  }, [searchQuery, traceabilityFilters.search]);
 
   return {
     // identity / view state
     selectedProject,
     activeSection,
-    setActiveSection,
     searchQuery,
     setSearchQuery,
     timeRange,
@@ -513,6 +495,7 @@ export function useReportsData(projectId: string | undefined) {
     isEditMode,
     setIsEditMode,
     error,
+    errorByTab,
     loadingByTab,
     sectionLoading,
     // data

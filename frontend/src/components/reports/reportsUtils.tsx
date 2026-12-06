@@ -18,7 +18,7 @@ export const isSectionKey = (value: string | undefined): value is SectionKey =>
 // layout derives the active section from the location rather than from a tab state.
 // An unknown/missing slug falls back to the default section.
 export const sectionFromPath = (pathname: string): SectionKey => {
-  const slug = pathname.match(/\/reports\/([^/?#]+)/)?.[1];
+  const slug = pathname.match(/\/reports\/([^/?#]+)\/?$/i)?.[1]?.toLowerCase();
   return isSectionKey(slug) ? slug : 'overview';
 };
 
