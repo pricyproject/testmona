@@ -137,6 +137,26 @@ const getSuiteIdFromSelectionValue = (value: string): number | null => {
 };
 
 type AIAssistantAction = 'suggest_steps' | 'improve_expected_result' | 'add_negative_cases' | 'convert_to_gherkin' | 'split_broad_case';
+type CaseSortField = 'id' | 'title' | 'created_at' | 'order_index';
+const EMPTY_TEST_CASES: TestCase[] = [];
+
+function compareTestCases(left: TestCase, right: TestCase, field: CaseSortField): number {
+  let order: number;
+  switch (field) {
+    case 'id':
+      order = (left.project_seq ?? left.id) - (right.project_seq ?? right.id);
+      break;
+    case 'order_index':
+      order = (left.order_index ?? 0) - (right.order_index ?? 0);
+      break;
+    default: {
+      const leftValue = left[field];
+      const rightValue = right[field];
+      order = leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0;
+    }
+  }
+  return order || left.id - right.id;
+}
 
 export function TestCases() {
   const { t, isRTL } = useTranslation();
@@ -328,7 +348,7 @@ export function TestCases() {
   const [destinationSection, setDestinationSection] = useState<string>('');
 
   // Sorting and filtering state
-  const [sortField, setSortField] = useState<string>('created_at');
+  const [sortField, setSortField] = useState<CaseSortField>('created_at');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
 
   // Memoized badge functions that use database data
@@ -387,19 +407,13 @@ export function TestCases() {
   }, [dbPriorities]);
   const [filterType, setFilterType] = useState<string>('all');
   const [filterPriority, setFilterPriority] = useState<string>('all');
-  // Keep the list available for immediate updates after confirmed deletes.
-  const [apiTestCases, setApiTestCases] = useState<TestCase[]>([]);
+  const testCasesQuery = useProjectTestCases(currentProjectId);
+  const apiTestCases = testCasesQuery.data ?? EMPTY_TEST_CASES;
+  const loading = testCasesQuery.isLoading;
   const testTypes = useMemo(() => Array.from(new Set([
     ...testTypeOptions.map((option) => option.value),
     ...apiTestCases.map((testCase) => testCase.test_type?.toLowerCase()).filter(Boolean),
   ])).sort(), [apiTestCases, testTypeOptions]);
-  const testCasesQuery = useProjectTestCases(
-    currentProjectId,
-    manualOrder ? 'order_index' : sortField,
-    manualOrder ? 'asc' : sortDirection,
-    !!currentProjectId,
-  );
-  const loading = !!currentProjectId && testCasesQuery.isFetching;
 
   useEffect(() => {
     let isMounted = true;
@@ -648,29 +662,19 @@ export function TestCases() {
     }
   }, [isDialogOpen, isModalOpening]);
 
-  // Seed fetched cases into local state + derive counts/types (the query keyed
-  // on project + sort handles refetching when those change).
-  useEffect(() => {
-    if (!currentProjectId) {
-      setApiTestCases([]);
-      return;
-    }
-    if (!testCasesQuery.data) {
-      // A new project means a new query key, so `data` is undefined until the
-      // first page lands. Clear now: keeping the old array would show the
-      // previous project's test cases under the new project's URL.
-      setApiTestCases([]);
-      return;
-    }
-    const fetched = testCasesQuery.data;
-    setApiTestCases(fetched);
-  }, [currentProjectId, testCasesQuery.data]);
-
-  // Every sort shares the same records, so mutations invalidate all sort caches.
   const loadTestCases = async () => {
     if (currentProjectId) {
       await queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(currentProjectId) });
     }
+  };
+
+  const removeDeletedCases = async (deletedIds: Set<number>) => {
+    const queryKey = testCasesPageKeys.project(currentProjectId);
+    await queryClient.cancelQueries({ queryKey });
+    queryClient.setQueryData<TestCase[]>(queryKey, (cases) =>
+      cases?.filter((testCase) => !deletedIds.has(testCase.id)));
+    setSelectedTestCases((previous) => previous.filter((id) => !deletedIds.has(id)));
+    await Promise.all([loadTestCases(), loadSections()]);
   };
 
   function findSectionById(sections: Section[], sectionId: string): Section | null {
@@ -1113,32 +1117,34 @@ export function TestCases() {
     };
   }, [apiTestCases, testSuites]);
 
-  // Filtered and sorted test cases (client-side filtering only for search and filters)
-  const filteredAndSortedTestCases = useMemo(() => {
+  const scopedTestCases = useMemo(() => {
+    if (selectedTestSuite === 'all') return apiTestCases;
+    const selectedSuiteId = getSuiteIdFromSelectionValue(selectedTestSuite);
+    if (selectedSuiteId != null) {
+      const unsectioned = isUnsectionedSelectionValue(selectedTestSuite);
+      return apiTestCases.filter((testCase) =>
+        testCase.test_suite_id === selectedSuiteId && (!unsectioned || testCase.section_id == null));
+    }
+
     const selectedSectionIds = selectedSection && new Set(collectSectionAndDescendantIds(selectedSection));
-    return apiTestCases.filter(testCase => {
-      const matchesSearch = testCaseMatchesQuery(testCase, parsedSearchQuery);
-      const matchesCustomField = matchesCustomFieldFilter(testCase);
+    return apiTestCases.filter((testCase) => testCase.section_id != null && selectedSectionIds?.has(testCase.section_id));
+  }, [apiTestCases, selectedSection, selectedTestSuite]);
 
-      const matchesType = filterType === 'all' || normalizeSearchValue(testCase.test_type) === normalizeSearchValue(filterType);
-      const matchesPriority = filterPriority === 'all' || normalizeSearchValue(testCase.priority) === normalizeSearchValue(filterPriority);
-      let matchesSuite = true;
-      if (selectedTestSuite !== 'all') {
-        const selectedSuiteId = getSuiteIdFromSelectionValue(selectedTestSuite);
+  const sortedTestCases = useMemo(() => {
+    const field = manualOrder ? 'order_index' : sortField;
+    const direction = manualOrder || sortDirection === 'asc' ? 1 : -1;
+    return [...scopedTestCases].sort((left, right) => compareTestCases(left, right, field) * direction);
+  }, [scopedTestCases, manualOrder, sortField, sortDirection]);
 
-        if (selectedSuiteId) {
-          matchesSuite = testCase.test_suite_id === selectedSuiteId;
-          if (isUnsectionedSelectionValue(selectedTestSuite)) {
-            matchesSuite = matchesSuite && !testCase.section_id;
-          }
-        } else {
-          matchesSuite = testCase.section_id != null && !!selectedSectionIds?.has(testCase.section_id);
-        }
-      }
-
-      return matchesSearch && matchesCustomField && matchesType && matchesPriority && matchesSuite;
-    });
-  }, [apiTestCases, selectedSection, parsedSearchQuery, customFieldFilterId, customFieldFilterValue, filterType, filterPriority, selectedTestSuite, selectedCustomFieldFilter]);
+  const filteredAndSortedTestCases = useMemo(() => {
+    const type = normalizeSearchValue(filterType);
+    const priority = normalizeSearchValue(filterPriority);
+    return sortedTestCases.filter((testCase) =>
+      (type === 'all' || normalizeSearchValue(testCase.test_type) === type) &&
+      (priority === 'all' || normalizeSearchValue(testCase.priority) === priority) &&
+      matchesCustomFieldFilter(testCase) &&
+      testCaseMatchesQuery(testCase, parsedSearchQuery));
+  }, [sortedTestCases, parsedSearchQuery, customFieldFilterValue, filterType, filterPriority, selectedCustomFieldFilter]);
 
   // Reset page when filters change
   useEffect(() => {
@@ -1985,7 +1991,7 @@ export function TestCases() {
   // Toggle direction when re-clicking the active column, otherwise start the
   // newly chosen column ascending (instead of inheriting the previous column's
   // direction, which made a fresh column sort backwards half the time).
-  const toggleSort = (field: string) => {
+  const toggleSort = (field: CaseSortField) => {
     if (manualOrder) {
       toggleManualOrder();
       setSortField(field);
@@ -2018,19 +2024,17 @@ export function TestCases() {
       // rows that did delete, nor leave them showing in the table.
       const ids = [...selectedTestCases];
       const outcomes = await Promise.allSettled(ids.map((id) => testCasesAPI.delete(id)));
-      const deletedIds = ids.filter((_, index) => outcomes[index].status === 'fulfilled');
-      const failedCount = ids.length - deletedIds.length;
+      const deletedIds = new Set(ids.filter((_, index) => outcomes[index].status === 'fulfilled'));
+      const failedCount = ids.length - deletedIds.size;
 
-      setApiTestCases(prev => prev.filter(tc => !deletedIds.includes(tc.id)));
-      setSelectedTestCases(prev => prev.filter(id => !deletedIds.includes(id)));
       setIsBulkDeleteOpen(false);
 
       if (failedCount === 0) {
         toast({
           title: t('success'),
-          description: t('deletedTestCasesSuccessfully', { count: deletedIds.length }),
+          description: t('deletedTestCasesSuccessfully', { count: deletedIds.size }),
         });
-      } else if (deletedIds.length === 0) {
+      } else if (deletedIds.size === 0) {
         toast({
           title: t('error'),
           description: t('failedToDeleteSomeTestCases'),
@@ -2039,14 +2043,12 @@ export function TestCases() {
       } else {
         toast({
           title: t('partialSuccess'),
-          description: t('deletedTestCasesPartial', { count: deletedIds.length, failed: failedCount }),
+          description: t('deletedTestCasesPartial', { count: deletedIds.size, failed: failedCount }),
           variant: "destructive",
         });
       }
 
-      // Reload data to refresh counts
-      await loadTestCases();
-      await loadSections();
+      if (deletedIds.size) await removeDeletedCases(deletedIds);
     } finally {
       setIsDeleting(false);
     }
@@ -2239,9 +2241,6 @@ export function TestCases() {
     try {
       await testCasesAPI.delete(testCaseId);
 
-      // Remove from local state
-      setApiTestCases(prev => prev.filter(tc => tc.id !== testCaseId));
-      setSelectedTestCases(prev => prev.filter(id => id !== testCaseId));
       setTestCaseToDelete(null);
 
       toast({
@@ -2249,9 +2248,7 @@ export function TestCases() {
         description: t('testCaseDeletedSuccessfully'),
       });
 
-      // Reload data to refresh counts
-      await loadTestCases();
-      await loadSections();
+      await removeDeletedCases(new Set([testCaseId]));
     } catch (error) {
       console.error('Failed to delete test case:', error);
       toast({
@@ -3685,7 +3682,7 @@ export function TestCases() {
                           isRTL={isRTL}
                         />
                       ))}
-                      {!loading && testCasesQuery.isError && paginatedTestCases.length === 0 && (
+                       {!loading && testCasesQuery.isError && (
                         <TableRow>
                           <TableCell colSpan={8} className="h-40 text-center">
                             <p role="alert" className="mb-3 text-destructive">{getApiErrorMessage(testCasesQuery.error, t('failedToLoadData'))}</p>
