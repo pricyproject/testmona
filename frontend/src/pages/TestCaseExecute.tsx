@@ -25,7 +25,6 @@ export function TestCaseExecute() {
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   // The URL carries the per-project sequence; resolve it to the global test-case id.
   const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
-  const { canWrite } = useProjectPermissions(projectId != null ? Number(projectId) : null);
   const navigate = useNavigate();
   const { t, isRTL, language } = useTranslation();
   const { toast } = useToast();
@@ -35,6 +34,7 @@ export function TestCaseExecute() {
   const [creating, setCreating] = useState(false);
   const [testCase, setTestCase] = useState<any>(null);
   const [resolvedProjectId, setResolvedProjectId] = useState<number | null>(null);
+  const { canWrite } = useProjectPermissions(resolvedProjectId ?? (projectId ? Number(projectId) : null));
   const [candidateRuns, setCandidateRuns] = useState<CandidateRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [newRunName, setNewRunName] = useState('');
@@ -125,11 +125,13 @@ export function TestCaseExecute() {
 
   const goBackToCase = () => {
     if (!id) return;
-    if (resolvedProjectId) {
-      navigate(`/projects/${resolvedProjectId}/test-cases/${testCase?.project_seq ?? testCase?.id ?? id}`);
-      return;
+    if (resolvedProjectId && testCase?.project_seq) {
+      navigate(`/projects/${resolvedProjectId}/test-cases/${testCase.project_seq}`);
+    } else if (Number.isSafeInteger(resolvedTcId) && resolvedTcId > 0) {
+      navigate(`/test-cases/${resolvedTcId}`);
+    } else {
+      navigate('/projects');
     }
-    navigate(`/test-cases/${id}`);
   };
 
   const navigateToExecution = (runId: number, runSeq?: number | null) => {

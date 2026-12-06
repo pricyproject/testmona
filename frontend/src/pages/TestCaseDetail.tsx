@@ -73,7 +73,6 @@ export function TestCaseDetail() {
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   // The URL carries the per-project sequence; resolve it to the global test-case id.
   const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
-  const { canWrite } = useProjectPermissions(projectId != null ? Number(projectId) : null);
   const role = normalizeRole(useAuthStore((state) => state.user?.role));
   const canViewRevisions = role === USER_ROLES.ADMIN || role === USER_ROLES.MANAGER;
   const navigate = useNavigate();
@@ -127,13 +126,19 @@ export function TestCaseDetail() {
   }, [testCase]);
 
   const effectiveProjectId = projectId || testSuite?.project_id?.toString() || testCase?.project_id?.toString();
+  const { canWrite } = useProjectPermissions(effectiveProjectId ? Number(effectiveProjectId) : null);
+  const casePath = testCase && (
+    effectiveProjectId && testCase.project_seq
+      ? `/projects/${effectiveProjectId}/test-cases/${testCase.project_seq}`
+      : `/test-cases/${testCase.id}`
+  );
 
   const navigateBack = () => {
     if (effectiveProjectId) {
       navigate(`/projects/${effectiveProjectId}/test-cases`);
       return;
     }
-    navigate('/test-cases');
+    navigate('/projects');
   };
 
   const resetDetailState = () => {
@@ -405,20 +410,11 @@ export function TestCaseDetail() {
   const hasCustomFieldRows = customFieldsLoading || customFieldRows.length > 0;
 
   const handleExecute = () => {
-    if (!testCase) return;
-    if (effectiveProjectId) {
-      navigate(`/projects/${effectiveProjectId}/test-cases/${testCase.project_seq ?? testCase.id}/execute`);
-      return;
-    }
-    navigate(`/test-cases/${testCase.project_seq ?? testCase.id}/execute`);
+    if (casePath) navigate(`${casePath}/execute`);
   };
 
   const handleEdit = () => {
-    if (effectiveProjectId) {
-      navigate(`/projects/${effectiveProjectId}/test-cases/${testCase?.project_seq ?? testCase?.id}/edit`);
-      return;
-    }
-    navigate(`/test-cases/${testCase?.project_seq ?? testCase?.id}/edit`);
+    if (casePath) navigate(`${casePath}/edit`);
   };
 
   const handleShare = async () => {
@@ -437,11 +433,6 @@ export function TestCaseDetail() {
     }
   };
 
-  const casePath = effectiveProjectId
-    ? `/projects/${effectiveProjectId}/test-cases/${testCase?.project_seq ?? testCase?.id}`
-    : `/test-cases/${testCase?.id}`;
-  const revisionsPath = `${casePath}/revisions`;
-  const executionHistoryPath = `${casePath}/execution-history`;
   // Project-first requirement URLs carry the per-project sequence; linking by the
   // global id opens whichever requirement happens to own that number in this project.
   const getLinkedRequirementPath = (requirement: Requirement) => (
@@ -481,8 +472,8 @@ export function TestCaseDetail() {
       </span>
     );
   };
-  const openRevisionsPage = () => navigate(revisionsPath);
-  const openExecutionHistoryPage = () => navigate(executionHistoryPath);
+  const openRevisionsPage = () => { if (casePath) navigate(`${casePath}/revisions`); };
+  const openExecutionHistoryPage = () => { if (casePath) navigate(`${casePath}/execution-history`); };
 
   if (loading || tcIdLoading || isValidatingProject) {
     return (
@@ -999,7 +990,7 @@ export function TestCaseDetail() {
               </CardContent>
             </Card>
 
-            {(revisionsLoading || revisions.length > 0) && (
+              {casePath && (revisionsLoading || revisions.length > 0) && (
               <Card id="revision-history" className="border-slate-200 shadow-xs dark:border-slate-800">
                 <CardHeader className="flex flex-row items-center justify-between gap-3">
                   <CardTitle className="flex items-center gap-2 text-base">
@@ -1020,7 +1011,7 @@ export function TestCaseDetail() {
                       {revisions.slice(0, 5).map((revision) => (
                         <Link
                           key={revision.id}
-                          to={revisionsPath}
+                          to={`${casePath}/revisions?revision=${revision.revision_number}`}
                           className="block rounded-xl border border-slate-200 p-3 text-sm transition hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800"
                         >
                           <div className="flex items-center justify-between gap-3">

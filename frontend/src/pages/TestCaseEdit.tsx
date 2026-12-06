@@ -27,12 +27,11 @@ import {
 } from '@/components/ui/alert-dialog';
 import { ArrowLeft, Save, Trash2, Plus, AlertTriangle, RefreshCw, Loader2, Sparkles, ListChecks, Target, FileCode2, Split, ShieldAlert, Check, CopyPlus, ExternalLink, type LucideIcon } from 'lucide-react';
 import { ToastAction } from '@/components/ui/toast';
-import { aiManagerAPI, AIManagerStatus, testCasesAPI, testSuitesAPI, projectsAPI, sectionsAPI, customFieldsAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { aiManagerAPI, AIManagerStatus, testCasesAPI, testSuitesAPI, sectionsAPI, customFieldsAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { loadProjectParameters } from '@/utils/parameters';
 import { CustomFieldDefinition } from '@/types';
-import { useProjectStore } from '@/stores/projectStore';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 
@@ -72,9 +71,7 @@ export function TestCaseEdit() {
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   // The URL carries the per-project sequence; resolve it to the global test-case id.
   const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
-  const { canWrite } = useProjectPermissions(projectId != null ? Number(projectId) : null);
   const navigate = useNavigate();
-  const { setSelectedProject, projects } = useProjectStore();
   const { t, isRTL, language } = useTranslation();
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
@@ -109,6 +106,8 @@ export function TestCaseEdit() {
   const [testSuiteOptions, setTestSuiteOptions] = useState<{ id: number; name: string }[]>([]);
   const [testSuitesLoading, setTestSuitesLoading] = useState(false);
   const [currentProjectId, setCurrentProjectId] = useState<number | null>(null);
+  const routeProjectId = projectId ? Number(projectId) : null;
+  const { canWrite } = useProjectPermissions(routeProjectId ?? currentProjectId);
   const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
   const [customFieldValues, setCustomFieldValues] = useState<Record<number, string>>({});
   const [existingCustomFieldValueIds, setExistingCustomFieldValueIds] = useState<Record<number, number>>({});
@@ -144,11 +143,13 @@ export function TestCaseEdit() {
   }, [formData.test_type, testTypeOptions]);
 
   const navigateBack = () => {
-    const targetProjectId = currentProjectId || (projectId ? parseInt(projectId, 10) : null);
-    if (targetProjectId) {
-      navigate(`/projects/${targetProjectId}/test-cases/${loadedCaseSequence ?? id}`);
+    const targetProjectId = currentProjectId ?? routeProjectId;
+    if (targetProjectId && loadedCaseSequence) {
+      navigate(`/projects/${targetProjectId}/test-cases/${loadedCaseSequence}`);
+    } else if (Number.isSafeInteger(resolvedTcId) && resolvedTcId > 0) {
+      navigate(`/test-cases/${resolvedTcId}`);
     } else {
-      navigate(`/test-cases/${id}`);
+      navigate(targetProjectId ? `/projects/${targetProjectId}/test-cases` : '/projects');
     }
   };
 
@@ -200,6 +201,8 @@ export function TestCaseEdit() {
       setLoading(true);
       setIsValidatingProject(true);
       setLoadError(null);
+      setCurrentProjectId(null);
+      setLoadedCaseSequence(null);
       pristineSnapshot.current = null;
 
       if (tcIdLoading) return;  // wait for the seq -> id resolution
@@ -216,36 +219,24 @@ export function TestCaseEdit() {
       try {
         const testCaseData = await testCasesAPI.getById(numericId);
         if (!isMounted) return;
-        setLoadedCaseSequence(testCaseData.project_seq ?? numericId);
+        setLoadedCaseSequence(testCaseData.project_seq ?? null);
 
-        // The seq resolver falls back to the global id when the project has no
-        // such sequence, so the record may belong to another project. Prefer the
-        // case's own denormalised project_id and only pay for the suite lookup
-        // when that column is missing (older rows).
-        if (projectId) {
-          let actualProjectId = Number((testCaseData as any).project_id ?? NaN);
-          if (!Number.isFinite(actualProjectId) && testCaseData.test_suite_id) {
-            try {
-              const testSuiteData = await testSuitesAPI.getById(testCaseData.test_suite_id);
-              if (!isMounted) return;
-              actualProjectId = Number(testSuiteData?.project_id);
-            } catch (suiteError) {
-              console.error('Failed to validate test case project:', suiteError);
-              // Non-blocking: fall through and let the user edit if the API recovers.
-            }
-          }
-          const requestedProjectId = Number(projectId);
-          if (
-            Number.isFinite(actualProjectId) &&
-            Number.isFinite(requestedProjectId) &&
-            actualProjectId !== requestedProjectId
-          ) {
-            // Project-scoped URLs carry the per-project sequence, not the global id.
-            const seq = (testCaseData as any).project_seq ?? numericId;
-            navigate(`/projects/${actualProjectId}/test-cases/${seq}/edit`, { replace: true });
-            return;
-          }
+        // Legacy case URLs have no project parameter. Resolve the owner before
+        // loading project-specific options or checking permissions.
+        let actualProjectId = testCaseData.project_id ?? testCaseData.test_suite?.project_id ?? null;
+        if (!actualProjectId && testCaseData.test_suite_id) {
+          const suite = await testSuitesAPI.getById(testCaseData.test_suite_id);
+          if (!isMounted) return;
+          actualProjectId = suite?.project_id ?? null;
         }
+        if (routeProjectId && actualProjectId && routeProjectId !== actualProjectId) {
+          const target = testCaseData.project_seq
+            ? `/projects/${actualProjectId}/test-cases/${testCaseData.project_seq}/edit`
+            : `/test-cases/${numericId}/edit`;
+          navigate(target, { replace: true });
+          return;
+        }
+        setCurrentProjectId(actualProjectId ?? routeProjectId);
 
         const suiteId = (testCaseData as any).test_suite_id ?? null;
         const sectionId = (testCaseData as any).section_id ?? null;
@@ -306,27 +297,6 @@ export function TestCaseEdit() {
           customFieldValues: existingCustomValues.fieldValues,
         });
 
-        let determinedProjectId: number | null = null;
-        if (projectId) {
-          const parsed = Number(projectId);
-          if (Number.isFinite(parsed) && parsed > 0) determinedProjectId = parsed;
-        } else if (suiteId) {
-          try {
-            const suite = await testSuitesAPI.getById(suiteId);
-            determinedProjectId = suite?.project_id || null;
-          } catch (error) {
-            console.error('Failed to fetch test suite:', error);
-          }
-        }
-
-        if (!isMounted) return;
-        if (determinedProjectId) {
-          setCurrentProjectId(determinedProjectId);
-          const projList = Array.isArray(projects) ? projects : [];
-          const proj = projList.find((p) => p.id === determinedProjectId)
-            || await projectsAPI.getById(determinedProjectId).catch(() => null);
-          if (isMounted && proj) setSelectedProject(proj);
-        }
       } catch (error) {
         console.error('Failed to fetch test case:', error);
         if (isMounted) setLoadError('failedToLoadTestCase');
@@ -343,7 +313,7 @@ export function TestCaseEdit() {
       isMounted = false;
     };
 
-  }, [id, projectId, resolvedTcId, tcIdLoading]);
+  }, [id, routeProjectId, resolvedTcId, tcIdLoading, navigate]);
 
   useEffect(() => {
     let isMounted = true;
@@ -368,10 +338,17 @@ export function TestCaseEdit() {
   }, []);
 
   useEffect(() => {
+    const optionsProjectId = routeProjectId ?? currentProjectId;
+    if (!optionsProjectId) {
+      setTestTypeOptions([]);
+      return;
+    }
+    let cancelled = false;
     const loadTestTypes = async () => {
       setTestTypesLoading(true);
       try {
-        const definitions = await enumsAPI.getTestTypes(projectId ? Number(projectId) : undefined);
+        const definitions = await enumsAPI.getTestTypes(optionsProjectId);
+        if (cancelled) return;
         const options = (Array.isArray(definitions) ? definitions : [])
           .filter((definition: any) => definition?.name)
           .map((definition: any) => ({
@@ -381,6 +358,7 @@ export function TestCaseEdit() {
 
         setTestTypeOptions(options);
       } catch (error) {
+        if (cancelled) return;
         console.error('Failed to load test type definitions:', error);
         setTestTypeOptions([
           { value: 'manual', label: t('manual') },
@@ -393,12 +371,13 @@ export function TestCaseEdit() {
           { value: 'usability', label: 'Usability' },
         ]);
       } finally {
-        setTestTypesLoading(false);
+        if (!cancelled) setTestTypesLoading(false);
       }
     };
 
     loadTestTypes();
-  }, [language]);
+    return () => { cancelled = true; };
+  }, [currentProjectId, routeProjectId, language, t]);
 
   useEffect(() => {
     const loadCustomFields = async () => {
