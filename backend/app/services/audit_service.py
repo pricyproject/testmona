@@ -303,17 +303,13 @@ class AuditService:
 
     def get_project_activity_summary(self, project_id: int, days: int = 30) -> ActivitySummary:
         """Get activity summary for a specific project"""
-        date_from = datetime.now(UTC) - timedelta(days=days)
         date_to = datetime.now(UTC)
-
-        # Get all audit trails for the project in the date range
-        audit_trails = self.db.query(AuditTrail).filter(
-            and_(
-                AuditTrail.project_id == project_id,
-                AuditTrail.created_at >= date_from,
-                AuditTrail.created_at <= date_to
-            )
-        ).all()
+        date_from = date_to - timedelta(days=days)
+        scope = (
+            AuditTrail.project_id == project_id,
+            AuditTrail.created_at >= date_from,
+            AuditTrail.created_at <= date_to,
+        )
 
         # Count by action
         activity_counts = (
@@ -321,13 +317,7 @@ class AuditService:
                 AuditTrail.action,
                 func.count(AuditTrail.id).label('count')
             )
-            .filter(
-                and_(
-                    AuditTrail.project_id == project_id,
-                    AuditTrail.created_at >= date_from,
-                    AuditTrail.created_at <= date_to
-                )
-            )
+            .filter(*scope)
             .group_by(AuditTrail.action)
             .all()
         )
@@ -338,13 +328,7 @@ class AuditService:
                 AuditTrail.entity_type,
                 func.count(AuditTrail.id).label('count')
             )
-            .filter(
-                and_(
-                    AuditTrail.project_id == project_id,
-                    AuditTrail.created_at >= date_from,
-                    AuditTrail.created_at <= date_to
-                )
-            )
+            .filter(*scope)
             .group_by(AuditTrail.entity_type)
             .all()
         )
@@ -358,15 +342,9 @@ class AuditService:
                 func.count(AuditTrail.id).label('activity_count')
             )
             .join(User, AuditTrail.user_id == User.id)
-            .filter(
-                and_(
-                    AuditTrail.project_id == project_id,
-                    AuditTrail.created_at >= date_from,
-                    AuditTrail.created_at <= date_to
-                )
-            )
+            .filter(*scope)
             .group_by(AuditTrail.user_id, User.username, User.full_name)
-            .order_by(desc(func.count(AuditTrail.id)))
+            .order_by(desc(func.count(AuditTrail.id)), AuditTrail.user_id)
             .limit(10)
             .all()
         )
@@ -376,7 +354,8 @@ class AuditService:
         return ActivitySummary(
             project_id=project_id,
             days=days,
-            total_activities=len(audit_trails),
+            total_activities=sum(count for _, count in activity_counts),
+            total_contributors=self.db.query(func.count(func.distinct(AuditTrail.user_id))).filter(*scope).scalar() or 0,
             activity_counts=[ActivityCount(action=action, count=count) for action, count in activity_counts],
             entity_counts=[EntityCount(entity_type=entity_type, count=count) for entity_type, count in entity_counts],
             date_from=date_from,

@@ -2020,8 +2020,8 @@ def register_analytics_dashboard_routes(app):
     @app.get("/analytics/test-activity")
     def get_test_activity(
         project_id: int,
-        start_date: str = None,
-        end_date: str = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
         granularity: str = 'day',
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
@@ -2039,7 +2039,9 @@ def register_analytics_dashboard_routes(app):
         try:
             end_dt = datetime.fromisoformat(end_date.replace('Z', '+00:00')) if end_date else datetime.now(UTC)
             start_dt = datetime.fromisoformat(start_date.replace('Z', '+00:00')) if start_date else end_dt - timedelta(days=30)
-        except ValueError:
+            end_dt = (end_dt if end_dt.tzinfo else end_dt.replace(tzinfo=UTC)).astimezone(UTC)
+            start_dt = (start_dt if start_dt.tzinfo else start_dt.replace(tzinfo=UTC)).astimezone(UTC)
+        except (ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="start_date and end_date must be valid ISO 8601 datetimes")
 
         if start_dt > end_dt:
@@ -2070,13 +2072,14 @@ def register_analytics_dashboard_routes(app):
         
         test_executions = db.query(
             func.date(TestResult.executed_at).label('date'),
+            TestResult.status,
             func.count(TestResult.id).label('count')
         ).join(TestRun).filter(
             TestRun.project_id == project_id,
             TestResult.executed_at >= start_dt,
             TestResult.executed_at <= end_dt,
             TestResult.executed_at.isnot(None)
-        ).group_by(func.date(TestResult.executed_at)).all()
+        ).group_by(func.date(TestResult.executed_at), TestResult.status).all()
         
         # Test cases deleted are soft-deletes with no per-row timestamp, so the
         # delete date is sourced from the audit trail (action=DELETE, entity=test_case).
@@ -2093,14 +2096,17 @@ def register_analytics_dashboard_routes(app):
 
         added_dict = {str(item.date): item.count for item in test_cases_added}
         modified_dict = {str(item.date): item.count for item in test_cases_modified}
-        executed_dict = {str(item.date): item.count for item in test_executions}
+        executed_dict: dict[str, int] = {}
+        for item in test_executions:
+            if normalize_result_status(item.status) in {"passed", "failed", "blocked", "skipped"}:
+                date_key = str(item.date)
+                executed_dict[date_key] = executed_dict.get(date_key, 0) + item.count
         deleted_dict = {str(item.date): item.count for item in test_cases_deleted}
         
         activity_data = []
-        current_date = start_dt.date()
-        end_date_obj = end_dt.date()
-        while current_date <= end_date_obj:
-            date_str = str(current_date)
+        first_day = start_dt.date()
+        for offset in range((end_dt.date() - first_day).days + 1):
+            date_str = (first_day + timedelta(days=offset)).isoformat()
             activity_data.append({
                 'date': date_str,
                 'added': added_dict.get(date_str, 0),
@@ -2108,7 +2114,6 @@ def register_analytics_dashboard_routes(app):
                 'executed': executed_dict.get(date_str, 0),
                 'deleted': deleted_dict.get(date_str, 0)
             })
-            current_date += timedelta(days=1)
         
         summary = {
             'total_added': sum(item['added'] for item in activity_data),

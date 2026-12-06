@@ -52,14 +52,16 @@ const ENTITY_ICONS: Record<string, React.ReactNode> = {
 const humanize = (value: string) => String(value || '').replace(/_/g, ' ').trim();
 
 export function ActivitySection({ ctx }: { ctx: ReportsData }) {
-  const { t } = useTranslation();
+  const { t, isRTL } = useTranslation();
   const { formatDate } = useDateFormat();
   const isAdmin = isAdminUser(useAuthStore((s) => s.user));
   const {
     activityStats, testActivity, timeRange, setTimeRange,
     loadActivityStatistics, loadTestActivity,
   } = ctx;
-  const loading = !!ctx.loadingByTab.activity || !!ctx.loadingByTab['test-activity'];
+  const statsLoading = !!ctx.loadingByTab.activity;
+  const chartLoading = !!ctx.loadingByTab['test-activity'];
+  const loading = statsLoading || chartLoading;
 
   // --- Audit-logging status -----------------------------------------------
   // Lets us distinguish "nothing happened in this range" from "audit logging is
@@ -67,7 +69,6 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
   // no project activity can be recorded at all (global flag off, or every
   // project-relevant entity disabled); `disabled` lists partially-muted types.
   const audit = useMemo(() => ({
-    enabled: activityStats?.audit_enabled ?? true,
     disabled: (activityStats?.audit_disabled_entities as string[] | undefined) ?? [],
     off: !!activityStats?.audit_effectively_off,
   }), [activityStats]);
@@ -80,7 +81,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
     const total = Number(activityStats?.total_activities || 0);
     const maxAction = Math.max(1, ...activityCounts.map((a) => Number(a.count || 0)));
     const maxEntity = Math.max(1, ...entityCounts.map((e) => Number(e.count || 0)));
-    const contributors = new Set(topUsers.map((u) => u.user_id)).size || topUsers.length;
+    const contributors = activityStats?.total_contributors ?? new Set(topUsers.map((u) => u.user_id)).size;
 
     const countOf = (...actions: string[]) =>
       activityCounts
@@ -112,7 +113,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
     // only the last 30 (contradicting the range-scoped KPIs). The x-axis thins
     // its own ticks to stay readable.
     const points = source.map((day) => ({
-      label: formatDate(day.date, { month: 'short', day: 'numeric' }),
+      label: formatDate(day.date, { month: 'short', day: 'numeric', timeZone: 'UTC' }),
       added: Number(day.added || 0),
       modified: Number(day.modified || 0),
       executed: Number(day.executed || 0),
@@ -131,22 +132,6 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
   }, [testActivity, formatDate]);
 
   const refresh = () => { void loadActivityStatistics(); void loadTestActivity(); };
-
-  // --- Full-section empty state -------------------------------------------
-  const hasAnyData = !!activityStats || !!testActivity;
-  if (!loading && !hasAnyData) {
-    return (
-      <Card>
-        <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-          <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 text-gray-400 dark:bg-gray-800">
-            <Activity className="h-6 w-6" />
-          </span>
-          <h3 className="text-base font-semibold text-gray-800 dark:text-gray-100">{t('reports_activityEmptyTitle')}</h3>
-          <p className="mt-1 max-w-sm text-sm text-gray-500 dark:text-gray-400">{t('reports_activityEmptyDesc')}</p>
-        </CardContent>
-      </Card>
-    );
-  }
 
   // Header + unified toolbar — shared across the normal and audit-off layouts.
   const header = (
@@ -184,7 +169,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
             <h3 className="text-base font-semibold tracking-tight">{t('reports_activityChartTitle')}</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400">{t('reports_activityChartSubtitle')}</p>
           </div>
-          {chart.hasSignal && (
+          {!chartLoading && chart.hasSignal && (
             <div className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5">
               <ChartTotal color="bg-emerald-500" label={t('reports_activityLegendAdded')} value={chart.totals.added} />
               <ChartTotal color="bg-blue-500" label={t('reports_activityLegendModified')} value={chart.totals.modified} />
@@ -193,22 +178,22 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
           )}
         </div>
 
-        {loading && !testActivity ? (
+        {chartLoading ? (
           <div className="flex h-72 items-center justify-center">
             <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
           </div>
         ) : !chart.hasSignal ? (
           <div className="flex h-72 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
             <Activity className="mb-2 h-8 w-8 text-gray-400" />
-            {t('reports_activityNoChart')}
+            {ctx.errorByTab['test-activity'] || t('reports_activityNoChart')}
           </div>
         ) : (
           <>
-            <div className="h-72">
+            <div className="h-72" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chart.points} margin={{ top: 8, right: 8, left: -16, bottom: 0 }} barGap={2} barCategoryGap="22%">
                   <CartesianGrid strokeDasharray="4 6" vertical={false} stroke="currentColor" className="text-gray-200 dark:text-gray-700" />
-                  <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'currentColor' }} className="text-gray-400" dy={6} interval="preserveStartEnd" minTickGap={28} />
+                  <XAxis dataKey="label" reversed={isRTL} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'currentColor' }} className="text-gray-400" dy={6} interval="preserveStartEnd" minTickGap={28} />
                   <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'currentColor' }} className="text-gray-400" width={36} />
                   <Tooltip
                     cursor={{ fill: 'currentColor', className: 'text-gray-100 dark:text-gray-700', fillOpacity: 0.4 }}
@@ -236,14 +221,16 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
     </Card>
   );
 
-  // Audit logging is entirely off → the audit-driven panels would only show
-  // misleading zeros. Show an honest explanation (plus the still-valid chart)
-  // instead of a wall of empty states.
-  if (audit.off) {
+  if (statsLoading || !activityStats || (audit.off && !stats.total)) {
     return (
       <div className="space-y-6">
         {header}
-        <AuditPausedBanner t={t} isAdmin={isAdmin} />
+        {statsLoading ? (
+          <div role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-gray-500">
+            <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+            {t('reports_loadingActivityStats')}
+          </div>
+        ) : audit.off ? <AuditPausedBanner t={t} isAdmin={isAdmin} /> : null}
         {chartCard}
       </div>
     );
@@ -255,7 +242,8 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
 
       {/* Partial-mute notice: some resource types aren't being logged, so the
           breakdowns below are incomplete. */}
-      {audit.disabled.length > 0 && (
+      {audit.off && <AuditPausedBanner t={t} isAdmin={isAdmin} />}
+      {!audit.off && audit.disabled.length > 0 && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2.5 text-xs text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/10 dark:text-amber-200/80">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{t('reports_activityAuditPartial', { entities: audit.disabled.map(humanize).join(', ') })}</span>
@@ -270,7 +258,6 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
           label={t('reports_activityKpiTotal')}
           hint={t('reports_activityKpiTotalHint')}
           value={stats.total}
-          loading={loading}
         />
         <KpiTile
           icon={<Users className="h-4 w-4" />}
@@ -278,28 +265,24 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
           label={t('reports_activityKpiContributors')}
           hint={t('reports_activityKpiContributorsHint')}
           value={stats.contributors}
-          loading={loading}
         />
         <KpiTile
           icon={<Plus className="h-4 w-4" />}
           tone="emerald"
           label={t('reports_activityKpiCreated')}
           value={stats.created}
-          loading={loading}
         />
         <KpiTile
           icon={<Edit3 className="h-4 w-4" />}
           tone="blue"
           label={t('reports_activityKpiUpdated')}
           value={stats.updated}
-          loading={loading}
         />
         <KpiTile
           icon={<Minus className="h-4 w-4" />}
           tone="rose"
           label={t('reports_activityKpiDeleted')}
           value={stats.deleted}
-          loading={loading}
         />
       </div>
 
@@ -309,11 +292,8 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
       {/* Breakdown grid: by action + by resource */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <BreakdownCard
-          t={t}
           title={t('reports_activityByActionTitle')}
-          loading={loading}
-          loadingKey="reports_loadingActivityStats"
-          emptyKey="reports_noActionsRecorded"
+          emptyText={t('reports_noActionsRecorded')}
           isEmpty={stats.activityCounts.length === 0}
         >
           {stats.activityCounts.map((a) => {
@@ -334,11 +314,8 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
         </BreakdownCard>
 
         <BreakdownCard
-          t={t}
           title={t('reports_activityByEntityTitle')}
-          loading={loading}
-          loadingKey="reports_loadingActivityStats"
-          emptyKey="reports_noEntitiesRecorded"
+          emptyText={t('reports_noEntitiesRecorded')}
           isEmpty={stats.entityCounts.length === 0}
         >
           {stats.entityCounts.map((e) => {
@@ -362,11 +339,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
       <Card>
         <CardContent className="pt-6">
           <h3 className="mb-4 text-base font-semibold tracking-tight">{t('reports_activityTopContributorsTitle')}</h3>
-          {loading && stats.topUsers.length === 0 ? (
-            <div className="flex items-center justify-center py-6">
-              <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
-            </div>
-          ) : stats.topUsers.length === 0 ? (
+          {stats.topUsers.length === 0 ? (
             <p className="py-6 text-center text-sm text-gray-500 dark:text-gray-400">{t('reports_activityTopContributorsEmpty')}</p>
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -433,14 +406,13 @@ function AuditPausedBanner({ t, isAdmin }: { t: TFunc; isAdmin: boolean }) {
 }
 
 function KpiTile({
-  icon, label, hint, value, tone, loading,
+  icon, label, hint, value, tone,
 }: {
   icon: React.ReactNode;
   label: string;
   hint?: string;
   value: number;
   tone: 'blue' | 'violet' | 'emerald' | 'rose';
-  loading?: boolean;
 }) {
   const tones: Record<string, string> = {
     blue: 'bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300',
@@ -453,12 +425,8 @@ function KpiTile({
       <CardContent className="flex h-full items-center gap-3 py-4">
         <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', tones[tone])}>{icon}</span>
         <div className="min-w-0">
-          {loading ? (
-            <span className="block h-6 w-12 animate-pulse rounded bg-gray-100 dark:bg-gray-800" />
-          ) : (
-            <p className="text-2xl font-semibold leading-none tracking-tight">{value}</p>
-          )}
-          <p className="mt-1 truncate text-xs text-gray-500 dark:text-gray-400" title={hint || label}>{hint || label}</p>
+          <p className="text-2xl font-semibold leading-none tracking-tight">{value}</p>
+          <p className="mt-1 truncate text-xs text-gray-500 dark:text-gray-400" title={hint || label}>{label}</p>
         </div>
       </CardContent>
     </Card>
@@ -489,27 +457,19 @@ function ChartLegend({ items }: { items: { color: string; label: string }[] }) {
 }
 
 function BreakdownCard({
-  t, title, children, loading, loadingKey, emptyKey, isEmpty,
+  title, children, emptyText, isEmpty,
 }: {
-  t: TFunc;
   title: string;
   children: React.ReactNode;
-  loading: boolean;
-  loadingKey: string;
-  emptyKey: string;
+  emptyText: string;
   isEmpty: boolean;
 }) {
   return (
     <Card>
       <CardContent className="pt-6">
         <h3 className="mb-4 text-base font-semibold tracking-tight">{title}</h3>
-        {loading ? (
-          <div className="flex items-center gap-2 py-6 text-sm text-gray-500 dark:text-gray-400">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            {t(loadingKey as any)}
-          </div>
-        ) : isEmpty ? (
-          <p className="py-6 text-center text-sm text-gray-500 dark:text-gray-400">{t(emptyKey as any)}</p>
+        {isEmpty ? (
+          <p className="py-6 text-center text-sm text-gray-500 dark:text-gray-400">{emptyText}</p>
         ) : (
           <div className="space-y-3.5">{children}</div>
         )}

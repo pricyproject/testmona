@@ -108,6 +108,7 @@ class ActivitySummary(BaseModel):
     project_id: Optional[int] = None
     days: int
     total_activities: int
+    total_contributors: Optional[int] = None
     activity_counts: List[ActivityCount]
     entity_counts: List[EntityCount]
     date_from: datetime
