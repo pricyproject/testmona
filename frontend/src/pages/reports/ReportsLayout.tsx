@@ -66,13 +66,14 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
           ? await testPlansAPI.getById(scope.id)
           : await milestonesAPI.getById(scope.id);
         if (cancelled || entity?.project_id !== numericProjectId) return;
+        const routeId = entity.project_seq ?? entity.id ?? scope.id;
         setScopedEntity({
           type: scope.type,
           id: scope.id,
           name: entity.title || entity.name || `#${scope.id}`,
           href: scope.type === 'test-plan'
-            ? `/projects/${numericProjectId}/test-plans/${scope.id}`
-            : `/projects/${numericProjectId}/milestones/${scope.id}`,
+            ? `/projects/${numericProjectId}/test-plans/${routeId}`
+            : `/projects/${numericProjectId}/milestones/${routeId}`,
         });
       } catch {
         if (!cancelled) setScopedEntity(null);

@@ -152,24 +152,25 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     const seq = beginRequest('dashboard');
     setError('dashboard', null);
     try {
-      const [data, timeSeries] = await Promise.all([
+      const [data, timeSeries] = await Promise.allSettled([
         analyticsAPI.getDashboardAnalytics(selectedProject, timeRange),
         analyticsAPI.getAnalyticsTimeSeries(selectedProject, timeRange),
       ]);
       if (!isLatestRequest('dashboard', seq)) return true;
-      setDashboardAnalytics(data);
-      setAnalyticsTimeSeries(timeSeries);
-      return true;
-    } catch (err) {
-      console.error('Failed to load dashboard analytics:', err);
-      if (!isLatestRequest('dashboard', seq)) return false;
-      setDashboardAnalytics(null);
-      setAnalyticsTimeSeries(null);
-      setError('dashboard', t('reports_errorDashboardAnalytics'));
-      return false;
+      setDashboardAnalytics(data.status === 'fulfilled' ? data.value : null);
+      setAnalyticsTimeSeries(timeSeries.status === 'fulfilled' ? timeSeries.value : null);
+      return recordPartialFailures('dashboard', t('reports_errorDashboardAnalytics'), [data, timeSeries]);
     } finally {
       endRequest('dashboard', seq);
     }
+  };
+
+  const recordPartialFailures = (tab: LoadKey, message: string, results: PromiseSettledResult<unknown>[]): boolean => {
+    const failures = results.filter((result) => result.status === 'rejected');
+    if (!failures.length) return true;
+    console.error(message, failures.map((failure) => failure.reason));
+    setError(tab, message);
+    return false;
   };
 
   const loadGranularInsights = async (): Promise<boolean> => {
@@ -257,23 +258,17 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     const seq = beginRequest('coverage');
     setError('coverage', null);
     try {
-      const [coverage, executionStatus] = await Promise.all([
+      const [coverage, executionStatus] = await Promise.allSettled([
         generate
           ? analyticsAPI.generateCoverageReport(selectedProject)
           : analyticsAPI.getCoverageReports(selectedProject),
         analyticsAPI.getTestExecutionStatus(selectedProject),
       ]);
       if (!isLatestRequest('coverage', seq)) return true;
-      setCoverageReports(Array.isArray(coverage) ? coverage : [coverage]);
-      setTestExecutionStatus(executionStatus);
-      return true;
-    } catch (err) {
-      console.error('Failed to load coverage data:', err);
-      if (!isLatestRequest('coverage', seq)) return false;
-      setCoverageReports([]);
-      setTestExecutionStatus(null);
-      setError('coverage', t('reports_errorCoverageData'));
-      return false;
+      const reports = coverage.status === 'fulfilled' ? coverage.value : null;
+      setCoverageReports((Array.isArray(reports) ? reports : [reports]).filter(Boolean));
+      setTestExecutionStatus(executionStatus.status === 'fulfilled' ? executionStatus.value : null);
+      return recordPartialFailures('coverage', t('reports_errorCoverageData'), [coverage, executionStatus]);
     } finally {
       endRequest('coverage', seq);
     }
@@ -403,7 +398,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   // nothing to export.
   const buildExport = (section: SectionKey): { data: any; filename: string } | null => {
     if (section === 'overview') {
-      if (!dashboardAnalytics) return null;
+      if (!dashboardAnalytics && !analyticsTimeSeries) return null;
       return { data: { dashboard: dashboardAnalytics, timeSeries: analyticsTimeSeries }, filename: 'overview-analytics.json' };
     }
     if (section === 'coverage-risk') {
@@ -427,6 +422,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   };
 
   const handleExportReport = () => {
+    if (sectionLoading(activeSection)) return;
     const entry = buildExport(activeSection);
     if (!entry) {
       toast({

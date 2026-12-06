@@ -14,7 +14,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
   const { t } = useTranslation();
   const { formatDateTime } = useDateFormat();
   const {
-    coverageReports, testExecutionStatus, handleGenerateCoverageReport, error,
+    coverageReports, testExecutionStatus, handleGenerateCoverageReport, errorByTab,
     setTraceabilityFilters, setTraceabilityPage, setSearchQuery,
     granularInsights, granularFilter, setGranularFilter, loadGranularInsights,
   } = ctx;
@@ -44,6 +44,29 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
 
   const insights: any[] = granularInsights?.insights || [];
   const priorityCoverage = Object.entries(latestCoverage?.report_data?.by_priority || {});
+  const executionStatuses: Record<string, { label: string; color: string }> = {
+    passed: { label: t('reports_statusPassed'), color: 'bg-green-500' },
+    failed: { label: t('reports_statusFailed'), color: 'bg-red-500' },
+    blocked: { label: t('reports_statusBlocked'), color: 'bg-yellow-500' },
+    skipped: { label: t('reports_statusSkipped'), color: 'bg-blue-500' },
+    not_started: { label: t('reports_statusNotStarted'), color: 'bg-gray-400' },
+  };
+  const renderStatuses = (percentages: Record<string, number>, total: number) =>
+    Object.entries(percentages).map(([status, percentage]) => {
+      const { label, color } = executionStatuses[status] ?? { label: status, color: 'bg-gray-400' };
+      const count = testExecutionStatus.status?.[status] ?? Math.round(percentage * total / 100);
+      return (
+        <div key={status} className="space-y-1">
+          <div className="flex justify-between gap-2 text-sm">
+            <span>{label}</span>
+            <span className="font-bold">{Math.round(percentage)}% ({t('reports_testsCount', { count })})</span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-gray-100 dark:bg-gray-800">
+            <div className={`h-2 rounded-full ${color}`} style={{ width: `${percentage}%` }} />
+          </div>
+        </div>
+      );
+    });
 
   return (
     <div className="space-y-8">
@@ -66,9 +89,9 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
           </div>
         )}
 
-        {coverageReports.length > 0 ? (
+        {!coverageLoading && (coverageReports.length > 0 || testExecutionStatus) ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <Card>
+            {latestCoverage && <Card>
               <CardHeader>
                 <CardTitle className="text-lg">{t('reports_overallReqCoverage')}</CardTitle>
               </CardHeader>
@@ -108,14 +131,14 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                   </div>
                 </div>
               </CardContent>
-            </Card>
+            </Card>}
 
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg">{t('reports_testExecutionStatus')}</CardTitle>
               </CardHeader>
               <CardContent>
-                {testExecutionStatus ? (
+                {testExecutionStatus?.summary ? (
                   <div className="space-y-4 py-4">
                     <div className="grid grid-cols-2 gap-4 mb-4">
                       <div className="text-center p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
@@ -145,51 +168,15 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                         <p className="text-sm font-medium text-gray-700 dark:text-gray-300 text-center mb-2">
                           {t('reports_statusOfExecuted', { n: testExecutionStatus.summary.executed_test_cases })}
                         </p>
-                        {Object.entries(testExecutionStatus.status_percentages || {}).map(([status, value]) => (
-                          <div key={status} className="space-y-1">
-                            <div className="flex justify-between text-sm">
-                              <span className="capitalize">{status.replace(/_/g, ' ')}</span>
-                              <span className="font-bold">{Math.round(Number(value))}% ({t('reports_testsCount', { count: Math.round((Number(value) / 100) * testExecutionStatus.summary.executed_test_cases) })})</span>
-                            </div>
-                            <div className="w-full bg-gray-100 dark:bg-gray-800 rounded-full h-2">
-                              <div
-                                className={`h-2 rounded-full ${
-                                  status === 'passed' ? 'bg-green-500' :
-                                  status === 'failed' ? 'bg-red-500' :
-                                  status === 'blocked' ? 'bg-yellow-500' : 'bg-blue-500'
-                                }`}
-                                style={{ width: `${value}%` }}
-                              ></div>
-                            </div>
-                          </div>
-                        ))}
-
-                        <div className="mt-6 pt-4 border-t dark:border-gray-700">
-                          <p className="text-sm font-medium text-gray-700 dark:text-gray-300 text-center mb-2">
-                            {t('reports_overallTestStatus', { n: testExecutionStatus.summary.total_test_cases })}
-                          </p>
-                          {Object.entries(testExecutionStatus.overall_percentages || {}).map(([status, value]) => (
-                            <div key={status} className="space-y-1">
-                              <div className="flex justify-between text-sm">
-                                <span className="capitalize">{status.replace(/_/g, ' ')}</span>
-                                <span className="font-bold">{Math.round(Number(value))}% ({t('reports_testsCount', { count: Math.round((Number(value) / 100) * testExecutionStatus.summary.total_test_cases) })})</span>
-                              </div>
-                              <div className="w-full bg-gray-100 dark:bg-gray-800 rounded-full h-2">
-                                <div
-                                  className={`h-2 rounded-full ${
-                                    status === 'passed' ? 'bg-green-500' :
-                                    status === 'failed' ? 'bg-red-500' :
-                                    status === 'blocked' ? 'bg-yellow-500' :
-                                    status === 'skipped' ? 'bg-blue-500' : 'bg-gray-400'
-                                  }`}
-                                  style={{ width: `${value}%` }}
-                                ></div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                        {renderStatuses(testExecutionStatus.status_percentages ?? {}, testExecutionStatus.summary.executed_test_cases)}
                       </div>
                     )}
+                    <div className="mt-6 space-y-4 pt-4 border-t dark:border-gray-700">
+                      <p className="text-sm font-medium text-gray-700 dark:text-gray-300 text-center mb-2">
+                        {t('reports_overallTestStatus', { n: testExecutionStatus.summary.total_test_cases })}
+                      </p>
+                      {renderStatuses(testExecutionStatus.overall_percentages ?? {}, testExecutionStatus.summary.total_test_cases)}
+                    </div>
 
                     <div className="mt-4 pt-4 border-t dark:border-gray-700 text-xs text-gray-500 text-center">
                       {t('reports_totalTestCases', { n: testExecutionStatus?.summary?.total_test_cases || 0 })}
@@ -197,23 +184,14 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                   </div>
                 ) : (
                   <div className="text-center py-8 text-gray-500">
-                    {coverageLoading ? (
-                      <>
-                        <Loader2 className="h-8 w-8 animate-spin mx-auto mb-2" />
-                        <p>{t('reports_loadingTestExecution')}</p>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle className="h-8 w-8 mx-auto mb-2 text-gray-400" />
-                        <p>{error || t('reports_noTestExecutionData')}</p>
-                      </>
-                    )}
+                    <AlertCircle className="h-8 w-8 mx-auto mb-2 text-gray-400" />
+                    <p>{errorByTab.coverage || t('reports_noTestExecutionData')}</p>
                   </div>
                 )}
               </CardContent>
             </Card>
 
-            <Card className="md:col-span-2">
+            {latestCoverage && <Card className="md:col-span-2">
               <CardHeader>
                 <CardTitle className="text-lg">{t('reports_priorityWiseCoverage')}</CardTitle>
               </CardHeader>
@@ -262,10 +240,10 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                 </div>
                 )}
               </CardContent>
-            </Card>
+            </Card>}
           </div>
         ) : (
-          !coverageLoading && <div className="text-center py-8 text-gray-500">{t('reports_noCoverageReports')}</div>
+          !coverageLoading && <div className="text-center py-8 text-gray-500">{errorByTab.coverage || t('reports_noCoverageReports')}</div>
         )}
       </CollapsibleSection>
 
@@ -297,7 +275,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                 <SelectItem value="slow">{t('reports_filterExecutionSpeed')}</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" onClick={() => loadGranularInsights()}>
+            <Button variant="outline" onClick={() => loadGranularInsights()} disabled={granularLoading}>
               <RefreshCw className="h-4 w-4 me-2" />
               {t('reports_refresh')}
             </Button>
@@ -315,7 +293,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
           <Card>
             <CardContent className="flex flex-col items-center justify-center py-12">
               <BarChart3 className="h-12 w-12 text-gray-400 mb-4" />
-              <p className="text-gray-600 text-center">{error || t('reports_noInsights')}</p>
+              <p className="text-gray-600 text-center">{errorByTab.granular || t('reports_noInsights')}</p>
             </CardContent>
           </Card>
         )}

@@ -18,6 +18,7 @@ from ..crud import (
 from ..services.analytics_shared import (
     normalize_result_status,
     enum_value,
+    rank_project_test_results,
 )
 import logging
 
@@ -33,7 +34,7 @@ def register_traceability_coverage_routes(app):
         priority: Optional[str] = Query(None, description="Filter by requirement priority (low/medium/high/critical)"),
         coverage_status: Optional[str] = Query(None, description="'covered' or 'uncovered'"),
         test_status: Optional[str] = Query(None, description="Show requirements that have a TC with this status"),
-        search: Optional[str] = Query(None, description="Substring match on requirement title or key"),
+        search: Optional[str] = Query(None, description="Substring match on requirement title or key, or linked test case title"),
         skip: int = Query(0, ge=0),
         limit: int = Query(50, ge=1, le=200),
         db: Session = Depends(get_db),
@@ -45,19 +46,20 @@ def register_traceability_coverage_routes(app):
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        from ..models import Defect, DefectStatus, Requirement, TestCase, TestResult, TestSuite, TraceabilityMatrix
+        from ..models import Defect, DefectStatus, Requirement, TestCase, TestResult, TestRun, TestSuite, TraceabilityMatrix
 
         link_table = models.requirement_test_case_links
 
         def legacy_reference_match(requirement_model: Any, test_case_model: Any) -> Any:
             requirement_key = func.lower(func.coalesce(requirement_model.requirement_id, ""))
             test_case_reference = func.lower(func.coalesce(test_case_model.reference, ""))
-            for delimiter in (",", ";", "|", "(", ")", "[", "]", "{", "}", '"', "'", "."):
+            for delimiter in (",", ";", "|", "(", ")", "[", "]", "{", "}", '"', "'", ".", "\t", "\n", "\r"):
                 test_case_reference = func.replace(test_case_reference, delimiter, " ")
             padded_reference = literal(" ") + test_case_reference + literal(" ")
+            escaped_key = func.replace(func.replace(func.replace(requirement_key, "!", "!!"), "%", "!%"), "_", "!_")
             return and_(
                 requirement_key != "",
-                padded_reference.like(literal("% ") + requirement_key + literal(" %")),
+                padded_reference.like(literal("% ") + escaped_key + literal(" %"), escape="!"),
             )
 
         def linked_requirement_exists(test_case_condition: Any = None) -> Any:
@@ -128,14 +130,7 @@ def register_traceability_coverage_routes(app):
                 "skipped": {"skip", "skipped"},
                 "not_started": {"not_started"},
             }
-            latest_result_rank = select(
-                TestResult.test_case_id.label("test_case_id"),
-                func.lower(func.trim(TestResult.status)).label("status"),
-                func.row_number().over(
-                    partition_by=TestResult.test_case_id,
-                    order_by=(TestResult.executed_at.desc(), TestResult.created_at.desc(), TestResult.id.desc()),
-                ).label("result_rank"),
-            ).select_from(TestResult).join(
+            latest_result_rank = rank_project_test_results(project_id).join(
                 TestCase,
                 TestResult.test_case_id == TestCase.id,
             ).join(
@@ -153,9 +148,10 @@ def register_traceability_coverage_routes(app):
             if ts == "not_started":
                 test_case_status_condition = or_(
                     test_case_status_condition,
-                    ~select(literal(1)).select_from(TestResult).where(
+                    ~select(literal(1)).select_from(TestResult).join(TestRun, TestRun.id == TestResult.test_run_id).where(
                         TestResult.test_case_id == TestCase.id,
-                    ).exists(),
+                        TestRun.project_id == project_id,
+                    ).correlate(TestCase).exists(),
                 )
             requirements_query = requirements_query.filter(linked_requirement_exists(test_case_status_condition))
         if search:
@@ -167,6 +163,7 @@ def register_traceability_coverage_routes(app):
                     or_(
                         func.lower(func.coalesce(Requirement.title, "")).like(like_query, escape="\\"),
                         func.lower(func.coalesce(Requirement.requirement_id, "")).like(like_query, escape="\\"),
+                        linked_requirement_exists(func.lower(TestCase.title).like(like_query, escape="\\")),
                     )
                 )
 
@@ -235,18 +232,18 @@ def register_traceability_coverage_routes(app):
                 test_case.id: test_case
                 for test_case in db.query(TestCase).filter(TestCase.id.in_(page_test_case_ids)).all()
             }
-            latest_result_ids = select(
-                TestResult.id.label("id"),
-                func.row_number().over(
-                    partition_by=TestResult.test_case_id,
-                    order_by=(TestResult.executed_at.desc(), TestResult.created_at.desc(), TestResult.id.desc()),
-                ).label("result_rank"),
-            ).where(TestResult.test_case_id.in_(page_test_case_ids)).subquery()
+            latest_result_ids = rank_project_test_results(project_id).where(
+                TestResult.test_case_id.in_(page_test_case_ids),
+            ).subquery()
             latest_results = db.query(TestResult).join(
                 latest_result_ids,
                 TestResult.id == latest_result_ids.c.id,
             ).filter(latest_result_ids.c.result_rank == 1).all()
             latest_results_by_tc = {result.test_case_id: result for result in latest_results}
+        run_ids = {result.test_run_id for result in latest_results_by_tc.values()}
+        run_sequences = dict(
+            db.query(TestRun.id, TestRun.project_seq).filter(TestRun.id.in_(run_ids)).all()
+        ) if run_ids else {}
 
         # Open defects grouped by test_case_id for the current page only.
         open_defect_statuses = (DefectStatus.OPEN, DefectStatus.IN_PROGRESS, DefectStatus.REOPENED)
@@ -280,6 +277,7 @@ def register_traceability_coverage_routes(app):
                     "title": test_case.title,
                     "status": status,
                     "test_run_id": latest_result.test_run_id if latest_result else None,
+                    "test_run_seq": run_sequences.get(latest_result.test_run_id) if latest_result else None,
                     "coverage_type": entry.coverage_type if entry and entry.coverage_type else "functional",
                     "coverage_percentage": entry.coverage_percentage if entry and entry.coverage_percentage is not None else 100,
                     "last_executed": latest_result.executed_at.isoformat() if latest_result and latest_result.executed_at else None,
@@ -287,6 +285,7 @@ def register_traceability_coverage_routes(app):
                     "open_defects": [
                         {
                             "id": defect.id,
+                            "project_seq": defect.project_seq,
                             "defect_id": defect.defect_id,
                             "title": defect.title,
                             "severity": enum_value(defect.severity),
@@ -326,14 +325,9 @@ def register_traceability_coverage_routes(app):
         ]
         project_blocked_test_cases = 0
         if project_test_case_ids:
-            ranked_project_results = select(
-                TestResult.test_case_id.label("test_case_id"),
-                func.lower(func.trim(TestResult.status)).label("status"),
-                func.row_number().over(
-                    partition_by=TestResult.test_case_id,
-                    order_by=(TestResult.executed_at.desc(), TestResult.created_at.desc(), TestResult.id.desc()),
-                ).label("result_rank"),
-            ).where(TestResult.test_case_id.in_(project_test_case_ids)).subquery()
+            ranked_project_results = rank_project_test_results(project_id).where(
+                TestResult.test_case_id.in_(project_test_case_ids),
+            ).subquery()
             project_blocked_test_cases = db.query(func.count()).select_from(ranked_project_results).filter(
                 ranked_project_results.c.result_rank == 1,
                 ranked_project_results.c.status.in_(("block", "blocked")),

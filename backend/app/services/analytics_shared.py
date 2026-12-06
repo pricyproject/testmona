@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 from typing import Any, Iterable
 
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -23,6 +24,22 @@ def normalize_result_status(status: str | None) -> str:
     }
     normalized = str(status or "").strip().lower()
     return status_map.get(normalized, normalized)
+
+
+def rank_project_test_results(project_id: int) -> Select:
+    """Rank results per case using only runs in the requested project."""
+    result = models.TestResult
+    run = models.TestRun
+    return select(
+        result.id.label("id"),
+        result.test_case_id.label("test_case_id"),
+        result.executed_at.label("executed_at"),
+        func.lower(func.trim(result.status)).label("status"),
+        func.row_number().over(
+            partition_by=result.test_case_id,
+            order_by=(result.executed_at.desc(), result.created_at.desc(), result.id.desc()),
+        ).label("result_rank"),
+    ).select_from(result).join(run, run.id == result.test_run_id).where(run.project_id == project_id)
 
 
 def enum_value(value: Any) -> Any:

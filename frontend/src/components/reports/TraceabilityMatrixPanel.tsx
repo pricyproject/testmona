@@ -13,6 +13,21 @@ import { ReportsData } from '@/hooks/useReportsData';
 import { normalizeStatus, getStatusIcon } from '@/components/reports/reportsUtils';
 import { buildListUrl } from '@/lib/urlState';
 
+interface TraceabilityCaseLink {
+  id: number;
+  project_seq?: number | null;
+  test_run_id?: number | null;
+  test_run_seq?: number | null;
+}
+
+function caseExecutionPath(projectId: number | null, testCase: TraceabilityCaseLink): string {
+  const caseId = testCase.project_seq ?? testCase.id;
+  const runId = testCase.test_run_seq ?? testCase.test_run_id;
+  return runId
+    ? `/projects/${projectId}/test-runs/${runId}/test-cases/${caseId}`
+    : `/projects/${projectId}/test-cases/${caseId}/execute`;
+}
+
 export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
   const { t, isRTL } = useTranslation();
   const { formatDate } = useDateFormat();
@@ -40,7 +55,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
           {defects.map((defect: any) => (
             <Link
               key={defect.id}
-              to={`/projects/${selectedProject}/defects/${defect.id}`}
+              to={`/projects/${selectedProject}/defects/${defect.project_seq ?? defect.id}`}
               title={`${defect.title || ''} (${defect.severity || ''})`}
               className="font-mono text-xs text-red-600 underline-offset-4 hover:underline dark:text-red-400"
             >
@@ -264,7 +279,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                       </div>
                       <CardTitle className="text-base font-semibold wrap-break-word">
                         <Link
-                          to={`/projects/${selectedProject}/requirements/${item.requirement_key || item.requirement_id}`}
+                          to={`/projects/${selectedProject}/requirements/${encodeURIComponent(item.requirement_key || item.requirement_id)}`}
                           className="text-gray-900 underline-offset-4 hover:text-blue-700 hover:underline dark:text-white dark:hover:text-blue-300"
                         >
                           {item.requirement_title}
@@ -315,9 +330,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                         </thead>
                         <tbody className="divide-y dark:divide-gray-700">
                           {(item.test_cases || []).map((tc: any) => {
-                            const executionPath = tc.test_run_id
-                              ? `/projects/${selectedProject}/test-runs/${tc.test_run_id}/test-cases/${tc.project_seq ?? tc.id}`
-                              : `/projects/${selectedProject}/test-cases/${tc.project_seq ?? tc.id}/execute`;
+                            const executionPath = caseExecutionPath(selectedProject, tc);
                             const normalizedStatus = normalizeStatus(tc.status);
                             return (
                               <tr key={tc.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
@@ -359,11 +372,13 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                                   <Button
                                     variant="outline"
                                     size="sm"
-                                    onClick={() => window.open(executionPath, '_blank')}
+                                    asChild
                                     className="text-xs"
                                   >
-                                    <Play className="h-3 w-3 me-1" />
-                                    {tc.test_run_id ? t('reports_openExecution') : t('reports_execute')}
+                                    <Link to={executionPath} target="_blank" rel="noopener noreferrer">
+                                      <Play className="h-3 w-3 me-1" />
+                                      {tc.test_run_id ? t('reports_openExecution') : t('reports_execute')}
+                                    </Link>
                                   </Button>
                                 </td>
                               </tr>
@@ -375,9 +390,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                     {/* Mobile cards */}
                     <div className="md:hidden divide-y dark:divide-gray-700">
                       {(item.test_cases || []).map((tc: any) => {
-                        const executionPath = tc.test_run_id
-                          ? `/projects/${selectedProject}/test-runs/${tc.test_run_id}/test-cases/${tc.project_seq ?? tc.id}`
-                          : `/projects/${selectedProject}/test-cases/${tc.project_seq ?? tc.id}/execute`;
+                        const executionPath = caseExecutionPath(selectedProject, tc);
                         const normalizedStatus = normalizeStatus(tc.status);
                         return (
                           <div key={tc.id} className="p-4 space-y-2">
@@ -411,31 +424,17 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                                 {tc.last_executed ? formatDate(tc.last_executed) : t('reports_never')}
                               </span>
                             </div>
-                            {Number(tc.open_defects_count || 0) > 0 && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <Badge variant="destructive" className="gap-1">
-                                  <Bug className="h-3 w-3" />
-                                  {t('reports_openDefectsCount', { count: tc.open_defects_count })}
-                                </Badge>
-                                {(tc.open_defects || []).map((defect: any) => (
-                                  <Link
-                                    key={defect.id}
-                                    to={`/projects/${selectedProject}/defects/${defect.id}`}
-                                    className="font-mono text-xs text-red-600 underline-offset-4 hover:underline dark:text-red-400"
-                                  >
-                                    {defect.defect_id || `#${defect.id}`}
-                                  </Link>
-                                ))}
-                              </div>
-                            )}
+                            {Number(tc.open_defects_count || 0) > 0 && renderDefects(tc)}
                             <Button
                               variant="outline"
                               size="sm"
-                              onClick={() => window.open(executionPath, '_blank')}
+                              asChild
                               className="text-xs w-full"
                             >
-                              <Play className="h-3 w-3 me-1" />
-                              {tc.test_run_id ? t('reports_openExecution') : t('reports_execute')}
+                              <Link to={executionPath} target="_blank" rel="noopener noreferrer">
+                                <Play className="h-3 w-3 me-1" />
+                                {tc.test_run_id ? t('reports_openExecution') : t('reports_execute')}
+                              </Link>
                             </Button>
                           </div>
                         );
