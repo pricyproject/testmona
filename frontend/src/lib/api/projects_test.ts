@@ -142,7 +142,13 @@ export const sectionsAPI = {
     return response.data;
   },
   getProjectSectionHierarchy: async (projectId: number) => {
-    const response = await api.get(`/projects/${projectId}/sections/hierarchy`);
+    const response = await api.get<{
+      project_id: number;
+      hierarchy: {
+        test_suite: Pick<TestSuite, 'id' | 'project_seq' | 'name' | 'description'>;
+        sections: import('@/components/SectionTree').SectionTreeNode[];
+      }[];
+    }>(`/projects/${projectId}/sections/hierarchy`);
     return response.data;
   },
   getByProject: async (projectId: number, skip = 0, limit = 500) => {

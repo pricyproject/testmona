@@ -26,12 +26,12 @@ export const tagsAPI = {
 };
 
 export const testCasesAPI = {
-  getAll: async (projectId?: number, testSuiteId?: number, sectionId?: number, sortBy = 'id', sortOrder = 'asc', skip = 0, limit = 100) => {
+  getAll: async (projectId?: number, testSuiteId?: number, sectionId?: number, sortBy = 'id', sortOrder = 'asc', skip = 0, limit = 100, signal?: AbortSignal) => {
     const params = new URLSearchParams({ skip: skip.toString(), limit: limit.toString(), sort_by: sortBy, sort_order: sortOrder });
     if (projectId) params.append('project_id', projectId.toString());
     if (testSuiteId) params.append('test_suite_id', testSuiteId.toString());
     if (sectionId) params.append('section_id', sectionId.toString());
-    const response = await api.get(`/test-cases?${params}`);
+    const response = await api.get<TestCase[]>(`/test-cases?${params}`, { signal });
     return response.data;
   },
   /**
@@ -41,20 +41,30 @@ export const testCasesAPI = {
    */
   getAllPages: async (
     projectId: number,
-    options: { testSuiteId?: number; sectionId?: number; pageSize?: number; maxPages?: number } = {},
+    options: {
+      testSuiteId?: number;
+      sectionId?: number;
+      pageSize?: number;
+      maxPages?: number;
+      sortBy?: string;
+      sortOrder?: string;
+      signal?: AbortSignal;
+    } = {},
   ) => {
     const pageSize = Math.min(Math.max(options.pageSize ?? 500, 1), 500); // backend caps at 500
     const maxPages = options.maxPages ?? 40; // hard stop so a paging bug can't loop forever
-    const all: any[] = [];
+    const all = new Map<number, TestCase>();
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
       const page = await testCasesAPI.getAll(
-        projectId, options.testSuiteId, options.sectionId, 'id', 'asc', pageIndex * pageSize, pageSize,
+        projectId, options.testSuiteId, options.sectionId, options.sortBy, options.sortOrder,
+        pageIndex * pageSize, pageSize, options.signal,
       );
-      if (!Array.isArray(page) || page.length === 0) break;
-      all.push(...page);
+      const previousSize = all.size;
+      page.forEach((testCase) => all.set(testCase.id, testCase));
       if (page.length < pageSize) break;
+      if (all.size === previousSize) throw new Error('Test case pagination did not advance');
     }
-    return all;
+    return Array.from(all.values());
   },
   getById: async (id: number, options: { includeLinkedRequirements?: boolean } = {}) => {
     const params = new URLSearchParams();
@@ -72,6 +82,13 @@ export const testCasesAPI = {
   update: async (id: number, testCase: any) => {
     const response = await api.put(`/test-cases/${id}`, testCase);
     return response.data;
+  },
+  reorder: async (projectId: number, testCaseId: number, targetId: number, after: boolean): Promise<void> => {
+    await api.post(`/projects/${projectId}/test-cases/reorder`, {
+      test_case_id: testCaseId,
+      target_id: targetId,
+      after,
+    });
   },
   delete: async (id: number) => {
     const response = await api.delete(`/test-cases/${id}`);

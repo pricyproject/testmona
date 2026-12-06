@@ -3677,6 +3677,8 @@ export const ar = {
   unsectioned: 'بدون قسم',
   unsectionedTooltip: 'حالات الاختبار في هذه المجموعة غير المعينة لأي قسم.',
   dropToMove: 'أفلت للنقل',
+  testCaseManualOrder: 'الترتيب اليدوي',
+  failedToReorderTestCase: 'تعذّر حفظ ترتيب حالات الاختبار.',
   sectionTotalTooltip: 'الإجمالي مع الأقسام الفرعية: {count}',
   sectionDirectTooltip: 'حالات الاختبار المباشرة في هذا القسم: {count}',
   unknownSuite: 'مجموعة غير معروفة',

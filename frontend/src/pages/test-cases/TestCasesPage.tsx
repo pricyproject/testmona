@@ -1,7 +1,8 @@
 import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { aiManagerAPI, AIManagerStatus, api, getApiErrorMessage, testCasesAPI, testSuitesAPI, sectionsAPI, importExportAPI, userPreferencesAPI, requirementsAPI, testRunsAPI, testResultsAPI, sharedStepsAPI } from '@/lib/api';
+import { aiManagerAPI, AIManagerStatus, api, getApiErrorMessage, testCasesAPI, testSuitesAPI, sectionsAPI, importExportAPI, userPreferencesAPI, requirementsAPI, testRunsAPI, sharedStepsAPI } from '@/lib/api';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -45,25 +46,17 @@ import {
 } from '@/components/ui/table';
 import {
   DndContext,
-  closestCenter,
+  pointerWithin,
+  rectIntersection,
   KeyboardSensor,
   PointerSensor,
-  TouchSensor,
   useSensor,
   useSensors,
   DragEndEvent,
   useDroppable,
-  DragOverlay,
-  DragStartEvent,
-  DragOverEvent,
+  useDndContext,
 } from '@dnd-kit/core';
-import {
-  arrayMove,
-  SortableContext,
-  sortableKeyboardCoordinates,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
-import { useDraggable } from '@dnd-kit/core';
+import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import {
   Plus,
   Search,
@@ -101,18 +94,20 @@ import {
 } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
-import { usePermissions } from '@/hooks/usePermissions';
+import { useProjectPermissions } from '@/hooks/useProjectPermissions';
+import type { SectionTreeNode } from '@/components/SectionTree';
+import { normalizeRole, USER_ROLES } from '@/utils/roles';
 import { ContentEditor } from '@/components/ui/content-editor';
 import { ReferenceField } from '@/components/ui/reference-field';
 import { customFieldsAPI, parseCustomFieldOptions } from '@/lib/api';
-import { useProjectTestCases } from '@/hooks/queries/testCasesPage';
-import { CustomFieldDefinition, SharedStep, TestCase } from '@/types';
+import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
+import { CustomFieldDefinition, Requirement, SharedStep, TestCase } from '@/types';
 import { Section } from '@/types/testCases';
 import { ImportPreview } from '@/components/ImportPreview';
 import { SortableTestCaseRow } from '@/components/TestCases/SortableTestCaseRow';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
 import { TestCaseSearchBar, SearchSuggestionGroup } from '@/components/TestCases/TestCaseSearchBar';
-import { parseSearchQuery, testCaseMatchesQuery } from '@/components/TestCases/searchQuery';
+import { parseSearchQuery, quoteSearchValue, testCaseMatchesQuery } from '@/components/TestCases/searchQuery';
 import { SavedFilters } from '@/components/SavedFilters';
 import { BulkEditTestCasesDialog } from '@/components/BulkEditTestCasesDialog';
 
@@ -123,6 +118,7 @@ const UNSECTIONED_SELECTION_SUFFIX = ':unsectioned';
 
 type SuiteSummary = {
   id: number;
+  project_seq?: number | null;
   name: string;
   description?: string | null;
 };
@@ -145,17 +141,21 @@ type AIAssistantAction = 'suggest_steps' | 'improve_expected_result' | 'add_nega
 export function TestCases() {
   const { t, isRTL } = useTranslation();
   const { formatDateTime } = useDateFormat();
-  const { canWrite } = usePermissions();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { projectId } = useParams<{ projectId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlSectionId = searchParams.get('section');
   const createFromQuery = searchParams.get('create') === '1';
+  const manualOrder = searchParams.get('sort') === 'manual';
   const { toast } = useToast();
   const currentProjectId = useMemo(() => {
     const parsedProjectId = Number(projectId);
     return projectId && Number.isInteger(parsedProjectId) && parsedProjectId > 0 ? parsedProjectId : null;
   }, [projectId]);
+  const { canWrite, canDelete, user } = useProjectPermissions(currentProjectId);
+  const role = normalizeRole(user?.role);
+  const canViewRevisions = role === USER_ROLES.ADMIN || role === USER_ROLES.MANAGER;
 
   // Helper function to generate correct test case detail URL
   const getTestCaseDetailUrl = (testCaseId: number) => {
@@ -172,9 +172,10 @@ export function TestCases() {
   const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
   const [sectionToDelete, setSectionToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const createInProgress = useRef(false);
+  const initialCreatePriority = useRef('');
 
   // Consolidated form state
   const [testCaseForm, setTestCaseForm] = useState<{
@@ -212,21 +213,23 @@ export function TestCases() {
   const [aiAssistantAction, setAiAssistantAction] = useState<AIAssistantAction>('suggest_steps');
   const [aiAssistantResult, setAiAssistantResult] = useState<any>(null);
   const [aiAssistantDialogOpen, setAiAssistantDialogOpen] = useState(false);
+  const aiDraftRequest = useRef(0);
   const [aiStatus, setAiStatus] = useState<AIManagerStatus | null>(null);
   const [loadingAIStatus, setLoadingAIStatus] = useState(false);
 
   const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
-  const [customFieldValues, setCustomFieldValues] = useState<Record<string, any>>({});
+  const [customFieldValues, setCustomFieldValues] = useState<Record<number, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const testTypeRef = useRef<HTMLButtonElement>(null);
   const priorityRef = useRef<HTMLButtonElement>(null);
-  const customFieldRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const customFieldRefs = useRef<Record<number, HTMLElement | null>>({});
 
   // Requirements linking state
   const [linkedRequirements, setLinkedRequirements] = useState<Array<{id: string, title: string, reference: string}>>([]);
   const [availableRequirements, setAvailableRequirements] = useState<Array<{id: string, title: string, reference: string}>>([]);
   const [isRequirementDialogOpen, setIsRequirementDialogOpen] = useState(false);
+  const [loadingRequirements, setLoadingRequirements] = useState(false);
   const [requirementSearchQuery, setRequirementSearchQuery] = useState('');
 
   // Shared steps state
@@ -257,8 +260,16 @@ export function TestCases() {
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
   // Test suite state
-  const [currentTestSuiteId, setCurrentTestSuiteId] = useState<number | null>(null);
   const [testSuites, setTestSuites] = useState<SuiteSummary[]>([]);
+  const [sections, setSections] = useState<Section[]>([]);
+  const [scope, setScope] = useState('all');
+  const linkedSection = urlSectionId ? findSectionById(sections, urlSectionId) : null;
+  const selectedSection = linkedSection ?? findSectionById(sections, scope);
+  const requestedSuiteId = selectedSection?.test_suite_id ?? getSuiteIdFromSelectionValue(scope);
+  const scopedSuiteId = testSuites.some((suite) => suite.id === requestedSuiteId) ? requestedSuiteId : null;
+  const selectedTestSuite = selectedSection?.id ?? (scopedSuiteId ? scope : 'all');
+  const currentTestSuiteId = scopedSuiteId ?? testSuites[0]?.id ?? null;
+  const currentTestSuite = testSuites.find((suite) => suite.id === currentTestSuiteId);
   const [isTestSuiteLoading, setIsTestSuiteLoading] = useState(true);
   const [isSuiteDialogOpen, setIsSuiteDialogOpen] = useState(false);
   const [isCreatingSuite, setIsCreatingSuite] = useState(false);
@@ -268,7 +279,8 @@ export function TestCases() {
   // Import dialog state
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
-  const [importSectionId, setImportSectionId] = useState<string>('none');
+  const [importDestination, setImportDestination] = useState<{ suiteId: number; sectionId?: number } | null>(null);
+  const importPending = useRef(false);
   const [isImportDragActive, setIsImportDragActive] = useState(false);
   const [sectionSearchQuery, setSectionSearchQuery] = useState<string>('');
 
@@ -286,37 +298,34 @@ export function TestCases() {
   const [customFieldFilterValue, setCustomFieldFilterValue] = useState<string>(CUSTOM_FIELD_FILTER_ANY_VALUE);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
-  const [totalCount, setTotalCount] = useState(0);
 
   // Bulk actions state
   const [selectedTestCases, setSelectedTestCases] = useState<number[]>([]);
-  const [selectAll, setSelectAll] = useState(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [isBulkExecuting, setIsBulkExecuting] = useState(false);
 
   // Dialog states
-  const [editDialogOpen, setEditDialogOpen] = useState(false);
-  const [editingTestCase, setEditingTestCase] = useState<TestCase | null>(null);
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
   const [revisionToRestore, setRevisionToRestore] = useState<any>(null);
   const [selectedTestCaseForHistory, setSelectedTestCaseForHistory] = useState<TestCase | null>(null);
   const [revisions, setRevisions] = useState<any[]>([]);
   const [isLoadingRevisions, setIsLoadingRevisions] = useState(false);
+  const [revisionsError, setRevisionsError] = useState<string | null>(null);
+  const revisionRequest = useRef(0);
   // Only the 'all' bucket is pre-expanded; section ids are added as the API hierarchy
   // loads so we don't bake any project's actual ids into source.
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(['all']));
   const [sectionsPanelCollapsed, setSectionsPanelCollapsed] = useState(true);
   // Tracks the last `?section=` deep link already applied, so switching projects
   // can re-apply the same section id instead of being treated as a no-op.
-  const appliedUrlSectionRef = useRef<string | null>(null);
+  const hierarchyRequest = useRef(0);
+  const [sectionsFailed, setSectionsFailed] = useState(false);
+  const [isMoving, setIsMoving] = useState(false);
 
   // Move test case dialog state
   const [moveDialogOpen, setMoveDialogOpen] = useState(false);
   const [selectedTestCaseToMove, setSelectedTestCaseToMove] = useState<TestCase | null>(null);
   const [destinationSection, setDestinationSection] = useState<string>('');
-
-  // Drag and drop state
-  const [activeDragId, setActiveDragId] = useState<number | null>(null);
-  const [dragOverSectionId, setDragOverSectionId] = useState<string | null>(null);
 
   // Sorting and filtering state
   const [sortField, setSortField] = useState<string>('created_at');
@@ -378,16 +387,19 @@ export function TestCases() {
   }, [dbPriorities]);
   const [filterType, setFilterType] = useState<string>('all');
   const [filterPriority, setFilterPriority] = useState<string>('all');
-  const [selectedTestSuite, setSelectedTestSuite] = useState<string>('all');
-  const [testTypes, setTestTypes] = useState<string[]>([]);
-
-  // API data state. The list is fetched via react-query and seeded into local
-  // state so the page's optimistic mutations (delete/update/reorder) keep
-  // working; reloads after mutations become query refetches.
+  // Keep the list available for immediate updates after confirmed deletes.
   const [apiTestCases, setApiTestCases] = useState<TestCase[]>([]);
-  const testCasesQuery = useProjectTestCases(currentProjectId, sortField, sortDirection, !!currentProjectId);
+  const testTypes = useMemo(() => Array.from(new Set([
+    ...testTypeOptions.map((option) => option.value),
+    ...apiTestCases.map((testCase) => testCase.test_type?.toLowerCase()).filter(Boolean),
+  ])).sort(), [apiTestCases, testTypeOptions]);
+  const testCasesQuery = useProjectTestCases(
+    currentProjectId,
+    manualOrder ? 'order_index' : sortField,
+    manualOrder ? 'asc' : sortDirection,
+    !!currentProjectId,
+  );
   const loading = !!currentProjectId && testCasesQuery.isFetching;
-  const mockSectionsRef = useRef<Section[]>([]);
 
   useEffect(() => {
     let isMounted = true;
@@ -413,7 +425,6 @@ export function TestCases() {
 
   // Performance optimization: Preload custom fields on component mount
   useEffect(() => {
-    const startTime = performance.now();
     setIsCustomFieldsLoading(true);
 
     const loadCustomFieldsOptimized = async () => {
@@ -442,7 +453,8 @@ export function TestCases() {
     const loadUserPreferences = async () => {
       try {
         const prefs = await userPreferencesAPI.getItemsPerPage();
-        setItemsPerPage(prefs.items_per_page);
+        const pageSize = Number(prefs.items_per_page);
+        if (Number.isSafeInteger(pageSize) && pageSize >= 5 && pageSize <= 100) setItemsPerPage(pageSize);
       } catch (error) {
         console.error('Failed to load user preferences:', error);
         // Keep default value
@@ -486,7 +498,6 @@ export function TestCases() {
 
         setPriorityOptions(priorityOptions);
         setTestTypeOptions(testTypeOptions);
-        setTestTypes(testTypeOptions.map((option) => option.value));
 
         const defaultPriority = prioritiesData.find((p: any) => p.is_default && p.is_active);
         if (defaultPriority) {
@@ -498,7 +509,6 @@ export function TestCases() {
         console.error('Failed to load enum definitions:', error);
         setPriorityOptions([]);
         setTestTypeOptions([]);
-        setTestTypes([]);
         toast({
           title: t('error'),
           description: t('failedToLoadEnums'),
@@ -535,7 +545,6 @@ export function TestCases() {
           label: testType.name
         }));
       setTestTypeOptions(testTypeOptions);
-      setTestTypes(testTypeOptions.map((option) => option.value));
 
       // Select the newly created test type
       handleTestTypeChange(newTestTypeName.toLowerCase());
@@ -605,7 +614,8 @@ export function TestCases() {
 
   // Optimized modal opening with performance tracking
   const handleOpenModal = () => {
-    const startTime = performance.now();
+    if (!canWrite) return;
+    initialCreatePriority.current = testCaseForm.priority;
     setIsModalOpening(true);
 
     // Use requestAnimationFrame for smoother rendering
@@ -618,7 +628,7 @@ export function TestCases() {
   // `?create=1` opens the create dialog once for dashboard quick actions.
   const createFromQueryHandled = useRef(false);
   useEffect(() => {
-    if (!createFromQuery || createFromQueryHandled.current || currentProjectId == null) return;
+    if (!createFromQuery || createFromQueryHandled.current || !currentTestSuiteId || !canWrite) return;
     createFromQueryHandled.current = true;
     handleOpenModal();
     setSearchParams((previous) => {
@@ -626,14 +636,15 @@ export function TestCases() {
       next.delete('create');
       return next;
     }, { replace: true });
-  }, [createFromQuery, currentProjectId, setSearchParams]);
+  }, [createFromQuery, currentTestSuiteId, canWrite, setSearchParams]);
 
   // Focus management
   useEffect(() => {
     if (isDialogOpen && titleInputRef.current && !isModalOpening) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         titleInputRef.current?.focus();
       }, 50);
+      return () => clearTimeout(timer);
     }
   }, [isDialogOpen, isModalOpening]);
 
@@ -642,7 +653,6 @@ export function TestCases() {
   useEffect(() => {
     if (!currentProjectId) {
       setApiTestCases([]);
-      setTotalCount(0);
       return;
     }
     if (!testCasesQuery.data) {
@@ -650,77 +660,20 @@ export function TestCases() {
       // first page lands. Clear now: keeping the old array would show the
       // previous project's test cases under the new project's URL.
       setApiTestCases([]);
-      setTotalCount(0);
       return;
     }
-    const fetched = testCasesQuery.data.testCases;
+    const fetched = testCasesQuery.data;
     setApiTestCases(fetched);
-    setTotalCount(testCasesQuery.data.count);
-    const types = Array.from(new Set([
-      ...testTypeOptions.map((option) => option.value),
-      ...extractTestTypes(fetched),
-    ])).sort();
-    setTestTypes(types);
   }, [currentProjectId, testCasesQuery.data]);
 
-  // Helper function to get all section IDs including children (recursive)
-  const getAllSectionIds = (sectionId: string, sections: Section[]): number[] => {
-    const section = sections.find(s => s.id === sectionId);
-    if (!section) return [parseInt(sectionId)];
-
-    const ids = [parseInt(sectionId)];
-
-    // Add all child section IDs recursively
-    const addChildIds = (children: Section[]) => {
-      children.forEach(child => {
-        ids.push(parseInt(child.id));
-        if (child.children && child.children.length > 0) {
-          addChildIds(child.children);
-        }
-      });
-    };
-
-    if (section.children && section.children.length > 0) {
-      addChildIds(section.children);
-    }
-
-    return ids;
-  };
-
-  // Reload = refetch the react-query list (the seed effect re-applies the data).
+  // Every sort shares the same records, so mutations invalidate all sort caches.
   const loadTestCases = async () => {
-    await testCasesQuery.refetch();
-  };
-
-  // Extract unique test types from loaded test cases
-  const extractTestTypes = (testCases: TestCase[]) => {
-    const types = new Set<string>();
-    testCases.forEach(testCase => {
-      if (testCase.test_type) {
-        types.add(testCase.test_type);
-      }
-    });
-    return Array.from(types).sort();
-  };
-
-  // Project-wide section tree, loaded from sectionsAPI.getProjectSectionHierarchy.
-  // Starts empty — no mock data is shown before the API responds or if it fails.
-  const [mockSections, setMockSectionsState] = useState<Section[]>([]);
-
-  const setMockSections = (sections: Section[] | ((prev: Section[]) => Section[])) => {
-    if (typeof sections === 'function') {
-      setMockSectionsState(prev => {
-        const newSections = sections(prev);
-        mockSectionsRef.current = newSections;
-        return newSections;
-      });
-    } else {
-      mockSectionsRef.current = sections;
-      setMockSectionsState(sections);
+    if (currentProjectId) {
+      await queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(currentProjectId) });
     }
   };
 
-  const findSectionById = (sections: Section[], sectionId: string): Section | null => {
+  function findSectionById(sections: Section[], sectionId: string): Section | null {
     for (const section of sections) {
       if (section.id === sectionId) return section;
       if (section.children?.length) {
@@ -729,7 +682,7 @@ export function TestCases() {
       }
     }
     return null;
-  };
+  }
 
   const collectSectionAndDescendantIds = (section: Section): number[] => {
     const ids = [Number(section.id)].filter((id) => Number.isInteger(id));
@@ -740,167 +693,55 @@ export function TestCases() {
   };
 
   const handleScopeSelection = (scope: string) => {
-    setSelectedTestSuite(scope);
+    setScope(scope);
+    if (!urlSectionId) return;
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.delete('section');
+      return next;
+    }, { replace: true });
+  };
 
-    if (scope === 'all') return;
-
-    const suiteId = getSuiteIdFromSelectionValue(scope);
-    if (suiteId) {
-      setCurrentTestSuiteId(suiteId);
+  const loadSections = async () => {
+    const request = ++hierarchyRequest.current;
+    if (!currentProjectId) {
+      setIsTestSuiteLoading(false);
       return;
     }
 
-    const section = findSectionById(mockSectionsRef.current, scope);
-    if (section?.test_suite_id) {
-      setCurrentTestSuiteId(section.test_suite_id);
-    }
-  };
-
-  // Load sections from API
-  const loadSections = async () => {
-    if (!currentProjectId) return;
-
     try {
-      const hierarchyData = await sectionsAPI.getProjectSectionHierarchy(currentProjectId);
-
-      if (hierarchyData && hierarchyData.hierarchy && hierarchyData.hierarchy.length > 0) {
-        setTestSuites(hierarchyData.hierarchy.map((suiteData: any) => ({
-          id: suiteData.test_suite.id,
-          name: suiteData.test_suite.name,
-          description: suiteData.test_suite.description,
-        })));
-
-        // Transform API data directly to our Section interface without flattening
-        const allSections: Section[] = [];
-
-        const transformSection = (section: any, level: number = 0, parentId?: string): Section => {
-          const sectionData: Section = {
-            id: section.id.toString(),
-            name: section.name,
-            testCaseCount: section.test_case_count || 0,
-            expanded: level === 0, // Expand root sections by default
-            parentId: parentId,
-            children: [],
-            test_suite_id: null, // Will be set at the suite level
-            test_suite_name: ''  // Will be set at the suite level
-          };
-
-          // Transform subsections recursively
-          if (section.subsections && section.subsections.length > 0) {
-            sectionData.children = section.subsections.map((subsection: any) =>
-              transformSection(subsection, level + 1, sectionData.id)
-            );
-          }
-
-          return sectionData;
+      const { hierarchy } = await sectionsAPI.getProjectSectionHierarchy(currentProjectId);
+      if (request !== hierarchyRequest.current) return;
+      const transformSection = (section: SectionTreeNode, suite: SuiteSummary, parentId?: string): Section => {
+        const id = String(section.id);
+        const children = section.subsections.map((child) => transformSection(child, suite, id));
+        return {
+          id,
+          name: section.name,
+          testCaseCount: section.test_case_count,
+          cumulativeCount: section.test_case_count + children.reduce((total, child) => total + (child.cumulativeCount ?? 0), 0),
+          parentId,
+          children,
+          test_suite_id: suite.id,
+          test_suite_name: suite.name,
         };
-
-        hierarchyData.hierarchy.forEach((suiteData: any) => {
-          if (suiteData.sections && suiteData.sections.length > 0) {
-            suiteData.sections.forEach((section: any) => {
-              const transformedSection = transformSection(section, 0);
-              // Add suite info to all sections in this suite
-              const addSuiteInfo = (sec: Section) => {
-                sec.test_suite_id = suiteData.test_suite.id;
-                sec.test_suite_name = suiteData.test_suite.name;
-                if (sec.children) {
-                  sec.children.forEach(addSuiteInfo);
-                }
-              };
-              addSuiteInfo(transformedSection);
-              allSections.push(transformedSection);
-            });
-          }
-        });
-
-        setMockSections(allSections);
-      } else {
-        setTestSuites([]);
-        setMockSections([]);
-      }
+      };
+      setTestSuites(hierarchy.map(({ test_suite }) => test_suite));
+      setSections(hierarchy.flatMap(({ test_suite, sections }) =>
+        sections.map((section) => transformSection(section, test_suite))));
+      setSectionsFailed(false);
     } catch (error) {
       console.error('Failed to load section hierarchy:', error);
-      setMockSections([]);
-    }
-  };
-
-  useEffect(() => {
-    const initializeData = async () => {
-      // Clear sections when project changes
-      setMockSections([]);
-      setCurrentTestSuiteId(null);
-      setSelectedTestSuite('all');
-      // Drop any selection carried over from the previous project — those IDs
-      // aren't in the new project and would silently land in skipped_ids.
-      setSelectedTestCases([]);
-      setSelectAll(false);
-      appliedUrlSectionRef.current = null;
-
-      // The test-case list is keyed on the project in react-query and refetches
-      // itself when the key changes, so only the suites need loading here.
-      await loadTestSuite();
-    };
-
-    initializeData();
-  }, [currentProjectId]);
-
-  // Reload sections when project ID changes
-  useEffect(() => {
-    if (currentProjectId) {
-      loadSections();
-    } else {
-      // Clear sections if no project is available
-      setTestSuites([]);
-      setMockSections([]);
-    }
-  }, [currentProjectId]); // Only reload when project changes, not when test cases change
-
-  // Honour `?section=<id>` deep links once the tree is in: the parameter already
-  // drives the import dialog, so a link that names a section should scope the
-  // list to it too rather than silently landing on "all".
-  useEffect(() => {
-    if (!urlSectionId || mockSections.length === 0) return;
-    if (appliedUrlSectionRef.current === urlSectionId) return;
-    if (!findSectionById(mockSections, urlSectionId)) return;
-    appliedUrlSectionRef.current = urlSectionId;
-    handleScopeSelection(urlSectionId);
-  }, [urlSectionId, mockSections]);
-
-  // Load test suite for the current project
-  const loadTestSuite = async (preferredSuiteId?: number) => {
-    if (!currentProjectId) {
-      setTestSuites([]);
-      setIsTestSuiteLoading(false);
-      return;
-    }
-
-    try {
-      setIsTestSuiteLoading(true);
-      const testSuites = await testSuitesAPI.getAll(currentProjectId);
-      setTestSuites(testSuites.map((suite: any) => ({
-        id: suite.id,
-        name: suite.name,
-        description: suite.description,
-      })));
-
-      if (testSuites && testSuites.length > 0) {
-        // Auto-select the first suite as the active context for "Add Test Case" /
-        // "Import / Export" actions. The user can still browse all suites' cases via
-        // the section panel (clicking sections changes the filter, not this default).
-        setCurrentTestSuiteId(preferredSuiteId && testSuites.some((suite: any) => suite.id === preferredSuiteId)
-          ? preferredSuiteId
-          : testSuites[0].id);
-      } else {
-        setCurrentTestSuiteId(null);
-      }
-    } catch (error) {
-      console.error('Failed to load test suite:', error);
-      setTestSuites([]);
-      setCurrentTestSuiteId(null);
+      if (request === hierarchyRequest.current) setSectionsFailed(true);
     } finally {
-      setIsTestSuiteLoading(false);
+      if (request === hierarchyRequest.current) setIsTestSuiteLoading(false);
     }
   };
+
+  useEffect(() => {
+    void loadSections();
+    return () => { hierarchyRequest.current += 1; };
+  }, [currentProjectId]);
 
   // Load custom fields for the current project
   const loadCustomFields = async () => {
@@ -954,8 +795,8 @@ export function TestCases() {
   // (and its indentation labels) only needs rebuilding when sections change.
   // Offer it for every selection — unsectioned cases are valid sources too.
   const bulkSectionOptions = useMemo(
-    () => flattenSectionOptions(mockSections),
-    [mockSections],
+    () => flattenSectionOptions(sections),
+    [sections],
   );
 
   const generateDestinationOptions = (): React.ReactElement[] => {
@@ -964,7 +805,7 @@ export function TestCases() {
     }
 
     return testSuites.flatMap((suite) => {
-      const suiteSections = mockSections.filter((section) => section.test_suite_id === suite.id);
+      const suiteSections = sections.filter((section) => section.test_suite_id === suite.id);
       return [
         <SelectItem key={`unsectioned-${suite.id}`} value={getUnsectionedSelectionValue(suite.id)}>
           {suite.name} / {t('unsectioned')}
@@ -974,120 +815,20 @@ export function TestCases() {
     });
   };
 
-  // Droppable Section Component
-  const DroppableSection = ({ section, children }: { section: Section; children: React.ReactNode }) => {
-    const { setNodeRef, isOver } = useDroppable({
-      id: `section-${section.id}`,
-      data: {
-        type: 'section',
-        sectionId: section.id,
-        sectionName: section.name
-      }
-    });
-
-    const isDraggingTestCases = activeDragId !== null;
-    const showDropIndicator = isDraggingTestCases && isOver;
-
-    return (
-      <div
-        ref={setNodeRef}
-        className={`relative transition-all ${
-          showDropIndicator
-            ? 'bg-blue-50 dark:bg-blue-900/30 ring-2 ring-blue-400 ring-offset-1 rounded shadow-lg scale-[1.02]'
-            : isDraggingTestCases
-              ? 'hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded'
-              : ''
-        }`}
-        style={{
-          // Ensure the droppable area covers the entire section
-          minHeight: '32px',
-          cursor: isDraggingTestCases ? 'copy' : 'default'
-        }}
-      >
-        {/* Make the entire area droppable by adding a transparent overlay when dragging */}
-        {isDraggingTestCases && (
-          <div
-            className="absolute inset-0 z-5"
-            style={{ pointerEvents: 'auto' }}
-          />
-        )}
-
-        {/* Content with lower z-index so overlay is on top when dragging */}
-        <div className="relative z-1">
-          {children}
-        </div>
-
-        {showDropIndicator && (
-          <div className="absolute top-1 right-1 pointer-events-none z-10 bg-blue-500 text-white text-xs px-2 py-0.5 rounded shadow-lg animate-pulse">
-            📥 {t('dropToMove')}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const DroppableUnsectioned = ({
-    suiteId,
-    suiteName,
-    children,
-  }: {
-    suiteId: number;
-    suiteName: string;
-    children: React.ReactNode;
-  }) => {
-    const { setNodeRef, isOver } = useDroppable({
-      id: `unsectioned-${suiteId}`,
-      data: {
-        type: 'unsectioned',
-        suiteId,
-        sectionName: `${suiteName} / ${t('unsectioned')}`,
-      },
-    });
-
-    const isDraggingTestCases = activeDragId !== null;
-    const showDropIndicator = isDraggingTestCases && isOver;
-
-    return (
-      <div
-        ref={setNodeRef}
-        className={`relative transition-all ${
-          showDropIndicator
-            ? 'bg-blue-50 dark:bg-blue-900/30 ring-2 ring-blue-400 ring-offset-1 rounded shadow-lg scale-[1.02]'
-            : isDraggingTestCases
-              ? 'hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded'
-              : ''
-        }`}
-      >
-        {isDraggingTestCases && <div className="absolute inset-0 z-5" style={{ pointerEvents: 'auto' }} />}
-        <div className="relative z-1">{children}</div>
-      </div>
-    );
-  };
-
   // Render section tree function
   const renderSectionTree = (sections: Section[], level: number = 0): React.ReactElement[] => {
     return sections.map((section) => {
-      const isExpanded = expandedSections.has(section.id);
+      const isExpanded = expandedSections.has(section.id) || Boolean(sectionSearchQuery.trim());
       const hasChildren = section.children && section.children.length > 0;
       const isRoot = level === 0;
 
-      // Calculate counts correctly
-      const directCount = apiTestCases.filter(tc => tc.section_id === parseInt(section.id)).length;
-      const calculateCumulativeCount = (sec: Section): number => {
-        let count = apiTestCases.filter(tc => tc.section_id === parseInt(sec.id)).length;
-        if (sec.children && sec.children.length > 0) {
-          sec.children.forEach(child => {
-            count += calculateCumulativeCount(child);
-          });
-        }
-        return count;
-      };
-      const cumulativeCount = calculateCumulativeCount(section);
+      const directCount = section.testCaseCount;
+      const cumulativeCount = section.cumulativeCount ?? directCount;
       const hasSubsections = hasChildren && cumulativeCount > directCount;
 
       return (
         <div key={section.id} className={level > 0 ? 'ml-3 rtl:ml-0 rtl:mr-3' : ''}>
-          <DroppableSection section={section}>
+          <TestCaseDropTarget destination={section.id}>
             <button
               type="button"
               className={`group flex w-full items-center rounded-lg px-2 py-1.5 text-xs transition-all duration-200 ${level === 0 ? 'font-semibold' : 'font-normal'} ${
@@ -1142,7 +883,7 @@ export function TestCases() {
               </span>
             </div>
           </button>
-          </DroppableSection>
+          </TestCaseDropTarget>
           {hasChildren && isExpanded && (
             <div className="ml-1 rtl:ml-0 rtl:mr-1 border-l rtl:border-l-0 rtl:border-r border-gray-200 dark:border-gray-700 pl-1 rtl:pl-0 rtl:pr-1">
               {renderSectionTree(section.children || [], level + 1)}
@@ -1290,7 +1031,11 @@ export function TestCases() {
       return parseMultiSelectCustomFieldValue(rawValue).includes(normalizedFilterValue);
     }
 
-    if (selectedCustomFieldFilter.field_type === 'select') {
+    if (selectedCustomFieldFilter.field_type === 'number') {
+      return Number(normalizedValue) === Number(normalizedFilterValue);
+    }
+
+    if (selectedCustomFieldFilter.field_type === 'select' || selectedCustomFieldFilter.field_type === 'date') {
       return normalizedValue === normalizedFilterValue;
     }
 
@@ -1306,7 +1051,7 @@ export function TestCases() {
   const handleTagFilter = useCallback((tagName: string) => {
     const trimmed = tagName.trim();
     if (!trimmed) return;
-    const token = `tag:${/\s/.test(trimmed) ? `"${trimmed}"` : trimmed}`;
+    const token = `tag:${quoteSearchValue(trimmed)}`;
     setSearchQuery((prev) => {
       const existing = prev.trim();
       const alreadyPresent = parseSearchQuery(existing).filters.some(
@@ -1370,12 +1115,13 @@ export function TestCases() {
 
   // Filtered and sorted test cases (client-side filtering only for search and filters)
   const filteredAndSortedTestCases = useMemo(() => {
+    const selectedSectionIds = selectedSection && new Set(collectSectionAndDescendantIds(selectedSection));
     return apiTestCases.filter(testCase => {
       const matchesSearch = testCaseMatchesQuery(testCase, parsedSearchQuery);
       const matchesCustomField = matchesCustomFieldFilter(testCase);
 
       const matchesType = filterType === 'all' || normalizeSearchValue(testCase.test_type) === normalizeSearchValue(filterType);
-      const matchesPriority = filterPriority === 'all' || testCase.priority === filterPriority;
+      const matchesPriority = filterPriority === 'all' || normalizeSearchValue(testCase.priority) === normalizeSearchValue(filterPriority);
       let matchesSuite = true;
       if (selectedTestSuite !== 'all') {
         const selectedSuiteId = getSuiteIdFromSelectionValue(selectedTestSuite);
@@ -1386,22 +1132,22 @@ export function TestCases() {
             matchesSuite = matchesSuite && !testCase.section_id;
           }
         } else {
-          const selectedSection = findSectionById(mockSections, selectedTestSuite);
-          const sectionIds = selectedSection
-            ? collectSectionAndDescendantIds(selectedSection)
-            : [Number(selectedTestSuite)];
-          matchesSuite = !!testCase.section_id && sectionIds.includes(testCase.section_id);
+          matchesSuite = testCase.section_id != null && !!selectedSectionIds?.has(testCase.section_id);
         }
       }
 
       return matchesSearch && matchesCustomField && matchesType && matchesPriority && matchesSuite;
     });
-  }, [apiTestCases, mockSections, parsedSearchQuery, customFieldFilterId, customFieldFilterValue, filterType, filterPriority, selectedTestSuite, selectedCustomFieldFilter]);
+  }, [apiTestCases, selectedSection, parsedSearchQuery, customFieldFilterId, customFieldFilterValue, filterType, filterPriority, selectedTestSuite, selectedCustomFieldFilter]);
 
   // Reset page when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, customFieldFilterId, customFieldFilterValue, filterType, filterPriority, selectedTestSuite]);
+  }, [searchQuery, customFieldFilterId, customFieldFilterValue, filterType, filterPriority, selectedTestSuite, manualOrder, sortField, sortDirection]);
+
+  useEffect(() => {
+    setSelectedTestCases([]);
+  }, [selectedTestSuite]);
 
   // Pagination logic using filtered data
   const totalPages = Math.ceil(filteredAndSortedTestCases.length / itemsPerPage);
@@ -1443,12 +1189,12 @@ export function TestCases() {
     }
   };
 
-  const validateCustomField = (field: CustomFieldDefinition, value: any): string => {
-    if (field.is_required && (!value || (typeof value === 'string' && !value.trim()))) {
+  const validateCustomField = (field: CustomFieldDefinition, value: string): string => {
+    if (field.is_required && !value.trim()) {
       return t('fieldRequired', { field: field.name });
     }
 
-    if (field.field_type === 'number' && value && isNaN(Number(value))) {
+    if (field.field_type === 'number' && value && !Number.isFinite(Number(value))) {
       return t('fieldMustBeNumber', { field: field.name });
     }
 
@@ -1480,7 +1226,7 @@ export function TestCases() {
 
     // Validate custom fields
     customFields.forEach(field => {
-      const error = validateCustomField(field, customFieldValues[field.id]);
+      const error = validateCustomField(field, customFieldValues[field.id] ?? field.default_value ?? '');
       if (error) errors[`custom_${field.id}`] = error;
     });
 
@@ -1548,7 +1294,7 @@ export function TestCases() {
     setValidationErrors(prev => ({ ...prev, tags: validateField('tags', next) }));
   };
 
-  const handleCustomFieldChange = (fieldId: number, value: any) => {
+  const handleCustomFieldChange = (fieldId: number, value: string) => {
     setCustomFieldValues(prev => ({
       ...prev,
       [fieldId]: value
@@ -1579,9 +1325,8 @@ export function TestCases() {
   };
 
   const handleAddStep = () => {
-    const newStepNumber = testSteps.length + 1;
     setTestSteps(prev => [...prev, {
-      step_number: newStepNumber,
+      step_number: prev.length + 1,
       action: '',
       expected_result: '',
       step_type: 'manual'
@@ -1656,7 +1401,8 @@ export function TestCases() {
   };
 
   const runAIDraftAssistant = async (action: AIAssistantAction) => {
-    if (!currentProjectId) return;
+    if (!currentProjectId || aiAssistantLoading) return;
+    const request = ++aiDraftRequest.current;
     setAiAssistantAction(action);
     setAiAssistantLoading(true);
     setAiAssistantResult(null);
@@ -1675,45 +1421,65 @@ export function TestCases() {
         reference: testCaseForm.reference,
         test_steps: testSteps,
       });
+      if (request !== aiDraftRequest.current) return;
       setAiAssistantResult(result);
       setAiAssistantDialogOpen(true);
-    } catch (error: any) {
+    } catch (error) {
+      if (request !== aiDraftRequest.current) return;
       console.error('AI test case draft assistant failed:', error);
       toast({
         title: t('error'),
-        description: error.response?.data?.detail || t('aiAssistantFailed'),
+        description: getApiErrorMessage(error, t('aiAssistantFailed')),
         variant: 'destructive',
       });
     } finally {
-      setAiAssistantLoading(false);
+      if (request === aiDraftRequest.current) setAiAssistantLoading(false);
     }
   };
 
   // Requirements linking functions
   const loadAvailableRequirements = async () => {
+    if (!currentProjectId || loadingRequirements) return;
+    setLoadingRequirements(true);
     try {
-      const requirements = await requirementsAPI.getAll(currentProjectId ?? undefined);
-      setAvailableRequirements(requirements.map((req: any) => ({
+      const requirements: Requirement[] = [];
+      const pageSize = 100;
+      for (let offset = 0; ; offset += pageSize) {
+        const page: Requirement[] = await requirementsAPI.getAll(currentProjectId, offset, pageSize);
+        requirements.push(...page);
+        if (page.length < pageSize) break;
+      }
+      setAvailableRequirements(requirements.map((req) => ({
         id: req.id.toString(),
         title: req.title,
         reference: req.requirement_id || req.id.toString()
       })));
     } catch (error) {
       console.error('Failed to load requirements:', error);
-      // Fallback to empty array if API fails
       setAvailableRequirements([]);
+      toast({ title: t('error'), description: t('failedToLoadRequirements'), variant: 'destructive' });
+    } finally {
+      setLoadingRequirements(false);
     }
   };
 
   // Shared steps functions
   const loadAvailableSharedSteps = async () => {
+    if (!currentProjectId || loadingSharedSteps) return;
     try {
       setLoadingSharedSteps(true);
-      const data = await sharedStepsAPI.getAll(projectId ? Number(projectId) : undefined);
+      const data: SharedStep[] = [];
+      const pageSize = 100;
+      for (let offset = 0; ; offset += pageSize) {
+        const page = await sharedStepsAPI.getAll(currentProjectId, offset, pageSize);
+        data.push(...page);
+        if (page.length < pageSize) break;
+      }
       setAvailableSharedSteps(data);
     } catch (error) {
       console.error('Failed to load shared steps:', error);
       setAvailableSharedSteps([]);
+      toast({ title: t('error'), description: t('failedToLoadSharedSteps'), variant: 'destructive' });
     } finally {
       setLoadingSharedSteps(false);
     }
@@ -1721,9 +1487,8 @@ export function TestCases() {
 
   const handleInsertSharedStep = async (sharedStep: SharedStep) => {
     // Add the shared step to test steps
-    const newStepNumber = testSteps.length + 1;
     setTestSteps(prev => [...prev, {
-      step_number: newStepNumber,
+      step_number: prev.length + 1,
       action: sharedStep.action,
       expected_result: sharedStep.expected_result,
       step_type: 'manual'
@@ -1748,9 +1513,9 @@ export function TestCases() {
   );
 
   const handleLinkRequirement = (requirement: {id: string, title: string, reference: string}) => {
-    if (!linkedRequirements.find(req => req.id === requirement.id)) {
-      setLinkedRequirements(prev => [...prev, requirement]);
-    }
+    setLinkedRequirements((previous) => previous.some((req) => req.id === requirement.id)
+      ? previous
+      : [...previous, requirement]);
   };
 
   const handleUnlinkRequirement = (requirementId: string) => {
@@ -1766,6 +1531,10 @@ export function TestCases() {
   // close/discard and after a successful create so no stale steps or field
   // values leak into the next case.
   const resetTestCaseForm = () => {
+    aiDraftRequest.current += 1;
+    setAiAssistantLoading(false);
+    setAiAssistantResult(null);
+    setAiAssistantDialogOpen(false);
     const defaultPriority = dbPriorities.find((p: any) => p.is_default);
     const defaultPriorityValue = defaultPriority
       ? defaultPriority.name.toLowerCase()
@@ -1786,13 +1555,15 @@ export function TestCases() {
     setTestSteps([]);
     setCustomFieldValues({});
     setLinkedRequirements([]);
+    setRequirementSearchQuery('');
+    setSharedStepSearchQuery('');
     setValidationErrors({});
-    setHasUnsavedChanges(false);
     setIsModalOpening(false);
   };
 
   // Proper state cleanup when modal closes
   const handleCloseModal = () => {
+    if (createInProgress.current) return;
     // Check for unsaved changes
     const hasChanges =
       testCaseForm.title.trim() !== '' ||
@@ -1800,6 +1571,8 @@ export function TestCases() {
       testCaseForm.reference.trim() !== '' ||
       testCaseForm.tags.length > 0 ||
       testCaseForm.test_type !== '' ||
+      testCaseForm.priority !== initialCreatePriority.current ||
+      testCaseForm.is_multistep ||
       testCaseForm.preconditions.trim() !== '' ||
       testCaseForm.steps.trim() !== '' ||
       testCaseForm.expected_result.trim() !== '' ||
@@ -1825,13 +1598,14 @@ export function TestCases() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.ctrlKey && e.key === 'Enter') {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleCreateTestCase();
     }
   };
 
   const handleCreateTestCase = async () => {
+    if (!canWrite || createInProgress.current || isCustomFieldsLoading || isEnumsLoading) return;
     if (!currentProjectId) {
       toast({
         title: t('error'),
@@ -1862,13 +1636,10 @@ export function TestCases() {
 
     // Get the selected section ID. Suite and unsectioned scopes intentionally
     // create the test case without a section, but still inside currentTestSuiteId.
-    let sectionId: number | undefined = undefined;
-    if (selectedTestSuite !== 'all' && !isSuiteSelectionValue(selectedTestSuite)) {
-      sectionId = parseInt(selectedTestSuite);
-    }
+    const sectionId = selectedSection ? Number(selectedSection.id) : undefined;
 
     const newTestCase = {
-      title: testCaseForm.title,
+      title: testCaseForm.title.trim(),
       description: testCaseForm.description,
       reference: testCaseForm.reference,
       tags: testCaseForm.tags,
@@ -1885,19 +1656,27 @@ export function TestCases() {
     };
 
     try {
+      createInProgress.current = true;
       setIsCreating(true);
 
       const createdTestCase = await testCasesAPI.create(newTestCase);
-      const customFieldValueRequests = Object.entries(customFieldValues)
-        .filter(([, value]) => value !== undefined && value !== null && value !== '')
-        .map(([fieldDefinitionId, value]) => customFieldsAPI.createValue({
-          field_definition_id: Number(fieldDefinitionId),
+      const customFieldValueRequests = customFields.flatMap((field) => {
+        const value = customFieldValues[field.id] ?? field.default_value;
+        return value?.trim() ? [customFieldsAPI.createValue({
+          field_definition_id: field.id,
           test_case_id: createdTestCase.id,
-          value: String(value),
-        }));
+          value,
+        })] : [];
+      });
 
-      if (customFieldValueRequests.length > 0) {
-        await Promise.all(customFieldValueRequests);
+      const customFieldResults = await Promise.allSettled(customFieldValueRequests);
+      if (customFieldResults.some((result) => result.status === 'rejected')) {
+        console.error('Failed to save some custom field values:', customFieldResults);
+        toast({
+          title: t('partialSuccess'),
+          description: t('failedToSaveCustomField'),
+          variant: 'destructive',
+        });
       }
 
       // The create schema doesn't carry requirement links; persist them against
@@ -1945,6 +1724,7 @@ export function TestCases() {
         variant: "destructive",
       });
     } finally {
+      createInProgress.current = false;
       setIsCreating(false);
     }
   };
@@ -1964,27 +1744,18 @@ export function TestCases() {
         : suiteName;
     }
 
-    return findSectionById(mockSections, selectedTestSuite)?.name || t('noSection');
+    return selectedSection?.name || t('noSection');
   };
 
   // Helper function to build breadcrumb path for selected section
-  const getBreadcrumbPath = (): string[] => {
-    if (selectedTestSuite === 'all') return [];
-
-    const buildPath = (sections: Section[], targetId: string, path: string[] = []): string[] | null => {
-      for (const section of sections) {
-        if (section.id === targetId) {
-          return [...path, section.name];
-        }
-        if (section.children) {
-          const found = buildPath(section.children, targetId, [...path, section.name]);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-
-    return buildPath(mockSections, selectedTestSuite) || [];
+  const getBreadcrumbPath = (): Section[] => {
+    const path: Section[] = [];
+    let section = selectedSection;
+    while (section) {
+      path.unshift(section);
+      section = section.parentId ? findSectionById(sections, section.parentId) : null;
+    }
+    return path;
   };
 
   const handleExportSelected = async () => {
@@ -2004,8 +1775,8 @@ export function TestCases() {
           .filter(tc => selectedTestCases.includes(tc.id))
           .map(async (tc) => {
             const [testSteps, customFieldValues] = await Promise.all([
-              tc.is_multistep ? testCasesAPI.getSteps(tc.id).catch(() => tc.test_steps || []) : Promise.resolve(tc.test_steps || []),
-              tc.custom_field_values?.length ? Promise.resolve(tc.custom_field_values) : customFieldsAPI.getValues(tc.id).catch(() => []),
+              tc.test_steps ?? (tc.is_multistep ? testCasesAPI.getSteps(tc.id) : []),
+              tc.custom_field_values ?? customFieldsAPI.getValues(tc.id),
             ]);
             return { ...tc, test_steps: testSteps, custom_field_values: customFieldValues };
           })
@@ -2013,12 +1784,13 @@ export function TestCases() {
       const exportCustomFields = customFields.length > 0
         ? customFields
         : currentProjectId
-          ? await customFieldsAPI.getDefinitions(currentProjectId, 'test_case').catch(() => [])
+          ? await customFieldsAPI.getDefinitions(currentProjectId, 'test_case')
           : [];
 
       const csvEscape = (value: unknown) => {
-        const text = value === null || value === undefined ? '' : String(value);
-        return `"${text.replace(/"/g, '""')}"`;
+        const text = String(value ?? '').replace(/\0/g, '');
+        const sanitized = /^[=+\-@]/.test(text.trimStart()) || /^[\t\r\n]/.test(text) ? `'${text}` : text;
+        return `"${sanitized.replace(/"/g, '""')}"`;
       };
 
       // Keep selected exports compatible with the CSV import mapper and backend export.
@@ -2081,12 +1853,12 @@ export function TestCases() {
 
       toast({
         title: t('exportComplete'),
-        description: t('successfullyExportedTestCases', {count: selectedTestCases.length}),
+        description: t('successfullyExportedTestCases', {count: selectedTestData.length}),
       });
 
       // Clear selection after export
-      setSelectedTestCases([]);
-      setSelectAll(false);
+      const exportedIds = new Set(selectedTestData.map((testCase) => testCase.id));
+      setSelectedTestCases((previous) => previous.filter((id) => !exportedIds.has(id)));
     } catch (error) {
       console.error('Export failed:', error);
       toast({
@@ -2098,18 +1870,14 @@ export function TestCases() {
   };
 
   const handleExportCSV = async () => {
-    if (!currentTestSuiteId) {
-      toast({
-        title: t('exportFailed'),
-        description: t('selectTestSuite'),
-        variant: "destructive",
-      });
-      return;
-    }
+    if (!currentProjectId) return;
 
     try {
-      // Export test cases for the current test suite (project)
-      const result = await importExportAPI.exportTestCases(currentTestSuiteId, 'csv');
+      const result = await importExportAPI.exportTestCases(scopedSuiteId ?? undefined, 'csv', {
+        projectId: currentProjectId,
+        sectionId: selectedSection ? Number(selectedSection.id) : undefined,
+        unsectioned: isUnsectionedSelectionValue(selectedTestSuite),
+      });
 
       // Create a blob and download the file
       const blob = new Blob([result.content], { type: 'text/csv' });
@@ -2132,20 +1900,25 @@ export function TestCases() {
       console.error('Export failed:', error);
       toast({
         title: t('exportFailed'),
-        description: t('failedToExportTestCases'),
+        description: getApiErrorMessage(error, t('failedToExportTestCases')),
         variant: "destructive",
       });
     }
   };
 
   const handleImportClick = () => {
-    if (urlSectionId) {
-      setImportSectionId(urlSectionId);
-    } else {
-      setImportSectionId(selectedTestSuite === 'all' || isSuiteSelectionValue(selectedTestSuite) ? 'none' : selectedTestSuite);
-    }
+    if (!canWrite || !currentTestSuiteId) return;
+    setImportDestination({ suiteId: currentTestSuiteId, sectionId: selectedSection ? Number(selectedSection.id) : undefined });
     setIsImportDialogOpen(true);
     void loadCustomFields();
+  };
+
+  const closeImportDialog = () => {
+    if (importPending.current) return;
+    setIsImportDialogOpen(false);
+    setImportFile(null);
+    setImportDestination(null);
+    setIsImportDragActive(false);
   };
 
   const validateAndSetImportFile = useCallback((file: File | undefined | null): boolean => {
@@ -2191,7 +1964,6 @@ export function TestCases() {
   // Bulk actions
   const handleSelectAll = (checked: boolean | "indeterminate") => {
     const isChecked = checked === true;
-    setSelectAll(isChecked);
     const pageIds = paginatedTestCases.map(tc => tc.id);
     if (isChecked) {
       // Merge with existing selection so other pages stay selected.
@@ -2207,7 +1979,6 @@ export function TestCases() {
       setSelectedTestCases(prev => (prev.includes(testCaseId) ? prev : [...prev, testCaseId]));
     } else {
       setSelectedTestCases(prev => prev.filter(id => id !== testCaseId));
-      setSelectAll(false);
     }
   };
 
@@ -2215,6 +1986,12 @@ export function TestCases() {
   // newly chosen column ascending (instead of inheriting the previous column's
   // direction, which made a fresh column sort backwards half the time).
   const toggleSort = (field: string) => {
+    if (manualOrder) {
+      toggleManualOrder();
+      setSortField(field);
+      setSortDirection('asc');
+      return;
+    }
     if (sortField === field) {
       setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
     } else {
@@ -2223,8 +2000,17 @@ export function TestCases() {
     }
   };
 
+  const toggleManualOrder = () => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      if (manualOrder) next.delete('sort');
+      else next.set('sort', 'manual');
+      return next;
+    });
+  };
+
   const confirmBulkDelete = async () => {
-    if (selectedTestCases.length === 0) return;
+    if (!canDelete || isDeleting || selectedTestCases.length === 0) return;
 
     setIsDeleting(true);
     try {
@@ -2237,7 +2023,6 @@ export function TestCases() {
 
       setApiTestCases(prev => prev.filter(tc => !deletedIds.includes(tc.id)));
       setSelectedTestCases(prev => prev.filter(id => !deletedIds.includes(id)));
-      setSelectAll(false);
       setIsBulkDeleteOpen(false);
 
       if (failedCount === 0) {
@@ -2268,102 +2053,37 @@ export function TestCases() {
   };
 
   const handleBulkExecute = async () => {
-    if (selectedTestCases.length === 0) return;
-
-    if (projectId) {
-      try {
-        // Create a new test run for the selected test cases
-        const newRun = await testRunsAPI.create({
-          name: t('bulkExecutionRunName', { count: selectedTestCases.length }),
-          description: t('bulkExecutionRunDescription', { count: selectedTestCases.length }),
-          project_id: parseInt(projectId),
-          status: 'in_progress',
-          priority: 'medium',
-        });
-
-        // Create test results for all selected test cases
-        await Promise.all(
-          selectedTestCases.map(testCaseId =>
-            testResultsAPI.create({
-              test_run_id: newRun.id,
-              test_case_id: testCaseId,
-              status: 'pending',
-              actual_result: '',
-              comments: '',
-            })
-          )
-        );
-
-        // Navigate to execute the first test case
-        const firstTestCaseId = selectedTestCases[0];
-        const firstTcSeq = apiTestCases.find(tc => tc.id === firstTestCaseId)?.project_seq ?? firstTestCaseId;
-        // A run created before the sequence allocator ran has no project_seq yet;
-        // the global id still resolves, so fall back to it rather than routing to
-        // `/test-runs/undefined`.
-        const runSeq = newRun.project_seq ?? newRun.id;
-        navigate(`/projects/${projectId}/test-runs/${runSeq}/test-cases/${firstTcSeq}`);
-      } catch (error) {
-        console.error('Failed to create test run for bulk execution:', error);
-        toast({
-          title: t('error'),
-          description: t('failedToCreateRunForExecution'),
-          variant: "destructive",
-        });
-      }
-    } else {
+    if (!canWrite || isBulkExecuting || !currentProjectId || selectedTestCases.length === 0) return;
+    setIsBulkExecuting(true);
+    try {
+      const newRun = await testRunsAPI.create({
+        name: t('bulkExecutionRunName', { count: selectedTestCases.length }),
+        description: t('bulkExecutionRunDescription', { count: selectedTestCases.length }),
+        project_id: currentProjectId,
+        status: 'in_progress',
+        test_case_ids: selectedTestCases,
+      });
+      const firstTestCaseId = selectedTestCases[0];
+      const firstCase = apiTestCases.find((testCase) => testCase.id === firstTestCaseId);
+      navigate(`/projects/${currentProjectId}/test-runs/${newRun.project_seq ?? newRun.id}/test-cases/${firstCase?.project_seq ?? firstTestCaseId}`);
+    } catch (error) {
+      console.error('Failed to create test run for bulk execution:', error);
       toast({
         title: t('error'),
-        description: t('pleaseSelectProjectFirstToExecute'),
+        description: getApiErrorMessage(error, t('failedToCreateRunForExecution')),
         variant: "destructive",
       });
+    } finally {
+      setIsBulkExecuting(false);
     }
   };
 
-// ... (rest of the code remains the same)
-  // Individual actions
-  const handleEdit = async (testCase: TestCase) => {
-    setEditingTestCase(testCase);
-    setTestCaseForm({
-      title: testCase.title,
-      description: testCase.description || '',
-      reference: testCase.reference || '',
-      tags: (testCase.tags || []).map((tag) => tag.name),
-      test_type: testCase.test_type,
-      priority: testCase.priority,
-      preconditions: testCase.preconditions || '',
-      steps: testCase.steps || '',
-      expected_result: testCase.expected_result || '',
-      is_multistep: testCase.is_multistep || false
-    });
-
-    const existingCustomFieldValues = (testCase.custom_field_values || []).reduce<Record<string, any>>((values, fieldValue) => {
-      values[fieldValue.field_definition_id] = fieldValue.value;
-      return values;
-    }, {});
-    setCustomFieldValues(existingCustomFieldValues);
-
-    // Load steps if multistep
-    if (testCase.is_multistep) {
-      try {
-        const steps = await testCasesAPI.getSteps(testCase.id);
-        setTestSteps(steps);
-      } catch (error) {
-        console.error('Failed to load test case steps:', error);
-        setTestSteps([]);
-      }
-    } else {
-      setTestSteps([]);
-    }
-
-    setEditDialogOpen(true);
+  const handleEdit = (testCase: TestCase) => {
+    if (canWrite) navigate(`${getTestCaseDetailUrl(projectId ? testCase.project_seq ?? testCase.id : testCase.id)}/edit`);
   };
 
   const handleExecute = (testCase: TestCase) => {
-    if (projectId) {
-      navigate(`/projects/${projectId}/test-cases/${testCase.project_seq ?? testCase.id}/execute`);
-    } else {
-      navigate(`/test-cases/${testCase.project_seq ?? testCase.id}/execute`);
-    }
+    if (canWrite) navigate(`${getTestCaseDetailUrl(projectId ? testCase.project_seq ?? testCase.id : testCase.id)}/execute`);
   };
 
   // Helper function to translate field names
@@ -2384,33 +2104,34 @@ export function TestCases() {
   };
 
   const handleViewHistory = async (testCase: TestCase) => {
+    if (!canViewRevisions) return;
+    const request = ++revisionRequest.current;
     setSelectedTestCaseForHistory(testCase);
     setHistoryDialogOpen(true);
     setIsLoadingRevisions(true);
+    setRevisions([]);
+    setRevisionsError(null);
 
     try {
       const response = await api.get(`/test-cases/${testCase.id}/revisions`);
-      setRevisions(response.data || []);
+      if (revisionRequest.current === request) setRevisions(response.data || []);
     } catch (error) {
       console.error('Failed to load revision history:', error);
-      setRevisions([]);
+      if (revisionRequest.current === request) setRevisionsError(getApiErrorMessage(error, t('failedToLoadData')));
     } finally {
-      setIsLoadingRevisions(false);
+      if (revisionRequest.current === request) setIsLoadingRevisions(false);
     }
   };
 
-  const handleCompareRevision = (revision: any) => {
-    // Navigate to revisions page
-    if (selectedTestCaseForHistory && projectId) {
-      navigate(`/projects/${projectId}/test-cases/${selectedTestCaseForHistory.project_seq ?? selectedTestCaseForHistory.id}/revisions`);
-    } else if (selectedTestCaseForHistory) {
-      navigate(`/test-cases/${selectedTestCaseForHistory.project_seq ?? selectedTestCaseForHistory.id}/revisions`);
-    }
+  const handleCompareRevision = (revision: { revision_number: number }) => {
+    if (!selectedTestCaseForHistory) return;
+    const { id, project_seq } = selectedTestCaseForHistory;
+    navigate(`${getTestCaseDetailUrl(projectId ? project_seq ?? id : id)}/revisions?revision=${revision.revision_number}`);
   };
 
   const handleRestoreRevision = async () => {
     const revision = revisionToRestore;
-    if (!selectedTestCaseForHistory || !revision) return;
+    if (!canWrite || !canViewRevisions || !selectedTestCaseForHistory || !revision) return;
     setRevisionToRestore(null);
 
     try {
@@ -2433,6 +2154,7 @@ export function TestCases() {
   };
 
   const handleCreateTestSuiteForProject = async () => {
+    if (!canWrite || isCreatingSuite) return;
     const trimmedSuiteName = suiteName.trim();
 
     if (!currentProjectId) {
@@ -2463,11 +2185,10 @@ export function TestCases() {
         status: 'active',
       });
 
-      setCurrentTestSuiteId(createdSuite.id);
-      setSelectedTestSuite(getSuiteSelectionValue(createdSuite.id));
+      handleScopeSelection(getSuiteSelectionValue(createdSuite.id));
       setTestSuites(prev => [
         ...prev.filter((suite) => suite.id !== createdSuite.id),
-        { id: createdSuite.id, name: createdSuite.name, description: createdSuite.description },
+        { id: createdSuite.id, project_seq: createdSuite.project_seq, name: createdSuite.name, description: createdSuite.description },
       ]);
       setSuiteName('');
       setSuiteDescription('');
@@ -2478,9 +2199,7 @@ export function TestCases() {
         description: t('testSuiteCreatedSuccessfully'),
       });
 
-      await loadTestSuite(createdSuite.id);
       await loadSections();
-      await loadTestCases();
     } catch (error) {
       console.error('Failed to create test suite:', error);
       toast({
@@ -2514,7 +2233,7 @@ export function TestCases() {
   };
 
   const confirmDeleteTestCase = async () => {
-    if (!testCaseToDelete) return;
+    if (!canDelete || isDeleting || !testCaseToDelete) return;
     const testCaseId = testCaseToDelete.id;
     setIsDeleting(true);
     try {
@@ -2545,290 +2264,88 @@ export function TestCases() {
     }
   };
 
-  const handleUpdateTestCase = async () => {
-    if (!editingTestCase) return;
-
-    try {
-      const tagsError = validateField('tags', testCaseForm.tags);
-      if (tagsError) {
-        setValidationErrors(prev => ({ ...prev, tags: tagsError }));
-        toast({
-          title: t('validationError'),
-          description: tagsError,
-          variant: "destructive",
-        });
-        return;
-      }
-
-      // Cast the form data to match TestCase type requirements
-      const updateData = {
-        ...testCaseForm,
-        priority: testCaseForm.priority as 'low' | 'medium' | 'high' | 'critical'
-      };
-      const updatedTestCase = await testCasesAPI.update(editingTestCase.id, updateData);
-
-      // Handle steps: if multistep, always sync steps (including empty array to clear)
-      // If not multistep, send empty array to clear any existing steps
-      if (testCaseForm.is_multistep) {
-        await testCasesAPI.createWithSteps(editingTestCase.id, testSteps);
-      } else {
-        await testCasesAPI.createWithSteps(editingTestCase.id, []);
-      }
-
-      // Update local state
-      setApiTestCases(prev => prev.map(tc =>
-        tc.id === editingTestCase.id ? { ...tc, ...updatedTestCase } : tc
-      ));
-
-      setEditDialogOpen(false);
-      setEditingTestCase(null);
-      resetTestCaseForm();
-
-      toast({
-        title: t('success'),
-        description: t('testCaseUpdatedSuccessfully'),
-      });
-
-      // Reload data to refresh counts
-      await loadTestCases();
-      await loadSections();
-    } catch (error) {
-      console.error('Failed to update test case:', error);
-      toast({
-        title: t('error'),
-        description: t('failedToUpdateTestCase'),
-        variant: "destructive",
-      });
-    }
-  };
-
   const handleMoveTestCase = (testCase: TestCase) => {
+    if (!canWrite || isMoving) return;
     setSelectedTestCaseToMove(testCase);
-    setDestinationSection(testCase.section_id ? String(testCase.section_id) : '');
+    setDestinationSection(getCaseDestination(testCase));
     setMoveDialogOpen(true);
   };
 
-  // Resolve a section name from its id within the section tree (for messages).
-  const findSectionNameById = (sectionId: string, sections: Section[]): string => {
-    for (const section of sections) {
-      if (section.id === sectionId) return section.name;
-      if (section.children && section.children.length > 0) {
-        const found = findSectionNameById(sectionId, section.children);
-        if (found) return found;
+  const moveCases = async (ids: number[], destination: string): Promise<boolean> => {
+    if (!canWrite || isMoving) return false;
+    const section = findSectionById(sections, destination);
+    const suiteId = section?.test_suite_id ?? getSuiteIdFromSelectionValue(destination);
+    const suite = testSuites.find((suite) => suite.id === suiteId);
+    if (!suite) return false;
+
+    const sectionName = section?.name ?? `${suite.name} / ${t('unsectioned')}`;
+    const cases = apiTestCases.filter((testCase) => ids.includes(testCase.id) && getCaseDestination(testCase) !== destination);
+    if (!cases.length) return true;
+
+    setIsMoving(true);
+    try {
+      const movedIds = new Set<number>();
+      for (const testCase of cases) {
+        try {
+          await testCasesAPI.update(testCase.id, {
+            section_id: section ? Number(section.id) : null,
+            test_suite_id: suite.id,
+          });
+          movedIds.add(testCase.id);
+        } catch (error) {
+          console.error(`Failed to move test case ${testCase.id}:`, error);
+        }
       }
+      if (movedIds.size) {
+        toast({
+          title: t('success'),
+          description: t('movedTestCasesSuccessfully', { count: movedIds.size, sectionName }),
+        });
+        setSelectedTestCases((previous) => previous.filter((id) => !movedIds.has(id)));
+        await Promise.all([loadTestCases(), loadSections()]);
+      }
+      if (movedIds.size !== cases.length) {
+        toast({ title: t('error'), description: t('failedToMoveTestCases'), variant: 'destructive' });
+      }
+      return movedIds.size === cases.length;
+    } finally {
+      setIsMoving(false);
     }
-    return '';
   };
 
   const handleConfirmMove = async () => {
     if (!selectedTestCaseToMove || !destinationSection) return;
-
-    const testCaseToMove = selectedTestCaseToMove;
-    const targetSection = findSectionById(mockSections, destinationSection);
-    const sectionName = targetSection?.name || findSectionNameById(destinationSection, mockSections) || destinationSection;
-
-    if (!targetSection?.test_suite_id) {
-      toast({
-        title: t('error'),
-        description: t('failedToMoveTestCases'),
-        variant: "destructive",
-      });
-      return;
-    }
-
-    try {
-      // Persist only the placement fields to avoid re-escaping every text field server-side.
-      await testCasesAPI.update(testCaseToMove.id, {
-        section_id: parseInt(destinationSection),
-        test_suite_id: targetSection.test_suite_id,
-      });
-
-      setMoveDialogOpen(false);
-      setSelectedTestCaseToMove(null);
-      setDestinationSection('');
-
-      toast({
-        title: t('success'),
-        description: t('movedTestCasesSuccessfully', { count: 1, sectionName }),
-      });
-
-      // Refresh data so the test case appears under its new section.
-      await loadTestCases();
-      await loadSections();
-    } catch (error) {
-      console.error('Failed to move test case:', error);
-      toast({
-        title: t('error'),
-        description: t('failedToMoveTestCases'),
-        variant: "destructive",
-      });
-    }
-  };
-
-  // Drag and drop handlers
-  const handleDragStart = (event: DragStartEvent) => {
-    setActiveDragId(event.active.id as number);
-  };
-
-  const handleDragOver = (event: DragOverEvent) => {
-    const { over } = event;
-    if (over && (over.data.current?.type === 'section' || over.data.current?.type === 'unsectioned')) {
-      setDragOverSectionId(String(over.data.current.sectionId || over.data.current.suiteId));
-    } else {
-      setDragOverSectionId(null);
-    }
+    if (await moveCases([selectedTestCaseToMove.id], destinationSection)) setMoveDialogOpen(false);
   };
 
   const handleDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event;
-
-    setActiveDragId(null);
-    setDragOverSectionId(null);
-
-    if (!over) return;
-
-    if (over.data.current?.type === 'unsectioned') {
-      const suiteId = Number(over.data.current.suiteId);
-      const sectionName = over.data.current.sectionName || t('unsectioned');
-
-      if (!Number.isInteger(suiteId) || suiteId <= 0) {
-        toast({
-          title: t('error'),
-          description: t('failedToMoveTestCases'),
-          variant: "destructive",
-        });
-        return;
-      }
-
-      const testCasesToMove = selectedTestCases.length > 0 && selectedTestCases.includes(active.id as number)
-        ? selectedTestCases
-        : [active.id as number];
-
-      try {
-        for (const testCaseId of testCasesToMove) {
-          await testCasesAPI.update(testCaseId, {
-            section_id: null,
-            test_suite_id: suiteId,
-          });
-        }
-
-        toast({
-          title: t('success'),
-          description: t('movedTestCasesSuccessfully', {count: testCasesToMove.length, sectionName}),
-        });
-
-        await loadTestCases();
-        await loadSections();
-        setSelectedTestCases([]);
-        setSelectAll(false);
-      } catch (error) {
-        console.error('Failed to move test cases:', error);
-        toast({
-          title: t('error'),
-          description: t('failedToMoveTestCases'),
-          variant: "destructive",
-        });
-      }
-
+    if (!over || !canWrite || isMoving || typeof active.id !== 'number') return;
+    const draggedId = active.id;
+    const destination = event.over?.data.current?.destination;
+    if (typeof destination === 'string') {
+      await moveCases(selectedTestCases.includes(draggedId) ? selectedTestCases : [draggedId], destination);
       return;
     }
 
-    // Check if dropping on a section
-    if (over.data.current?.type === 'section') {
-      const sectionId = over.data.current.sectionId;
-      const sectionName = over.data.current.sectionName;
-      const targetSection = findSectionById(mockSections, String(sectionId));
+    if (!manualOrder || !currentProjectId || typeof over.id !== 'number' || over.id === draggedId) return;
+    const from = paginatedTestCases.findIndex((testCase) => testCase.id === draggedId);
+    const to = paginatedTestCases.findIndex((testCase) => testCase.id === over.id);
+    if (from < 0 || to < 0) return;
 
-      if (!targetSection?.test_suite_id) {
-        toast({
-          title: t('error'),
-          description: t('failedToMoveTestCases'),
-          variant: "destructive",
-        });
-        return;
-      }
-
-      // Get test cases to move (either selected ones or just the dragged one)
-      const testCasesToMove = selectedTestCases.length > 0 && selectedTestCases.includes(active.id as number)
-        ? selectedTestCases
-        : [active.id as number];
-
-      try {
-        // Move each test case to the new section
-        for (const testCaseId of testCasesToMove) {
-          const testCase = apiTestCases.find(tc => tc.id === testCaseId);
-          if (testCase) {
-            // Persist only the placement fields to avoid re-escaping every text field server-side.
-            await testCasesAPI.update(testCaseId, {
-              section_id: parseInt(sectionId),
-              test_suite_id: targetSection.test_suite_id,
-            });
-          }
-        }
-
-        toast({
-          title: t('success'),
-          description: t('movedTestCasesSuccessfully', {count: testCasesToMove.length, sectionName}),
-        });
-
-        // Reload test cases and sections
-        await loadTestCases();
-        await loadSections();
-
-        // Clear selection
-        setSelectedTestCases([]);
-        setSelectAll(false);
-
-      } catch (error) {
-        console.error('Failed to move test cases:', error);
-        toast({
-          title: t('error'),
-          description: t('failedToMoveTestCases'),
-          variant: "destructive",
-        });
-      }
-
-      return;
-    }
-
-    // Original reordering logic (when not dropping on a section)
-    if (active.id !== over.id) {
-      const oldIndex = apiTestCases.findIndex((item) => item.id === active.id);
-      const newIndex = apiTestCases.findIndex((item) => item.id === over.id);
-
-      if (oldIndex !== -1 && newIndex !== -1) {
-        const movedTestCase = apiTestCases[oldIndex];
-        const targetTestCase = apiTestCases[newIndex];
-
-        // Log the drag and drop activity
-        const activity = {
-          id: Date.now(),
-          action: 'moved',
-          testCaseId: movedTestCase.id,
-          testCaseTitle: movedTestCase.title,
-          fromPosition: oldIndex + 1,
-          toPosition: newIndex + 1,
-          timestamp: new Date().toISOString(),
-          user: 'Current User'
-        };
-
-        let existingActivities: unknown[] = [];
-        try {
-          const stored = JSON.parse(localStorage.getItem('recentActivities') || '[]');
-          if (Array.isArray(stored)) existingActivities = stored;
-        } catch {
-          // Corrupt activity log: start fresh rather than crashing the reorder.
-        }
-        existingActivities.unshift(activity);
-        localStorage.setItem('recentActivities', JSON.stringify(existingActivities.slice(0, 10)));
-
-        // Reorder the array (in real app, this would be an API call)
-        const reorderedTestCases = arrayMove(apiTestCases, oldIndex, newIndex);
-
-        // Update the test cases array
-        setApiTestCases(reorderedTestCases);
-
-      }
+    setIsMoving(true);
+    try {
+      await testCasesAPI.reorder(currentProjectId, draggedId, over.id, from < to);
+      await loadTestCases();
+    } catch (error) {
+      console.error('Failed to reorder test case:', error);
+      toast({
+        title: t('error'),
+        description: getApiErrorMessage(error, t('failedToReorderTestCase')),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsMoving(false);
     }
   };
 
@@ -2849,14 +2366,17 @@ export function TestCases() {
             </div>
           </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadTestCases} title={t('refreshTestCases')}>
+          <Button variant="outline" size="sm" onClick={() => void Promise.all([loadTestCases(), loadSections()])} title={t('refreshTestCases')} aria-label={t('refreshTestCases')}>
             <RefreshCw className="h-4 w-4" />
           </Button>
-          {currentTestSuiteId && (
+          <Button variant={manualOrder ? 'secondary' : 'outline'} size="sm" onClick={toggleManualOrder} aria-pressed={manualOrder}>
+            {t('testCaseManualOrder')}
+          </Button>
+          {currentTestSuite && (
             <Button
               variant="outline"
               onClick={() =>
-                navigate(`/projects/${currentProjectId}/test-suites/${currentTestSuiteId}`)
+                navigate(`/projects/${currentProjectId}/test-suites/${currentTestSuite.project_seq ?? currentTestSuite.id}`)
               }
               title={t('sectionsManagedInTestSuites')}
             >
@@ -2868,14 +2388,16 @@ export function TestCases() {
             <Download className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {t('exportCSV')}
           </Button>
-          <Button variant="outline" onClick={handleImportClick}>
+          {canWrite && <Button variant="outline" onClick={handleImportClick} disabled={!currentTestSuiteId}>
             <Upload className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {t('importCSV')}
-          </Button>
+          </Button>}
           {isTestSuiteLoading ? (
             <Button disabled>
               {t('loading')}
             </Button>
+          ) : sectionsFailed && !currentTestSuiteId ? (
+            <Button variant="outline" onClick={loadSections}>{t('retry')}</Button>
           ) : !currentTestSuiteId ? (
             <Dialog open={isSuiteDialogOpen} onOpenChange={setIsSuiteDialogOpen}>
               {canWrite && (
@@ -3430,82 +2952,64 @@ export function TestCases() {
                       </div>
                     ) : (
                       <div className="grid gap-4 sm:grid-cols-2">
-                        {customFields.map((field) => (
-                          <div key={field.id} className="space-y-1.5">
-                            <Label className="text-xs font-medium text-muted-foreground">
-                              {field.name}
-                              {field.is_required && <span className="text-red-500 ms-1">*</span>}
-                            </Label>
-                            <div>
-                              {field.field_type === 'text' && (
-                                <div>
-                                  <Input
-                                    ref={(el) => { customFieldRefs.current[field.id] = el; }}
-                                    value={customFieldValues[field.id] || ''}
-                                    onChange={(e) => handleCustomFieldChange(field.id, e.target.value)}
-                                    placeholder={field.description}
-                                    className={validationErrors[`custom_${field.id}`] ? 'border-red-500 focus:border-red-500' : ''}
-                                  />
-                                  {validationErrors[`custom_${field.id}`] && (
-                                    <p className="text-red-500 text-sm mt-1">{validationErrors[`custom_${field.id}`]}</p>
-                                  )}
+                        {customFields.map((field) => {
+                          const id = `field-${field.id}`;
+                          const value = customFieldValues[field.id] ?? field.default_value ?? '';
+                          const error = validationErrors[`custom_${field.id}`];
+                          const options = field.field_type === 'boolean'
+                            ? [{ value: 'true', label: t('yes') }, { value: 'false', label: t('no') }]
+                            : parseCustomFieldOptions(field.options).map((option) => ({ value: option, label: option }));
+                          const selectedOptions = value.split(',').map((option) => option.trim()).filter(Boolean);
+                          return (
+                            <div key={field.id} className="space-y-1.5">
+                              <Label id={`${id}-label`} htmlFor={id} className="text-xs font-medium text-muted-foreground">
+                                {field.name}
+                                {field.is_required && <span className="ms-1 text-red-500">*</span>}
+                              </Label>
+                              {field.field_type === 'multiselect' ? (
+                                <div role="group" aria-labelledby={`${id}-label`} className="flex flex-wrap gap-3">
+                                  {options.map((option, index) => (
+                                    <label key={option.value} className="flex items-center gap-2 text-sm">
+                                      <Checkbox
+                                        ref={index === 0 ? (element) => { customFieldRefs.current[field.id] = element; } : undefined}
+                                        checked={selectedOptions.includes(option.value)}
+                                        onCheckedChange={(checked) => handleCustomFieldChange(field.id, (
+                                          checked === true
+                                            ? [...selectedOptions, option.value]
+                                            : selectedOptions.filter((selected) => selected !== option.value)
+                                        ).join(','))}
+                                      />
+                                      {option.label}
+                                    </label>
+                                  ))}
                                 </div>
+                              ) : ['boolean', 'select'].includes(field.field_type) ? (
+                                <Select value={value} dir={isRTL ? 'rtl' : 'ltr'} onValueChange={(next) => handleCustomFieldChange(field.id, next)}>
+                                  <SelectTrigger id={id} ref={(element) => { customFieldRefs.current[field.id] = element; }} aria-invalid={Boolean(error)}>
+                                    <SelectValue placeholder={field.description || field.name} />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {options.map((option) => (
+                                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              ) : (
+                                <Input
+                                  id={id}
+                                  ref={(element) => { customFieldRefs.current[field.id] = element; }}
+                                  type={field.field_type}
+                                  step={field.field_type === 'number' && !field.validation_rules?.integer_only ? 'any' : undefined}
+                                  value={value}
+                                  onChange={(event) => handleCustomFieldChange(field.id, event.target.value)}
+                                  placeholder={field.description}
+                                  aria-invalid={Boolean(error)}
+                                />
                               )}
-                              {field.field_type === 'number' && (
-                                <div>
-                                  <Input
-                                    ref={(el) => { customFieldRefs.current[field.id] = el; }}
-                                    type="number"
-                                    value={customFieldValues[field.id] || ''}
-                                    onChange={(e) => handleCustomFieldChange(field.id, e.target.value)}
-                                    placeholder={field.description}
-                                    className={validationErrors[`custom_${field.id}`] ? 'border-red-500 focus:border-red-500' : ''}
-                                  />
-                                  {validationErrors[`custom_${field.id}`] && (
-                                    <p className="text-red-500 text-sm mt-1">{validationErrors[`custom_${field.id}`]}</p>
-                                  )}
-                                </div>
-                              )}
-                              {field.field_type === 'boolean' && (
-                                <div className="flex items-center gap-2">
-                                  <Checkbox
-                                    id={`field-${field.id}`}
-                                    checked={customFieldValues[field.id] || false}
-                                    onCheckedChange={(checked) => handleCustomFieldChange(field.id, checked)}
-                                  />
-                                  <Label htmlFor={`field-${field.id}`} className="text-sm">
-                                    {field.description}
-                                  </Label>
-                                  {validationErrors[`custom_${field.id}`] && (
-                                    <p className="text-red-500 text-sm mt-1">{validationErrors[`custom_${field.id}`]}</p>
-                                  )}
-                                </div>
-                              )}
-                              {field.field_type === 'select' && field.options && (
-                                <div>
-                                  <Select
-                                    value={customFieldValues[field.id] || ''}
-                                    onValueChange={(value) => handleCustomFieldChange(field.id, value)}
-                                  >
-                                    <SelectTrigger className={validationErrors[`custom_${field.id}`] ? 'border-red-500 focus:border-red-500' : ''}>
-                                      <SelectValue placeholder={field.description} />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {parseCustomFieldOptions(field.options).map((option) => (
-                                        <SelectItem key={option} value={option}>
-                                          {option}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                  {validationErrors[`custom_${field.id}`] && (
-                                    <p className="text-red-500 text-sm mt-1">{validationErrors[`custom_${field.id}`]}</p>
-                                  )}
-                                </div>
-                              )}
+                              {error && <p className="text-sm text-destructive">{error}</p>}
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                     </div>
@@ -3522,7 +3026,7 @@ export function TestCases() {
                 <Button variant="outline" onClick={handleCloseModal}>
                   {t('cancel')}
                 </Button>
-                <Button onClick={handleCreateTestCase} disabled={isCreating} className="gap-2 transition-all duration-200">
+                <Button onClick={handleCreateTestCase} disabled={isCreating || isCustomFieldsLoading || isEnumsLoading} className="gap-2 transition-all duration-200">
                   {isCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
                   {isCreating ? t('creating') : t('createTestCase')}
                 </Button>
@@ -3639,9 +3143,12 @@ export function TestCases() {
 
       <DndContext
         sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragStart={handleDragStart}
-        onDragOver={handleDragOver}
+        collisionDetection={(args) => {
+          const targets = args.droppableContainers.filter((container) => container.id !== args.active.id);
+          const collisionArgs = { ...args, droppableContainers: targets };
+          return args.pointerCoordinates ? pointerWithin(collisionArgs) : rectIntersection(collisionArgs);
+        }}
+        onDragStart={() => { if (!manualOrder) setSectionsPanelCollapsed(false); }}
         onDragEnd={handleDragEnd}
       >
         <div className="flex flex-col gap-4 lg:flex-row lg:gap-6">
@@ -3679,13 +3186,13 @@ export function TestCases() {
                 {t('sections')}
               </span>
               <div className="flex items-center gap-0.5">
-                {currentTestSuiteId && (
+                {currentTestSuite && (
                   <Button
                     variant="ghost"
                     size="sm"
                     className="h-7 w-7 rounded-lg p-0 text-gray-500 hover:bg-blue-600/10 hover:text-blue-600 dark:text-gray-400"
                     onClick={() =>
-                      navigate(`/projects/${currentProjectId}/test-suites/${currentTestSuiteId}`)
+                      navigate(`/projects/${currentProjectId}/test-suites/${currentTestSuite.project_seq ?? currentTestSuite.id}`)
                     }
                     title={t('sectionsManagedInTestSuites')}
                   >
@@ -3756,16 +3263,22 @@ export function TestCases() {
                       </div>
                     ))}
                   </div>
+                ) : sectionsFailed && testSuites.length === 0 ? (
+                  <div className="space-y-2 px-3 py-4 text-center">
+                    <p role="alert" className="text-sm text-destructive">{t('failedToLoadTestSuites')}</p>
+                    <Button variant="outline" size="sm" onClick={loadSections}>{t('retry')}</Button>
+                  </div>
                 ) : (() => {
                   // Filter sections recursively based on search query
                   const filterSections = (sections: Section[], query: string): Section[] => {
                     if (!query.trim()) return sections;
 
-                    const lowerQuery = query.toLowerCase();
+                    const lowerQuery = query.trim().toLowerCase();
 
                     return sections.reduce((filtered: Section[], section) => {
                       // Check if current section matches
-                      const sectionMatches = section.name.toLowerCase().includes(lowerQuery);
+                      const sectionMatches = section.name.toLowerCase().includes(lowerQuery)
+                        || section.test_suite_name?.toLowerCase().includes(lowerQuery);
 
                       // Filter children recursively
                       const filteredChildren = section.children
@@ -3776,13 +3289,8 @@ export function TestCases() {
                       if (sectionMatches || filteredChildren.length > 0) {
                         filtered.push({
                           ...section,
-                          children: filteredChildren.length > 0 ? filteredChildren : section.children
+                          children: sectionMatches ? section.children : filteredChildren,
                         });
-
-                        // Auto-expand sections with matching children
-                        if (filteredChildren.length > 0 && !expandedSections.has(section.id)) {
-                          setExpandedSections(prev => new Set([...prev, section.id]));
-                        }
                       }
 
                       return filtered;
@@ -3805,7 +3313,7 @@ export function TestCases() {
                   });
 
                   // Apply search filter first
-                  const filteredSections = filterSections(mockSections, sectionSearchQuery);
+                  const filteredSections = filterSections(sections, sectionSearchQuery);
 
                   filteredSections.forEach(section => {
                     if (section.test_suite_id) {
@@ -3855,12 +3363,12 @@ export function TestCases() {
                           const unsectionedValue = getUnsectionedSelectionValue(suiteId);
                           const unsectionedCount = apiTestCases.filter((tc) => tc.test_suite_id === suiteId && !tc.section_id).length;
                           const unsectionedMatches = t('unsectioned').toLowerCase().includes(normalizedQuery);
-                          const showUnsectioned = !normalizedQuery || suiteData.matchesSuite || unsectionedMatches || unsectionedCount > 0;
+                          const showUnsectioned = !normalizedQuery || suiteData.matchesSuite || unsectionedMatches;
 
                           return (
                             <>
                               {showUnsectioned && (
-                                <DroppableUnsectioned suiteId={suiteId} suiteName={suiteData.name}>
+                                <TestCaseDropTarget destination={unsectionedValue}>
                                   <button
                                     type="button"
                                     className={`group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-normal transition-all duration-200 ${
@@ -3877,7 +3385,7 @@ export function TestCases() {
                                       {unsectionedCount}
                                     </span>
                                   </button>
-                                </DroppableUnsectioned>
+                                </TestCaseDropTarget>
                               )}
                               {suiteData.sections.length > 0 ? (
                                 renderSectionTree(suiteData.sections)
@@ -3908,37 +3416,17 @@ export function TestCases() {
                 <div className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
                   <Folder className="h-4 w-4 text-blue-500" />
                   {breadcrumbPath.map((section, index) => (
-                    <div key={index} className="flex items-center gap-2">
-                      {index > 0 && <span className="text-gray-400">›</span>}
+                    <div key={section.id} className="flex items-center gap-2">
+                      {index > 0 && <ChevronRight aria-hidden className="h-3 w-3 text-gray-400 rtl:rotate-180" />}
                       <button
-                        onClick={() => {
-                          // Find the section ID for this breadcrumb level
-                          const findSectionIdByName = (sections: Section[], targetName: string, currentPath: string[] = []): string | null => {
-                            for (const section of sections) {
-                              const newPath = [...currentPath, section.name];
-                              if (section.name === targetName && newPath.slice(0, index + 1).every((name, i) => name === breadcrumbPath[i])) {
-                                return section.id;
-                              }
-                              if (section.children) {
-                                const found = findSectionIdByName(section.children, targetName, newPath);
-                                if (found) return found;
-                              }
-                            }
-                            return null;
-                          };
-
-                          const sectionId = findSectionIdByName(mockSections, section);
-                          if (sectionId) {
-                            handleScopeSelection(sectionId);
-                          }
-                        }}
+                        onClick={() => handleScopeSelection(section.id)}
                         className={`hover:text-blue-600 dark:hover:text-blue-400 transition-colors ${
                           index === breadcrumbPath.length - 1
                             ? 'text-blue-600 dark:text-blue-400 font-medium'
                             : 'hover:underline'
                         }`}
                       >
-                        {section}
+                        {section.name}
                       </button>
                     </div>
                   ))}
@@ -3966,18 +3454,19 @@ export function TestCases() {
                   <span className="text-sm font-medium text-blue-700 dark:text-blue-300">
                     {t('selectedCount', { count: selectedTestCases.length })}
                   </span>
-                  <Button variant="outline" size="sm" onClick={() => setBulkEditOpen(true)}>
+                  <Button variant="ghost" size="sm" onClick={() => setSelectedTestCases([])}>{t('deselectAll')}</Button>
+                  {canWrite && <Button variant="outline" size="sm" onClick={() => setBulkEditOpen(true)}>
                     <Edit className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('bulkEdit')}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={handleBulkExecute} className="text-blue-600">
+                  </Button>}
+                  {canWrite && <Button variant="outline" size="sm" onClick={handleBulkExecute} disabled={isBulkExecuting} className="text-blue-600">
                     <Play className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('execute')}
-                  </Button>
+                  </Button>}
                   <Button variant="outline" size="sm" onClick={handleExportSelected} className="text-green-600">
                     <Download className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('exportCSV')}
                   </Button>
-                  <Button variant="outline" size="sm" onClick={() => setIsBulkDeleteOpen(true)} className="text-red-600">
+                  {canDelete && <Button variant="outline" size="sm" onClick={() => setIsBulkDeleteOpen(true)} className="text-red-600">
                     <Trash2 className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('delete')}
-                  </Button>
+                  </Button>}
                 </div>
               )}
             </div>
@@ -4122,12 +3611,14 @@ export function TestCases() {
           {/* Test Cases Table */}
           <Card className="overflow-hidden rounded-lg border-gray-200 dark:border-gray-800">
             <CardContent className="p-0">
-              <SortableContext items={paginatedTestCases.map(tc => tc.id)} strategy={verticalListSortingStrategy}>
+              <SortableContext items={paginatedTestCases.map((testCase) => testCase.id)} strategy={verticalListSortingStrategy}>
                 <Table className="min-w-[720px]">
                     <TableHeader>
                       <TableRow className="border-b border-gray-200 bg-gray-50/80 hover:bg-gray-50/80 dark:border-gray-800 dark:bg-gray-800/40 dark:hover:bg-gray-800/40 [&_th]:text-xs [&_th]:font-semibold [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-gray-500 dark:[&_th]:text-gray-400">
                         <TableHead className="w-12">
                           <Checkbox
+                            aria-label={t('selectAllOnPage')}
+                            disabled={paginatedTestCases.length === 0}
                             checked={
                               paginatedTestCases.length > 0 && paginatedTestCases.every(tc => selectedTestCases.includes(tc.id))
                                 ? true
@@ -4140,12 +3631,12 @@ export function TestCases() {
                         </TableHead>
                         <TableHead>
                           <Button variant="ghost" size="sm" onClick={() => toggleSort('id')}>
-                            ID {sortField === 'id' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
+                            ID {!manualOrder && sortField === 'id' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
                           </Button>
                         </TableHead>
                         <TableHead>
                           <Button variant="ghost" size="sm" onClick={() => toggleSort('title')}>
-                            {t('title')} {sortField === 'title' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
+                            {t('title')} {!manualOrder && sortField === 'title' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
                           </Button>
                         </TableHead>
                         <TableHead>{t('type')}</TableHead>
@@ -4153,7 +3644,7 @@ export function TestCases() {
                         <TableHead>{t('tags')}</TableHead>
                         <TableHead>
                           <Button variant="ghost" size="sm" onClick={() => toggleSort('created_at')}>
-                            {t('created')} {sortField === 'created_at' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
+                            {t('created')} {!manualOrder && sortField === 'created_at' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
                           </Button>
                         </TableHead>
                         <TableHead className="w-12"></TableHead>
@@ -4178,11 +3669,13 @@ export function TestCases() {
                         <SortableTestCaseRow
                           key={testCase.id}
                           testCase={testCase}
-                          onEdit={handleEdit}
-                          onMove={handleMoveTestCase}
-                          onExecute={handleExecute}
-                          onViewHistory={handleViewHistory}
-                          onDelete={handleDelete}
+                          onEdit={canWrite ? handleEdit : undefined}
+                          onMove={canWrite && !isMoving ? handleMoveTestCase : undefined}
+                          onExecute={canWrite ? handleExecute : undefined}
+                          onViewHistory={canViewRevisions ? handleViewHistory : undefined}
+                          onDelete={canDelete ? handleDelete : undefined}
+                          canDrag={canWrite && !isMoving}
+                          canReorder={manualOrder && canWrite && !isMoving}
                           getTestCaseDetailUrl={getTestCaseDetailUrl}
                           selectedTestCases={selectedTestCases}
                           handleSelectTestCase={handleSelectTestCase}
@@ -4192,7 +3685,15 @@ export function TestCases() {
                           isRTL={isRTL}
                         />
                       ))}
-                      {!loading && paginatedTestCases.length === 0 && (() => {
+                      {!loading && testCasesQuery.isError && paginatedTestCases.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={8} className="h-40 text-center">
+                            <p role="alert" className="mb-3 text-destructive">{getApiErrorMessage(testCasesQuery.error, t('failedToLoadData'))}</p>
+                            <Button variant="outline" onClick={loadTestCases}>{t('retry')}</Button>
+                          </TableCell>
+                        </TableRow>
+                      )}
+                      {!loading && !testCasesQuery.isError && paginatedTestCases.length === 0 && (() => {
                         const filtersActive =
                           searchQuery.trim() !== '' ||
                           filterType !== 'all' ||
@@ -4229,13 +3730,15 @@ export function TestCases() {
                                       <X className={`h-3.5 w-3.5 ${isRTL ? 'ml-1.5' : 'mr-1.5'}`} /> {t('clearFilters')}
                                     </Button>
                                   </>
+                                ) : sectionsFailed ? (
+                                  <p role="alert" className="text-destructive">{t('failedToLoadTestSuites')}</p>
                                 ) : !currentTestSuiteId ? (
                                   <>
                                     <div>
                                       <p className="text-sm font-semibold text-gray-700 dark:text-gray-300">{t('noTestCasesYet')}</p>
                                       <p className="mt-0.5 max-w-xs text-xs text-gray-400">{t('createTestSuiteToStart')}</p>
                                     </div>
-                                    {canWrite && (
+                                    {canWrite && !isTestSuiteLoading && (
                                       <Button size="sm" className="mt-1 rounded-md" onClick={() => setIsSuiteDialogOpen(true)}>
                                         <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('createTestSuite')}
                                       </Button>
@@ -4261,7 +3764,7 @@ export function TestCases() {
                       })()}
                     </TableBody>
                   </Table>
-                </SortableContext>
+              </SortableContext>
             </CardContent>
           </Card>
 
@@ -4284,6 +3787,9 @@ export function TestCases() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    {![5, 10, 20, 50, 100].includes(itemsPerPage) && (
+                      <SelectItem value={String(itemsPerPage)}>{itemsPerPage}</SelectItem>
+                    )}
                     <SelectItem value="5">5</SelectItem>
                     <SelectItem value="10">10</SelectItem>
                     <SelectItem value="20">20</SelectItem>
@@ -4323,6 +3829,13 @@ export function TestCases() {
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
                 <span className={`ml-3 text-gray-600 ${isRTL ? 'mr-3 rtl:mr-0 rtl:ml-3' : ''}`}>{t('loadingRevisionHistory')}</span>
               </div>
+            ) : revisionsError ? (
+              <div className="space-y-3 py-8 text-center">
+                <p role="alert" className="text-destructive">{revisionsError}</p>
+                {selectedTestCaseForHistory && (
+                  <Button variant="outline" onClick={() => handleViewHistory(selectedTestCaseForHistory)}>{t('retry')}</Button>
+                )}
+              </div>
             ) : revisions.length === 0 ? (
               <div className="text-center py-8 text-gray-500">
                 <History className="h-12 w-12 mx-auto mb-3 text-gray-400" />
@@ -4353,7 +3866,7 @@ export function TestCases() {
                     </div>
                     <div className="flex gap-2 mt-3">
                       <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleCompareRevision(rev)}>{t('compare')}</Button>
-                      <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setRevisionToRestore(rev)}>{t('restore')}</Button>
+                      {canWrite && <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setRevisionToRestore(rev)}>{t('restore')}</Button>}
                     </div>
                   </div>
                 </div>
@@ -4364,7 +3877,7 @@ export function TestCases() {
       </Dialog>
 
       {/* Move Test Case Dialog */}
-      <Dialog open={moveDialogOpen} onOpenChange={setMoveDialogOpen}>
+      <Dialog open={moveDialogOpen} onOpenChange={(open) => { if (!isMoving) setMoveDialogOpen(open); }}>
         <DialogContent isRTL={isRTL}>
           <DialogHeader>
             <DialogTitle>{t('moveTestCase')}</DialogTitle>
@@ -4378,103 +3891,24 @@ export function TestCases() {
                   <SelectValue placeholder={t('selectDestination')} />
                 </SelectTrigger>
                 <SelectContent>
-                  {generateSectionOptions(mockSections)}
+                  {generateDestinationOptions()}
                 </SelectContent>
               </Select>
             </div>
             <div className="text-sm text-gray-500">
               <p>{t('currentSection')}: <span className="font-medium">{selectedTestCaseToMove?.section?.name || t('unsectioned')}</span></p>
-              <p>{t('availableSections')}: <span className="font-medium">{t('mainSectionsCount', { count: mockSections.length })}</span></p>
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setMoveDialogOpen(false)}>{t('cancelMove')}</Button>
-            <Button onClick={handleConfirmMove} disabled={!destinationSection || destinationSection === String(selectedTestCaseToMove?.section_id ?? '')}>
+            <Button variant="outline" disabled={isMoving} onClick={() => setMoveDialogOpen(false)}>{t('cancelMove')}</Button>
+            <Button onClick={handleConfirmMove} disabled={isMoving || !destinationSection || !selectedTestCaseToMove || destinationSection === getCaseDestination(selectedTestCaseToMove)}>
               {t('confirmMove')}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Edit Dialog (Simplified for example) */}
-      <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-        <DialogContent isRTL={isRTL} className="sm:max-w-[600px]">
-          <DialogHeader>
-            <DialogTitle>{t('editTestCaseTitle', { title: editingTestCase?.title || '' })}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>{t('title')}</Label>
-              <Input value={testCaseForm.title} onChange={(e) => handleFieldChange('title', e.target.value)} />
-            </div>
-            <div className="space-y-2">
-              <Label>{t('description')}</Label>
-              <Textarea value={testCaseForm.description} onChange={(e) => handleFieldChange('description', e.target.value)} />
-            </div>
-            <div className="space-y-2">
-                <Label htmlFor="reference">{t('reference')}</Label>
-              <ReferenceField
-                value={testCaseForm.reference}
-                onChange={(value) => handleFieldChange('reference', value)}
-                projectId={currentProjectId ?? undefined}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-tags">{t('tags')}</Label>
-              <TagChipInput
-                id="edit-tags"
-                projectId={currentProjectId ?? null}
-                value={testCaseForm.tags}
-                onChange={handleTagsChange}
-              />
-              {validationErrors.tags && (
-                <p className="text-sm text-red-500">{validationErrors.tags}</p>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>{t('type')}</Label>
-                <Select value={testCaseForm.test_type} onValueChange={(value) => handleFieldChange('test_type', value)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="manual">{t('manual')}</SelectItem>
-                    <SelectItem value="automated">{t('automated')}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label>{t('priority')}</Label>
-                <Select value={testCaseForm.priority} onValueChange={(value) => handleFieldChange('priority', value)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="low">{t('low')}</SelectItem>
-                    <SelectItem value="medium">{t('medium')}</SelectItem>
-                    <SelectItem value="high">{t('high')}</SelectItem>
-                    <SelectItem value="critical">{t('critical')}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditDialogOpen(false)}>{t('cancel')}</Button>
-            <Button onClick={handleUpdateTestCase}>{t('saveChanges')}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={isImportDialogOpen} onOpenChange={(open) => {
-        setIsImportDialogOpen(open);
-        if (!open) {
-          setImportFile(null);
-          setImportSectionId('none');
-          setIsImportDragActive(false);
-        }
-      }}>
+      <Dialog open={isImportDialogOpen} onOpenChange={(open) => { if (!open) closeImportDialog(); }}>
         <DialogContent isRTL={isRTL} className="max-h-[92vh] max-w-6xl gap-0 overflow-hidden bg-background p-0 text-foreground">
           {/* Clean minimalist header */}
           <div className="border-b border-border px-6 py-4">
@@ -4492,53 +3926,31 @@ export function TestCases() {
           </div>
 
           <div className="max-h-[calc(92vh-5rem)] overflow-y-auto px-6 py-5">
-            {importFile && currentTestSuiteId && (
+            {importFile && importDestination && (
               <ImportPreview
                 file={importFile}
-                testSuiteId={currentTestSuiteId}
-                sectionId={importSectionId && importSectionId !== 'none' ? parseInt(importSectionId) : undefined}
-	                customFields={customFields}
-	                sections={mockSections}
-	                existingTestCases={apiTestCases.map((testCase) => ({ id: testCase.id, title: testCase.title }))}
-	                onConfirm={async (validatedData, options) => {
-	                  const result = await importExportAPI.importMappedTestCasesChunked(currentTestSuiteId, validatedData, {
-	                    duplicateMode: options.duplicateMode,
-	                    dryRun: options.dryRun,
-	                    filename: options.filename,
-	                    idempotencyKey: options.idempotencyKey,
-	                    chunkSize: 500,
-	                    onProgress: options.onProgress,
-	                  });
-
-	                  if (result.errors?.length) {
-	                    console.error('Import completed with errors:', result.errors);
+                testSuiteId={importDestination.suiteId}
+                sectionId={importDestination.sectionId}
+                customFields={customFields}
+                sections={sections.filter((section) => section.test_suite_id === importDestination.suiteId)}
+                existingTestCases={apiTestCases.filter((testCase) => testCase.test_suite_id === importDestination.suiteId)}
+                onConfirm={async (validatedData, options) => {
+                  importPending.current = true;
+                  try {
+                    const result = await importExportAPI.importMappedTestCasesChunked(importDestination.suiteId, validatedData, options);
+                    if (result.errors?.length) console.error('Import completed with errors:', result.errors);
+                    if (result.warnings?.length) console.warn('Import completed with warnings:', result.warnings);
+                    return result;
+                  } finally {
+                    if (!options.dryRun) {
+                      options.onProgress({ phase: 'refreshing', message: t('importPhaseRefreshing') });
+                      await Promise.all([loadTestCases(), loadSections()]);
+                    }
+                    importPending.current = false;
                   }
-                  if (result.warnings?.length) {
-                    console.warn('Import completed with warnings:', result.warnings);
-                  }
-
-	                  if (!options.dryRun) {
-	                    options.onProgress({ phase: 'refreshing', message: t('importPhaseRefreshing') });
-	                    await loadTestCases();
-	                    await loadSections();
-	                  }
-
-	                  return result;
-	                }}
-                onCancel={() => {
-                  setIsImportDialogOpen(false);
-                  setImportFile(null);
-                  setImportSectionId('none');
                 }}
+                onCancel={closeImportDialog}
               />
-            )}
-            {importFile && !currentTestSuiteId && (
-              <div className="mx-auto flex max-w-md flex-col items-center gap-3 rounded-2xl border border-red-200 bg-red-50 px-6 py-8 text-center dark:border-red-900/50 dark:bg-red-950/30">
-                <div className="flex h-11 w-11 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400">
-                  <AlertTriangle className="h-5 w-5" />
-                </div>
-                <p className="text-sm font-medium text-red-700 dark:text-red-300">{t('noTestSuiteFoundForProject')}</p>
-              </div>
             )}
             {!importFile && (
               <div className="mx-auto max-w-2xl py-1 duration-200 animate-in fade-in" dir={isRTL ? 'rtl' : 'ltr'}>
@@ -4622,7 +4034,9 @@ export function TestCases() {
 
             {/* Requirements List */}
             <div className="space-y-2 max-h-60 overflow-y-auto">
-              {filteredRequirements.length > 0 ? (
+              {loadingRequirements ? (
+                <p role="status" className="p-3 text-center text-sm text-muted-foreground">{t('loading')}</p>
+              ) : filteredRequirements.length > 0 ? (
                 filteredRequirements.map((requirement) => {
                   const isLinked = linkedRequirements.find(req => req.id === requirement.id);
                   return (
@@ -4633,12 +4047,12 @@ export function TestCases() {
                           ? 'bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-700'
                           : 'hover:bg-gray-50 dark:hover:bg-gray-800'
                       }`}
-                      onClick={() => isLinked ? handleUnlinkRequirement(requirement.id) : handleLinkRequirement(requirement)}
                     >
                       <div className="flex items-center gap-3">
                         <Checkbox
                           checked={!!isLinked}
-                          onCheckedChange={() => isLinked ? handleUnlinkRequirement(requirement.id) : handleLinkRequirement(requirement)}
+                          aria-label={requirement.title}
+                          onCheckedChange={(checked) => checked === true ? handleLinkRequirement(requirement) : handleUnlinkRequirement(requirement.id)}
                         />
                         <div>
                           <p className="font-medium text-sm">{requirement.title}</p>
@@ -4916,15 +4330,41 @@ export function TestCases() {
         }))}
         allowSectionChange={bulkSectionOptions.length > 0}
         sectionOptions={bulkSectionOptions}
-        onApplied={() => {
+        onApplied={({ skipped_ids }) => {
           // Refresh the list so updated rows reflect the new values, and
           // clear the selection so users don't immediately re-apply.
           loadTestCases();
           // Section counts in the sidebar change when a move was applied.
           loadSections();
-          setSelectedTestCases([]);
+          setSelectedTestCases(skipped_ids);
         }}
       />
+    </div>
+  );
+}
+
+function getCaseDestination(testCase: TestCase): string {
+  return testCase.section_id != null
+    ? String(testCase.section_id)
+    : getUnsectionedSelectionValue(testCase.test_suite_id);
+}
+
+function TestCaseDropTarget({ destination, children }: { destination: string; children: React.ReactNode }) {
+  const { t } = useTranslation();
+  const { active } = useDndContext();
+  const { setNodeRef, isOver } = useDroppable({
+    id: `destination-${destination}`,
+    data: { destination },
+  });
+
+  return (
+    <div ref={setNodeRef} className={`relative rounded-lg ${isOver ? 'ring-2 ring-blue-400' : ''}`}>
+      {children}
+      {active && isOver && (
+        <span className="pointer-events-none absolute end-1 top-1 rounded bg-blue-600 px-2 py-0.5 text-xs text-white">
+          {t('dropToMove')}
+        </span>
+      )}
     </div>
   );
 }

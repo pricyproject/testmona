@@ -89,6 +89,7 @@ def register_section_step_routes(app):
             hierarchy.append({
                 "test_suite": {
                     "id": suite.id,
+                    "project_seq": suite.project_seq,
                     "name": suite.name,
                     "description": suite.description,
                 },

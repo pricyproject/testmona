@@ -3651,6 +3651,8 @@ export const fa = {
   unsectioned: 'بدون بخش',
   unsectionedTooltip: 'موارد آزمون این مجموعه که به هیچ بخشی اختصاص نیافته‌اند.',
   dropToMove: 'برای انتقال رها کنید',
+  testCaseManualOrder: 'ترتیب دستی',
+  failedToReorderTestCase: 'ذخیرهٔ ترتیب موارد آزمون انجام نشد.',
   sectionTotalTooltip: 'مجموع با احتساب زیربخش‌ها: {count}',
   sectionDirectTooltip: 'موارد آزمون مستقیم در این بخش: {count}',
   unknownSuite: 'مجموعه ناشناخته',

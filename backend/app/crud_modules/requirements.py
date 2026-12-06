@@ -200,7 +200,7 @@ def get_requirements(
             .filter(TestPlan.milestone_id == milestone_id)
             .distinct()
         )
-    return query.offset(skip).limit(limit).all()
+    return query.order_by(Requirement.id).offset(skip).limit(limit).all()
 
 
 # --- Requirement folders / categories --------------------------------------

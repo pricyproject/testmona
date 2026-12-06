@@ -298,6 +298,12 @@ class TestCaseCreate(TestCaseBase):
     test_steps: Optional[List['TestCaseStepCreate']] = None  # Multi-step support; test_case_id is assigned by the API
 
 
+class TestCaseReorder(BaseModel):
+    test_case_id: int = Field(gt=0)
+    target_id: int = Field(gt=0)
+    after: bool
+
+
 class TestCaseUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None

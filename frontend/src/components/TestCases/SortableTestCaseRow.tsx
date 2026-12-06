@@ -25,11 +25,13 @@ type BadgeStyle = string | Record<string, any>;
 
 interface SortableTestCaseRowProps {
   testCase: TestCase;
-  onEdit: (testCase: TestCase) => void;
-  onMove: (testCase: TestCase) => void;
-  onExecute: (testCase: TestCase) => void;
-  onViewHistory: (testCase: TestCase) => void;
-  onDelete: (id: number) => void;
+  onEdit?: (testCase: TestCase) => void;
+  onMove?: (testCase: TestCase) => void;
+  onExecute?: (testCase: TestCase) => void;
+  onViewHistory?: (testCase: TestCase) => void;
+  onDelete?: (id: number) => void;
+  canDrag: boolean;
+  canReorder: boolean;
   getTestCaseDetailUrl: (id: number) => string;
   selectedTestCases: number[];
   handleSelectTestCase: (id: number, checked: boolean) => void;
@@ -51,6 +53,8 @@ export function SortableTestCaseRow({
   onExecute,
   onViewHistory,
   onDelete,
+  canDrag,
+  canReorder,
   getTestCaseDetailUrl,
   selectedTestCases,
   handleSelectTestCase,
@@ -66,10 +70,11 @@ export function SortableTestCaseRow({
     attributes,
     listeners,
     setNodeRef,
+    setActivatorNodeRef,
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: testCase.id });
+  } = useSortable({ id: testCase.id, disabled: { draggable: !canDrag, droppable: !canReorder } });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -80,30 +85,27 @@ export function SortableTestCaseRow({
   const typeBadge = getTypeBadge(testCase.test_type);
   const priorityBadge = getPriorityBadge(testCase.priority);
 
-  if (isDragging) {
-    return (
-      <TableRow ref={setNodeRef} style={style}>
-        <TableCell colSpan={8} className="h-16 bg-gray-50 dark:bg-gray-800 border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg">
-          <div className="flex items-center justify-center">
-            <GripVertical className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
-            <span className="text-sm text-gray-500">{t('draggingTestCase', { title: testCase.title })}</span>
-          </div>
-        </TableCell>
-      </TableRow>
-    );
-  }
-
   return (
-    <TableRow ref={setNodeRef} style={style} className={`group border-b border-gray-100 transition-colors hover:bg-gray-50/80 dark:border-gray-800 dark:hover:bg-gray-800/50 ${isSelected ? 'bg-blue-50 dark:bg-blue-900/20' : ''}`}>
+    <TableRow ref={setNodeRef} style={style} className={`group border-b border-gray-100 transition-colors hover:bg-gray-50/80 dark:border-gray-800 dark:hover:bg-gray-800/50 ${isSelected ? 'bg-blue-50 dark:bg-blue-900/20' : ''} ${isDragging ? 'opacity-50' : ''}`}>
       <TableCell className="w-12 py-2">
         <div className="flex items-center gap-2">
           <Checkbox
             checked={isSelected}
-            onCheckedChange={(checked) => handleSelectTestCase(testCase.id, checked as boolean)}
+            aria-label={testCase.title}
+            onCheckedChange={(checked) => handleSelectTestCase(testCase.id, checked === true)}
           />
-          <div {...attributes} {...listeners} className="cursor-grab opacity-0 transition-opacity group-hover:opacity-100 active:cursor-grabbing">
-            <GripVertical className="h-4 w-4 text-gray-400 hover:text-gray-600" />
-          </div>
+          {canDrag && (
+            <button
+              type="button"
+              ref={setActivatorNodeRef}
+              {...attributes}
+              {...listeners}
+              aria-label={t('draggingTestCase', { title: testCase.title })}
+              className="touch-none cursor-grab text-gray-400 active:cursor-grabbing"
+            >
+              <GripVertical className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </TableCell>
       <TableCell className="font-medium w-24 py-2 text-xs">
@@ -155,16 +157,18 @@ export function SortableTestCaseRow({
       <TableCell className="text-xs text-gray-500 py-2">{formatDate(testCase.created_at)}</TableCell>
       <TableCell className="py-2">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm"><MoreHorizontal className="h-4 w-4" /></Button>
+          <DropdownMenuTrigger asChild disabled={!onEdit && !onMove && !onExecute && !onViewHistory && !onDelete}>
+            <Button variant="ghost" size="sm" aria-label={t('actions')}><MoreHorizontal className="h-4 w-4" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => onEdit(testCase)}><Edit className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('edit')}</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onMove(testCase)}><ArrowUp className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('move')}</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onExecute(testCase)}><Play className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('execute')}</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onViewHistory(testCase)}><History className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('viewHistory')}</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => onDelete(testCase.id)} className="text-red-600"><Trash2 className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('delete')}</DropdownMenuItem>
+            {onEdit && <DropdownMenuItem onClick={() => onEdit(testCase)}><Edit className="me-2 h-4 w-4" /> {t('edit')}</DropdownMenuItem>}
+            {onMove && <DropdownMenuItem onClick={() => onMove(testCase)}><ArrowUp className="me-2 h-4 w-4" /> {t('move')}</DropdownMenuItem>}
+            {onExecute && <DropdownMenuItem onClick={() => onExecute(testCase)}><Play className="me-2 h-4 w-4" /> {t('execute')}</DropdownMenuItem>}
+            {onViewHistory && <DropdownMenuItem onClick={() => onViewHistory(testCase)}><History className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} /> {t('viewHistory')}</DropdownMenuItem>}
+            {onDelete && <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => onDelete(testCase.id)} className="text-red-600"><Trash2 className="me-2 h-4 w-4" /> {t('delete')}</DropdownMenuItem>
+            </>}
           </DropdownMenuContent>
         </DropdownMenu>
       </TableCell>

@@ -3829,6 +3829,8 @@ export const en = {
   unsectioned: 'Unsectioned',
   unsectionedTooltip: 'Test cases in this suite that are not assigned to any section.',
   dropToMove: 'Drop to move',
+  testCaseManualOrder: 'Manual order',
+  failedToReorderTestCase: 'Could not save the test case order.',
   sectionTotalTooltip: 'Total including subsections: {count}',
   sectionDirectTooltip: 'Direct test cases in this section: {count}',
   unknownSuite: 'Unknown suite',

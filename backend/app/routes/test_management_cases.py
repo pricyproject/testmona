@@ -1,4 +1,4 @@
-from fastapi import Depends, File, Form, HTTPException, Path, Query, UploadFile
+from fastapi import Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
 from sqlalchemy.orm import Session, joinedload, selectinload
 from typing import List, Optional
 from sqlalchemy import desc, case, func, cast, Date
@@ -357,7 +357,7 @@ def register_case_routes(app):
         section_id: Optional[int] = Query(None, ge=1),
         skip: int = Query(0, ge=0),
         limit: int = Query(100, ge=1, le=500),
-        sort_by: str = Query("id", pattern="^(id|title|created_at|updated_at)$"),
+        sort_by: str = Query("id", pattern="^(id|title|created_at|updated_at|order_index)$"),
         sort_order: str = Query("asc", pattern="^(asc|desc)$"),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
@@ -374,51 +374,45 @@ def register_case_routes(app):
         if scoped_project_id is not None:
             if not rbac.has_permission(current_user, "read", scoped_project_id, db):
                 raise HTTPException(status_code=403, detail="Not authorized to access this project")
-
-            query = db.query(models.TestCase).options(
-                joinedload(models.TestCase.test_suite).joinedload(models.TestSuite.project),
-                joinedload(models.TestCase.section),
-                joinedload(models.TestCase.creator),
-                selectinload(models.TestCase.custom_field_values)
-            ).join(models.TestSuite).filter(
-                models.TestSuite.project_id == scoped_project_id,
-                ((models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False))),
-            )
-            if test_suite_id is not None:
-                query = query.filter(models.TestCase.test_suite_id == test_suite_id)
-            if section_id is not None:
-                query = query.filter(models.TestCase.section_id == section_id)
-
-            sort_columns = {
-                "id": models.TestCase.id,
-                "title": models.TestCase.title,
-                "created_at": models.TestCase.created_at,
-                "updated_at": models.TestCase.updated_at,
-            }
-            col = sort_columns.get(sort_by, models.TestCase.id)
-            query = query.order_by(col.desc() if sort_order == "desc" else col.asc())
-
-            test_cases = query.offset(skip).limit(limit).all()
+            accessible_projects = [scoped_project_id]
         else:
-            # No scoping → fall back to per-row RBAC filter. Honour the same sort/limit.
-            test_cases = crud.get_test_cases(
-                db,
-                test_suite_id=test_suite_id,
-                section_id=section_id,
-                skip=skip,
-                limit=limit,
-            )
-            suite_ids = {case.test_suite_id for case in test_cases if case.test_suite_id}
-            suites = db.query(models.TestSuite).filter(models.TestSuite.id.in_(suite_ids)).all() if suite_ids else []
-            suite_map = {s.id: s for s in suites}
-            authorized_cases = []
-            for case in test_cases:
-                test_suite = suite_map.get(case.test_suite_id)
-                if test_suite and rbac.has_permission(current_user, "read", test_suite.project_id, db):
-                    authorized_cases.append(case)
-            test_cases = authorized_cases
+            accessible_projects = [
+                project.id for project in rbac.get_accessible_projects(current_user, db)
+                if rbac.has_permission(current_user, "read", project.id, db)
+            ]
+        if not accessible_projects:
+            return []
 
-        return test_cases
+        query = db.query(models.TestCase).options(
+            joinedload(models.TestCase.test_suite).joinedload(models.TestSuite.project),
+            joinedload(models.TestCase.section),
+            joinedload(models.TestCase.creator),
+            selectinload(models.TestCase.custom_field_values),
+            selectinload(models.TestCase.test_steps),
+        ).join(models.TestSuite).filter(
+            models.TestSuite.project_id.in_(accessible_projects),
+            models.TestCase.is_deleted.is_not(True),
+        )
+        if test_suite_id is not None:
+            query = query.filter(models.TestCase.test_suite_id == test_suite_id)
+        if section_id is not None:
+            query = query.filter(models.TestCase.section_id == section_id)
+
+        sort_columns = {
+            "id": models.TestCase.id,
+            "title": models.TestCase.title,
+            "created_at": models.TestCase.created_at,
+            "updated_at": models.TestCase.updated_at,
+            "order_index": func.coalesce(models.TestCase.order_index, 0),
+        }
+        col = sort_columns[sort_by]
+        descending = sort_order == "desc"
+        query = query.order_by(col.desc() if descending else col.asc())
+        if sort_by != "id":
+            tie_breaker = models.TestCase.id
+            query = query.order_by(tie_breaker.desc() if descending else tie_breaker.asc())
+
+        return query.offset(skip).limit(limit).all()
 
     @app.get("/test-cases/count", response_model=schemas.CountResponse,
              dependencies=[Depends(require_project_feature("test_cases"))])
@@ -459,6 +453,49 @@ def register_case_routes(app):
                 query = query.filter(models.TestCase.section_id == section_id)
             count = query.count()
         return {"count": count}
+
+    @app.post("/projects/{project_id}/test-cases/reorder", status_code=204,
+              dependencies=[Depends(require_project_feature("test_cases"))])
+    def reorder_test_cases(
+        project_id: int,
+        payload: schemas.TestCaseReorder,
+        db: Session = Depends(get_db),
+        current_user: schemas.User = Depends(get_current_active_user),
+    ) -> Response:
+        """Move a case before or after another case in the project's manual order."""
+        if not rbac.has_permission(current_user, "write", project_id, db):
+            raise HTTPException(status_code=403, detail="Not authorized to reorder test cases in this project")
+        if payload.test_case_id == payload.target_id:
+            raise HTTPException(status_code=400, detail="Choose a different destination test case")
+
+        connection = db.connection()
+        if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+            # SQLite ignores FOR UPDATE, so acquire its write lock before reading ranks.
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        test_cases = (
+            db.query(models.TestCase)
+            .join(models.TestSuite)
+            .filter(models.TestSuite.project_id == project_id, models.TestCase.is_deleted.is_not(True))
+            .order_by(models.TestCase.id)
+            .with_for_update(of=models.TestCase)
+            .all()
+        )
+        test_cases.sort(key=lambda test_case: (test_case.order_index or 0, test_case.id))
+        cases_by_id = {test_case.id: test_case for test_case in test_cases}
+        moved_case = cases_by_id.get(payload.test_case_id)
+        target_case = cases_by_id.get(payload.target_id)
+        if moved_case is None or target_case is None:
+            raise HTTPException(status_code=404, detail="Test case or destination not found in the project")
+
+        test_cases.remove(moved_case)
+        test_cases.insert(test_cases.index(target_case) + int(payload.after), moved_case)
+        for index, test_case in enumerate(test_cases):
+            if test_case.order_index != index:
+                test_case.order_index = index
+
+        crud.safe_commit(db)
+        logger.info("Reordered test case %s relative to test case %s in project %s", moved_case.id, target_case.id, project_id)
+        return Response(status_code=204)
 
     @app.get("/test-cases/{test_case_id}", response_model=schemas.TestCaseWithRelations,
              dependencies=[Depends(require_project_feature("test_cases"))])
