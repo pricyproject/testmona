@@ -177,14 +177,21 @@ class TestSuiteUpdate(BaseModel):
 
     @field_validator('name')
     @classmethod
-    def validate_name(cls, v: Optional[str]) -> Optional[str]:
+    def validate_name(cls, v: Optional[str]) -> str:
         if v is None:
-            return v
+            raise ValueError('Name must not be null')
         v = v.strip()
         if not v:
             raise ValueError('Name must not be blank')
         if len(v) > 255:
             raise ValueError('Name must not exceed 255 characters')
+        return v
+
+    @field_validator('status')
+    @classmethod
+    def validate_status(cls, v: Optional[Status]) -> Status:
+        if v is None:
+            raise ValueError('Status must not be null')
         return v
 
     @model_validator(mode='before')
@@ -621,11 +628,21 @@ class MatrixRunDetail(MatrixRun):
 
 
 class TestSuiteRunCreate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
     priority: Optional[str] = "medium"
-    assigned_to: Optional[int] = None
-    estimated_duration: Optional[int] = None
+    assigned_to: Optional[int] = Field(None, ge=1)
+    estimated_duration: Optional[int] = Field(None, ge=0)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, v: Optional[str]) -> Optional[str]:
+        return TestRunBase.validate_priority(v)
 
 
 class TestSuiteRun(TestRun):

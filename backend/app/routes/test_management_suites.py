@@ -1,5 +1,7 @@
 from fastapi import Depends, File, Form, HTTPException, Path, Query, UploadFile
 from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.exc import IntegrityError
+from pydantic import ValidationError
 from typing import List, Optional
 from sqlalchemy import desc, case, func, cast, Date
 from datetime import datetime, timedelta, timezone
@@ -76,7 +78,12 @@ def register_suite_routes(app):
         if not rbac.has_permission(current_user, "write", test_suite.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to create test suite in this project")
 
-        db_test_suite = crud.create_test_suite(db=db, test_suite=test_suite)
+        try:
+            db_test_suite = crud.create_test_suite(db=db, test_suite=test_suite)
+        except Exception:
+            db.rollback()
+            logger.exception("Failed to create test suite in project %s", test_suite.project_id)
+            raise
 
         # Attach counts so the response is consistent with list/detail responses.
         _attach_suite_counts(db, [db_test_suite])
@@ -145,7 +152,9 @@ def register_suite_routes(app):
     # Runs are owned by the test_runs module but always launched from a suite, so
     # either module being on keeps this route available.
     @app.post("/test-suites/{test_suite_id}/test-runs", response_model=schemas.TestSuiteRun,
-              dependencies=[Depends(require_any_project_feature("test_suites", "test_runs"))])
+              dependencies=[Depends(require_any_project_feature("test_suites", "test_runs"))],
+              responses={400: {"description": "Empty suite or assignee without project access"},
+                         404: {"description": "Suite or assignee not found"}})
     def create_test_run_from_suite(
         run_data: schemas.TestSuiteRunCreate,
         test_suite_id: int = Path(..., ge=1),
@@ -159,10 +168,11 @@ def register_suite_routes(app):
         if not rbac.has_permission(current_user, "write", db_test_suite.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to create a test run for this test suite")
 
+        _validate_test_run_assignee(db, run_data.assigned_to, db_test_suite.project_id)
         test_cases = db.query(models.TestCase).filter(
             models.TestCase.test_suite_id == test_suite_id,
-            models.TestCase.is_deleted == False
-        ).all()
+            models.TestCase.is_deleted.is_not(True),
+        ).order_by(models.TestCase.order_index, models.TestCase.id).all()
         if not test_cases:
             raise HTTPException(status_code=400, detail="Cannot create a test run for a suite with no test cases")
 
@@ -170,36 +180,8 @@ def register_suite_routes(app):
             db_test_run = crud.create_test_suite_run(db, db_test_suite, test_cases, run_data)
         except Exception:
             db.rollback()
+            logger.exception("Failed to create test run for suite %s", test_suite_id)
             raise
-
-        # Create TestRunEnvironment snapshot if environment_id is provided
-        if db_test_run.environment_id:
-            try:
-                environment = db.query(models.ExecutionEnvironment).filter(
-                    models.ExecutionEnvironment.id == db_test_run.environment_id
-                ).first()
-                if environment:
-                    test_run_env_data = {
-                        "test_run_id": db_test_run.id,
-                        "environment_id": db_test_run.environment_id,
-                        "config_snapshot": {
-                            "name": environment.name,
-                            "description": environment.description,
-                            "environment_type": environment.environment_type,
-                            "config_data": environment.config_data,
-                        } if environment.config_data else {
-                            "name": environment.name,
-                            "description": environment.description,
-                            "environment_type": environment.environment_type,
-                        },
-                        "build_snapshot": {
-                            "created_at": db_test_run.created_at.isoformat() if db_test_run.created_at else None,
-                            "test_run_name": db_test_run.name,
-                        }
-                    }
-                    crud.create_test_run_environment(db=db, test_run_environment=test_run_env_data)
-            except Exception as e:
-                logger.error(f"Failed to create test run environment snapshot from suite: {e}")
 
         # Create audit trail after the atomic run/result transaction succeeds.
         try:
@@ -218,7 +200,7 @@ def register_suite_routes(app):
         except Exception:
             logger.exception("Failed to create audit trail for suite test run creation")
 
-        return db_test_run
+        return _attach_test_run_progress(db, [db_test_run])[0]
 
     @app.put("/test-suites/{test_suite_id}", response_model=schemas.TestSuite,
              dependencies=[Depends(require_project_feature("test_suites"))])
@@ -236,6 +218,8 @@ def register_suite_routes(app):
             raise HTTPException(status_code=403, detail="Not authorized to update this test suite")
 
         db_test_suite = crud.update_test_suite(db, test_suite_id=test_suite_id, test_suite=test_suite)
+        if db_test_suite is None:
+            raise HTTPException(status_code=404, detail="Test suite not found")
 
         _attach_suite_counts(db, [db_test_suite])
 
@@ -272,9 +256,15 @@ def register_suite_routes(app):
         if not rbac.has_permission(current_user, "write", db_test_suite.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to clone this test suite")
 
-        new_name = (clone_data.name or f"{db_test_suite.name} (Copy)").strip()[:MAX_SUITE_NAME_LENGTH]
+        suffix = " (Copy)"
+        default_name = f"{db_test_suite.name[:MAX_SUITE_NAME_LENGTH - len(suffix)].rstrip()}{suffix}"
+        new_name = (clone_data.name or default_name).strip()
         if not new_name:
             raise HTTPException(status_code=400, detail="Test suite name must not be blank")
+        try:
+            new_name = schemas.TestSuiteCreate(name=new_name, project_id=db_test_suite.project_id).name
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Test suite name is too long after formatting") from exc
 
         try:
             db_new_suite = crud.clone_test_suite(
@@ -282,6 +272,7 @@ def register_suite_routes(app):
             )
         except Exception:
             db.rollback()
+            logger.exception("Failed to clone test suite %s", test_suite_id)
             raise
 
         _attach_suite_counts(db, [db_new_suite])
@@ -298,7 +289,8 @@ def register_suite_routes(app):
         return db_new_suite
 
     @app.delete("/test-suites/{test_suite_id}", response_model=schemas.MessageResponse,
-             dependencies=[Depends(require_project_feature("test_suites"))])
+             dependencies=[Depends(require_project_feature("test_suites"))],
+             responses={409: {"description": "Suite contains cases or sections, or is still referenced"}})
     def delete_test_suite(
         test_suite_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -340,7 +332,14 @@ def register_suite_routes(app):
         suite_name = db_test_suite.name
         project_id = db_test_suite.project_id
 
-        crud.delete_test_suite(db, test_suite_id=test_suite_id)
+        try:
+            deleted_suite = crud.delete_test_suite(db, test_suite_id=test_suite_id)
+        except IntegrityError as exc:
+            db.rollback()
+            logger.warning("Test suite %s still has dependent records", test_suite_id, exc_info=True)
+            raise HTTPException(status_code=409, detail="Test suite is still referenced by other records") from exc
+        if deleted_suite is None:
+            raise HTTPException(status_code=404, detail="Test suite not found")
 
         try:
             from ..services.audit_service import get_audit_service

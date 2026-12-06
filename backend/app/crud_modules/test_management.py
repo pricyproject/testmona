@@ -81,37 +81,27 @@ def get_test_suites(
     return query.order_by(TestSuite.created_at.desc(), TestSuite.id.desc()).offset(skip).limit(limit).all()
 
 
-def create_test_suite(db: Session, test_suite: TestSuiteCreate):
+def create_test_suite(db: Session, test_suite: TestSuiteCreate) -> TestSuite:
     payload = test_suite.model_dump()
     # test_case_ids is handled separately below; remove it before constructing the model
     requested_case_ids = payload.pop("test_case_ids", None) or []
 
     db_test_suite = TestSuite(**payload)
     db.add(db_test_suite)
+    if requested_case_ids:
+        db.flush()
+        # Only move cases that live in the same project and aren't soft-deleted.
+        project_suites = db.query(TestSuite.id).filter(TestSuite.project_id == db_test_suite.project_id)
+        db.query(TestCase).filter(
+            TestCase.id.in_(requested_case_ids),
+            TestCase.test_suite_id.in_(project_suites.statement),
+            TestCase.is_deleted.is_not(True),
+        ).update(
+            {"test_suite_id": db_test_suite.id, "section_id": None, "project_id": db_test_suite.project_id},
+            synchronize_session=False,
+        )
     safe_commit(db)
     db.refresh(db_test_suite)
-
-    if requested_case_ids:
-        # Only move cases that live in the same project and aren't soft-deleted.
-        valid_case_ids = [
-            row[0]
-            for row in db.query(TestCase.id)
-            .join(TestSuite, TestCase.test_suite_id == TestSuite.id)
-            .filter(
-                TestCase.id.in_(requested_case_ids),
-                TestSuite.project_id == db_test_suite.project_id,
-                ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))),
-            )
-            .all()
-        ]
-        if valid_case_ids:
-            db.query(TestCase).filter(TestCase.id.in_(valid_case_ids)).update(
-                {"test_suite_id": db_test_suite.id, "section_id": None},
-                synchronize_session=False,
-            )
-            safe_commit(db)
-            db.refresh(db_test_suite)
-
     return db_test_suite
 
 
@@ -122,11 +112,6 @@ def clone_test_suite(db: Session, source: TestSuite, new_name: str, created_by: 
     """
     from .tags import split_tag_names
 
-    def _enum_value(value, default):
-        if value is None:
-            return default
-        return value.value if hasattr(value, "value") else value
-
     new_suite = TestSuite(
         name=new_name,
         description=source.description,
@@ -134,14 +119,13 @@ def clone_test_suite(db: Session, source: TestSuite, new_name: str, created_by: 
         status=source.status,
     )
     db.add(new_suite)
-    safe_commit(db)
-    db.refresh(new_suite)
+    db.flush()
 
     # Clone parents before children regardless of how order_index/id happen to
     # sort (a section moved under a newer parent would otherwise be copied as a
     # root). Repeat until every section whose parent is in this suite has been
     # mapped; any leftover cycle is copied as roots so the loop always ends.
-    section_id_map: dict = {}
+    section_id_map: dict[int, int] = {}
     source_sections = (
         db.query(TestCaseSection)
         .filter(TestCaseSection.test_suite_id == source.id)
@@ -150,9 +134,7 @@ def clone_test_suite(db: Session, source: TestSuite, new_name: str, created_by: 
     )
     pending = {section.id: section for section in source_sections}
 
-    def _clone_section(section: TestCaseSection) -> None:
-        parent_id = section.parent_section_id
-        parent_clone_id = section_id_map.get(parent_id) if parent_id else None
+    def _clone_section(section: TestCaseSection, parent_clone_id: int | None) -> None:
         new_section = TestCaseSection(
             name=section.name,
             description=section.description,
@@ -162,8 +144,7 @@ def clone_test_suite(db: Session, source: TestSuite, new_name: str, created_by: 
             is_active=section.is_active if section.is_active is not None else True,
         )
         db.add(new_section)
-        safe_commit(db)
-        db.refresh(new_section)
+        db.flush()
         section_id_map[section.id] = new_section.id
 
     while pending:
@@ -172,15 +153,14 @@ def clone_test_suite(db: Session, source: TestSuite, new_name: str, created_by: 
             for section in pending.values()
             if not section.parent_section_id or section.parent_section_id not in pending
         ]
-        if not ready:
-            # Pre-existing cycle/self-parent data: clone the rest as roots.
-            ready = list(pending.values())
-        for section in ready:
-            _clone_section(section)
-            pending.pop(section.id, None)
+        # If no section was ready, break the legacy cycle at one node.
+        for section in ready or [next(iter(pending.values()))]:
+            _clone_section(section, section_id_map.get(section.parent_section_id))
+            pending.pop(section.id)
 
     source_cases = (
         db.query(TestCase)
+        .options(selectinload(TestCase.test_steps), selectinload(TestCase.tags))
         .filter(
             TestCase.test_suite_id == source.id,
             ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))),
@@ -193,17 +173,18 @@ def clone_test_suite(db: Session, source: TestSuite, new_name: str, created_by: 
         cloned_section_id = section_id_map.get(case.section_id) if case.section_id else None
         create_test_case(
             db,
-            test_case=TestCaseCreate(
+            # The stored text has already gone through input sanitization.
+            test_case=TestCaseCreate.model_construct(
                 title=case.title,
                 description=case.description,
-                test_type=_enum_value(case.test_type, "manual"),
-                preconditions=case.preconditions or "",
-                steps=case.steps or "",
-                expected_result=case.expected_result or "",
-                priority=_enum_value(case.priority, "medium"),
-                status=_enum_value(case.status, "active"),
+                test_type=case.test_type or "manual",
+                preconditions=case.preconditions,
+                steps=case.steps,
+                expected_result=case.expected_result,
+                priority=case.priority or "medium",
+                status=case.status or "active",
                 reference=case.reference,
-                tags=split_tag_names(case.tags_cache),
+                tags=[tag.name for tag in case.tags] or split_tag_names(case.tags_cache),
                 test_suite_id=new_suite.id,
                 section_id=cloned_section_id,
                 order_index=case.order_index or 0,
@@ -214,14 +195,18 @@ def clone_test_suite(db: Session, source: TestSuite, new_name: str, created_by: 
                         step_number=step.step_number,
                         action=step.action or "",
                         expected_result=step.expected_result or "",
-                        step_type=_enum_value(step.step_type, "manual"),
+                        step_type=step.step_type or "manual",
+                        data=step.data,
+                        order_index=step.order_index,
                     )
-                    for step in get_test_case_steps(db, case.id)
+                    for step in case.test_steps
                 ] or None,
             ),
             created_by=created_by,
+            commit=False,
         )
 
+    safe_commit(db)
     db.refresh(new_suite)
     return new_suite
 
@@ -328,7 +313,9 @@ def get_test_cases(db: Session, test_suite_id: Optional[int] = None, section_id:
     return query.offset(skip).limit(limit).all()
 
 
-def create_test_case(db: Session, test_case: TestCaseCreate, created_by: int):
+def create_test_case(
+    db: Session, test_case: TestCaseCreate, created_by: int, *, commit: bool = True,
+) -> TestCase:
     from .tags import resolve_or_create_tags, sync_tags_cache
 
     # Extract test_steps and tags from the create schema; both need post-insert
@@ -361,8 +348,9 @@ def create_test_case(db: Session, test_case: TestCaseCreate, created_by: int):
             db_step = TestCaseStep(**step_dict, test_case_id=db_test_case.id)
             db.add(db_step)
 
-    safe_commit(db)
-    db.refresh(db_test_case)
+    if commit:
+        safe_commit(db)
+        db.refresh(db_test_case)
     return db_test_case
 
 
@@ -553,7 +541,7 @@ def create_test_suite_run(db: Session, test_suite: TestSuite, test_cases: List[T
 
     run_values = run_data.model_dump(exclude_unset=True)
     db_test_run = TestRun(
-        name=run_values.get("name") or f"Test Run - {test_suite.name}",
+        name=run_values.get("name") or f"Test Run - {test_suite.name}"[:TestRun.__table__.c.name.type.length],
         description=run_values.get("description") or f"Test run for {test_suite.name}",
         project_id=test_suite.project_id,
         status="pending",
@@ -575,10 +563,6 @@ def create_test_suite_run(db: Session, test_suite: TestSuite, test_cases: List[T
     db.add_all(test_results)
     safe_commit(db)
     db.refresh(db_test_run)
-    for test_result in test_results:
-        db.refresh(test_result)
-
-    db_test_run.test_results = test_results
     return db_test_run
 
 
