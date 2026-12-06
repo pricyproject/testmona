@@ -556,31 +556,11 @@ function AppWithRouter() {
         <Route path="/docs/:docId" element={<DocDetail />} />
         <Route path="/docs/:docId/revisions" element={<DocDetail initialTab="revisions" />} />
         <Route path="/docs/:docId/edit" element={<DocEditor />} />
-        <Route path="/test-cases/:id" element={
-          <ProjectGuard>
-            <TestCaseDetail />
-          </ProjectGuard>
-        } />
-        <Route path="/test-cases/:id/edit" element={
-          <ProjectGuard>
-            <TestCaseEdit />
-          </ProjectGuard>
-        } />
-        <Route path="/test-cases/:id/revisions" element={
-          <ProjectGuard>
-            <TestCaseRevisions />
-          </ProjectGuard>
-        } />
-        <Route path="/test-cases/:id/execution-history" element={
-          <ProjectGuard>
-            <TestCaseExecutionHistory />
-          </ProjectGuard>
-        } />
-        <Route path="/test-cases/:id/execute" element={
-          <ProjectGuard>
-            <TestCaseExecute />
-          </ProjectGuard>
-        } />
+        <Route path="/test-cases/:id" element={<TestCaseDetail />} />
+        <Route path="/test-cases/:id/edit" element={<TestCaseEdit />} />
+        <Route path="/test-cases/:id/revisions" element={<TestCaseRevisions />} />
+        <Route path="/test-cases/:id/execution-history" element={<TestCaseExecutionHistory />} />
+        <Route path="/test-cases/:id/execute" element={<TestCaseExecute />} />
         <Route path="/environments" element={<Navigate to="/projects" replace />} />
         <Route path="/activity-management" element={<ActivityManagement />} />
         {/* Cross-project globals were merged into the per-project page; keep the
