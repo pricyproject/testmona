@@ -930,7 +930,7 @@ def get_shareable_reports(db: Session, project_id: int, created_by: int = None, 
     query = db.query(ShareableReport).filter(ShareableReport.project_id == project_id, ShareableReport.is_active == True)
     if created_by:
         query = query.filter(ShareableReport.created_by == created_by)
-    return query.order_by(ShareableReport.created_at.desc()).offset(skip).limit(limit).all()
+    return query.order_by(ShareableReport.created_at.desc(), ShareableReport.id.desc()).offset(skip).limit(limit).all()
 
 
 def get_shareable_report(db: Session, report_id: int):

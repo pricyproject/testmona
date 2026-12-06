@@ -8,6 +8,10 @@ import { analyticsAPI } from '@/lib/api';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useAuthStore } from '@/stores/authStore';
+import { reportPeriodLabel } from '@/components/reports/reportsUtils';
+
+type SharedReportError = 'reports_sharedMissingToken' | 'reports_sharedNotFound' | 'reports_sharedExpired'
+  | 'reports_sharedRestricted' | 'reports_sharedLoadFailed';
 
 const activityValue = (activity: any, key: string, legacyKey?: string) =>
   activity?.[key] ?? (legacyKey ? activity?.[legacyKey] : undefined) ?? 0;
@@ -21,11 +25,15 @@ const upcomingCount = (upcoming: any, countKey: string, listKey: string) =>
  */
 export function SharedReportViewer() {
   const { token } = useParams<{ token: string }>();
+  return <SharedReportContent key={token} token={token} />;
+}
+
+function SharedReportContent({ token }: { token: string | undefined }) {
   const { t, isRTL } = useTranslation();
   const { formatDate, formatDateTime } = useDateFormat();
   const { isAuthenticated } = useAuthStore();
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<SharedReportError | null>(null);
   const [report, setReport] = useState<any>(null);
   const [retryCount, setRetryCount] = useState(0);
 
@@ -35,7 +43,7 @@ export function SharedReportViewer() {
 
   useEffect(() => {
     if (!token) {
-      setError(t('reports_sharedMissingToken'));
+      setError('reports_sharedMissingToken');
       setLoading(false);
       return;
     }
@@ -52,16 +60,16 @@ export function SharedReportViewer() {
       .catch((err: any) => {
         if (cancelled) return;
         const status = err?.response?.status;
-        if (status === 404) setError(t('reports_sharedNotFound'));
-        else if (status === 410) setError(t('reports_sharedExpired'));
-        else if (status === 401) setError(t('reports_sharedRestricted'));
-        else setError(t('reports_sharedLoadFailed'));
+        if (status === 404) setError('reports_sharedNotFound');
+        else if (status === 410) setError('reports_sharedExpired');
+        else if (status === 401) setError('reports_sharedRestricted');
+        else setError('reports_sharedLoadFailed');
         setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [token, t, retryCount]);
+  }, [token, retryCount]);
 
   if (loading) {
     return (
@@ -77,7 +85,7 @@ export function SharedReportViewer() {
         <Card className="max-w-md">
           <CardContent className="flex flex-col items-center py-10 text-center">
             <AlertCircle className="h-10 w-10 text-red-500 mb-3" />
-            <p className="text-gray-700 dark:text-gray-200">{error || t('reports_sharedUnavailable')}</p>
+            <p role="alert" className="text-gray-700 dark:text-gray-200">{t(error ?? 'reports_sharedUnavailable')}</p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               {token && (
                 <Button variant="outline" onClick={() => setRetryCount((c) => c + 1)}>
@@ -100,7 +108,7 @@ export function SharedReportViewer() {
   const kpis = content.kpis || {};
   const summary = content.summary || {};
   const recent = content.recent_activity || {};
-  const periodLabel = content.period?.label || t('reports_periodLast30d');
+  const periodLabel = reportPeriodLabel(content, t, formatDate);
   const snapshotMode = content.snapshot_mode || 'snapshot';
   const accessLevel = report.access_level === 'edit' ? 'read-only' : report.access_level;
 

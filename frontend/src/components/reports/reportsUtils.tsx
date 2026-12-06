@@ -1,6 +1,7 @@
 import {
   CheckCircle, XCircle, AlertCircle, Clock, TrendingUp, TrendingDown, Activity,
 } from 'lucide-react';
+import { parseServerDate } from '@/utils/datetime';
 
 // The reports page is organised around three user-task sections rather than one
 // tab per backing report. Each section pulls together several analytics queries.
@@ -131,3 +132,31 @@ export const getTrendIcon = (trend: string) => {
   if (trend === 'down') return <TrendingDown className="h-4 w-4 text-red-600" />;
   return <Activity className="h-4 w-4 text-gray-500" />;
 };
+
+const periodLabels: Record<string, string> = {
+  '24h': 'reports_timeLast24h',
+  '7d': 'reports_timeLast7d',
+  '30d': 'reports_timeLast30d',
+  '90d': 'reports_timeLast90d',
+};
+
+export function reportPeriodLabel(
+  content: { time_range?: string; period?: { start?: string; end?: string; label?: string } },
+  translate: (key: string) => string,
+  formatDate: (value: Date, options?: Intl.DateTimeFormatOptions) => string,
+): string {
+  const { time_range: range, period } = content;
+  if (range === 'custom') {
+    const start = parseServerDate(period?.start);
+    const end = parseServerDate(period?.end);
+    if (start && end && end > start) {
+      const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeZone: 'UTC' };
+      const firstDay = formatDate(start, options);
+      const lastDay = formatDate(new Date(end.getTime() - 1), options);
+      return firstDay === lastDay ? firstDay : `${firstDay} – ${lastDay}`;
+    }
+    return period?.label || translate('reports_periodCustom');
+  }
+  const key = range ? periodLabels[range] : undefined;
+  return key ? translate(key) : period?.label || translate('reports_periodLast30d');
+}

@@ -169,8 +169,8 @@ export const analyticsAPI = {
     const response = await api.get(`/analytics/granular-insights`, { params });
     return response.data;
   },
-  getShareableReports: async (projectId: number) => {
-    const response = await api.get(`/analytics/shareable-reports/${projectId}`);
+  getShareableReports: async (projectId: number, params?: { skip: number; limit: number }) => {
+    const response = await api.get(`/analytics/shareable-reports/${projectId}`, { params });
     return response.data;
   },
   createShareableReport: async (report: any) => {

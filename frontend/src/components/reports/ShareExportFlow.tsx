@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { DateField } from '@/components/ui/DateField';
@@ -30,11 +30,14 @@ import {
 import { analyticsAPI, getApiErrorMessage } from '@/lib/api';
 import { ReportsData } from '@/hooks/useReportsData';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
+import { parseServerDate } from '@/utils/datetime';
+import { reportPeriodLabel } from '@/components/reports/reportsUtils';
 
 interface Props {
   ctx: ReportsData;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  restoreFocus: () => void;
 }
 
 type ReportFormat = 'json' | 'csv';
@@ -107,13 +110,17 @@ const activityValue = (activity: any, key: string, legacyKey?: string) =>
 const upcomingCount = (upcoming: any, countKey: string, listKey: string) =>
   upcoming?.[countKey] ?? (Array.isArray(upcoming?.[listKey]) ? upcoming[listKey].length : 0);
 
-export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
+export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props) {
   const { t, isRTL } = useTranslation();
   const { formatDate, formatDateTime } = useDateFormat();
   const { toast } = useToast();
-  const { selectedProject, shareableReports, loadShareableReports, handleExportReport } = ctx;
+  const {
+    selectedProject, shareableReports, shareablePage, shareableHasNext, loadShareableReports, handleExportReport,
+  } = ctx;
   const { canWrite } = useProjectPermissions(selectedProject);
   const formId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const manageTabRef = useRef<HTMLButtonElement>(null);
   const isLoading = !!ctx.loadingByTab.shareable;
   const listError = ctx.errorByTab.shareable;
 
@@ -128,8 +135,12 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
   const busy = creating || busyReportId !== null;
 
   useEffect(() => {
-    if (open) void loadShareableReports();
-    else setRevokeTarget(null);
+    if (open) void loadShareableReports(0);
+    else {
+      setRevokeTarget(null);
+      setPreviewReport(null);
+      setPreviewContent(null);
+    }
   }, [open]);
 
   const recipients = useMemo(
@@ -183,8 +194,8 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
       setNewReport({ ...defaultReport });
       setActiveTab('manage');
       setPreviewReport(created);
-      setPreviewContent(created?.report_content || null);
-      await loadShareableReports();
+      setPreviewContent(created?.report_content ?? {});
+      await loadShareableReports(0);
       toast({ title: t('reports_toast_reportCreated'), description: t('reports_toast_reportCreatedDesc', { title: payload.title }) });
     } catch (err) {
       setFormError(getApiErrorMessage(err, t('reports_toast_couldNotCreateReportDesc')));
@@ -206,7 +217,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
         ta.value = url;
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
-        document.body.appendChild(ta);
+        dialogRef.current?.appendChild(ta);
         ta.select();
         try {
           if (!document.execCommand('copy')) throw new Error('Clipboard copy failed');
@@ -313,7 +324,15 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
   return (
     <>
     <Dialog open={open} onOpenChange={(nextOpen) => { if (nextOpen || !busy) onOpenChange(nextOpen); }}>
-      <DialogContent isRTL={isRTL} className="sm:max-w-6xl">
+      <DialogContent
+        ref={dialogRef}
+        isRTL={isRTL}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-6xl"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreFocus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('reports_shareExportTitle')}</DialogTitle>
           <DialogDescription className="sr-only">{t('reports_exportCurrentViewDesc')}</DialogDescription>
@@ -336,7 +355,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
 
             <Tabs dir={isRTL ? 'rtl' : 'ltr'} value={canWrite ? activeTab : 'manage'} onValueChange={setActiveTab}>
               <TabsList className="w-full justify-start overflow-x-auto">
-                <TabsTrigger value="manage">{t('reports_shareManageTab')}</TabsTrigger>
+                <TabsTrigger ref={manageTabRef} value="manage">{t('reports_shareManageTab')}</TabsTrigger>
                 {canWrite && <TabsTrigger value="create" disabled={busy}>{t('reports_shareCreateTab')}</TabsTrigger>}
               </TabsList>
 
@@ -371,7 +390,8 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                     {shareableReports.map((report) => {
                       const metadata = extractMetadata(report);
                       const access = normalizeAccess(report.access_level);
-                      const expired = !!report.expires_at && new Date(report.expires_at).getTime() <= Date.now();
+                      const expiry = parseServerDate(report.expires_at);
+                      const expired = expiry !== null && expiry.getTime() <= Date.now();
                       const formats: ReportFormat[] = ['json', 'csv'];
                       return (
                         <Card key={report.id}>
@@ -383,7 +403,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                                   {t('reports_sharedByUser', { user: report.created_by_display || `#${report.created_by ?? 'N/A'}`, views: report.view_count || 0 })}
                                 </p>
                                 <p className="text-xs text-gray-500">
-                                  {metadata.period?.label || t('reports_periodLast30d')} • {t(`reports_snapshotMode_${metadata.snapshot_mode || 'snapshot'}`)}
+                                  {reportPeriodLabel(metadata, t, formatDate)} • {t(`reports_snapshotMode_${metadata.snapshot_mode || 'snapshot'}`)}
                                 </p>
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
@@ -444,6 +464,16 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                         </Card>
                       );
                     })}
+                  </div>
+                )}
+                {!isLoading && (shareablePage > 0 || shareableHasNext) && (
+                  <div className="mt-3 flex justify-end gap-2">
+                    <Button variant="outline" size="sm" disabled={busy || shareablePage === 0} onClick={() => void loadShareableReports(shareablePage - 1)}>
+                      {t('reports_paginationPrevious')}
+                    </Button>
+                    <Button variant="outline" size="sm" disabled={busy || !shareableHasNext} onClick={() => void loadShareableReports(shareablePage + 1)}>
+                      {t('reports_paginationNext')}
+                    </Button>
                   </div>
                 )}
               </TabsContent>
@@ -625,7 +655,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                   <h3 className="text-lg font-semibold">{previewReport.title}</h3>
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Badge variant="secondary">{t(`reports_reportType_${previewReport.report_type}`)}</Badge>
-                    <Badge variant="outline">{previewMeta.period?.label || t('reports_periodLast30d')}</Badge>
+                    <Badge variant="outline">{reportPeriodLabel(previewMeta, t, formatDate)}</Badge>
                     <Badge variant="outline">{t(`reports_snapshotMode_${previewMeta.snapshot_mode || 'snapshot'}`)}</Badge>
                   </div>
                 </div>
@@ -815,7 +845,14 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
           if (!open && !busy) setRevokeTarget(null);
         }}
       >
-        <DialogContent isRTL={isRTL} className="sm:max-w-[400px]">
+        <DialogContent
+          isRTL={isRTL}
+          className="sm:max-w-[400px]"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            manageTabRef.current?.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{t('reports_revoke')}</DialogTitle>
             <DialogDescription>

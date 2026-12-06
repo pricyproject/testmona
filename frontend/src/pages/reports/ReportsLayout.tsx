@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useNavigate, useOutletContext, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { Button } from '@/components/ui/button';
@@ -43,6 +43,7 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
   const numericProjectId = parsePositiveId(projectId ?? null);
   const ctx = useReportsData(numericProjectId, activeSection);
   const [shareOpen, setShareOpen] = useState(false);
+  const shareTriggerRef = useRef<HTMLButtonElement>(null);
   const [scopedEntity, setScopedEntity] = useState<ScopedReportEntity | null>(null);
 
   const { error, sectionLoading, handleGenerateAnalytics } = ctx;
@@ -94,7 +95,7 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
           <p className="text-gray-600 dark:text-gray-400">{t('reportsPageSubtitle')}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setShareOpen(true)}>
+          <Button ref={shareTriggerRef} variant="outline" onClick={() => setShareOpen(true)}>
             <Share2 className="h-4 w-4 me-2" />
             {t('reports_shareExportTitle')}
           </Button>
@@ -132,7 +133,7 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
       {/* Active section page renders here and reads `ctx` via useReportsContext(). */}
       <Outlet context={ctx} />
 
-      <ShareExportFlow ctx={ctx} open={shareOpen} onOpenChange={setShareOpen} />
+      <ShareExportFlow ctx={ctx} open={shareOpen} onOpenChange={setShareOpen} restoreFocus={() => shareTriggerRef.current?.focus()} />
     </div>
   );
 }

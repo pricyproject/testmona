@@ -625,7 +625,7 @@ def _shareable_report_payload(db, report, include_token=False):
     if not include_token:
         payload.pop("share_token", None)
     payload["expires_at"] = report.expires_at.isoformat() if report.expires_at else None
-    payload["generated_at"] = report.created_at.isoformat() if report.created_at else None
+    payload["generated_at"] = content.get("generated_at") or (report.created_at.isoformat() if report.created_at else None)
     return payload
 
 
@@ -663,7 +663,7 @@ def _optional_user_from_request(request: Request, db: Session):
 def _validate_report_not_expired(report):
     if not report or not report.is_active:
         raise HTTPException(status_code=404, detail="Shareable report not found")
-    if report.expires_at and report.expires_at < datetime.now(report.expires_at.tzinfo):
+    if report.expires_at and report.expires_at <= datetime.now(report.expires_at.tzinfo):
         raise HTTPException(status_code=410, detail="Shareable report has expired")
 
 

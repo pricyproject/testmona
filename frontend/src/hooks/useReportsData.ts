@@ -22,6 +22,7 @@ const sectionPanels: Record<SectionKey, LoadKey[]> = {
   'coverage-risk': ['coverage', 'traceability', 'granular'],
   activity: ['activity', 'test-activity'],
 };
+const SHAREABLE_PAGE_SIZE = 25;
 
 export interface TraceabilityFilters {
   priority: string;
@@ -30,14 +31,7 @@ export interface TraceabilityFilters {
   search: string;
 }
 
-/**
- * Owns all of the reports page's data fetching and view state. Splitting this out
- * of the page component keeps the section components purely presentational and lets
- * each panel show its own loading state via `loadingByTab`.
- *
- * A monotonic `requestSeq` discards responses from superseded requests (section
- * switches / project changes / refreshes) so stale data never overwrites fresh data.
- */
+/** Data and view state shared by the report tabs for one project. */
 export function useReportsData(selectedProject: number | null, activeSection: SectionKey) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -61,11 +55,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   const error = sectionErrors.join(' ');
 
   const requestSeq = useRef(0);
-  // Per-tab record of the most recent request's sequence. The loading flag is
-  // per-tab, so it must only be cleared by the latest request for *that* tab — a
-  // global `requestSeq` check would let a newer request for a different tab
-  // strand this tab's spinner forever (e.g. overview superseded by coverage-risk
-  // on initial deep-link navigation).
+  // Each panel may run independently. Only its most recent request can commit
+  // data or clear its loading flag.
   const tabSeq = useRef<Partial<Record<LoadKey, number>>>({});
 
   const beginRequest = (tab: LoadKey): number => {
@@ -75,19 +66,10 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     return seq;
   };
 
-  // Clear the tab's loading flag only if no newer request for the same tab started.
   const endRequest = (tab: LoadKey, seq: number) => {
     if (tabSeq.current[tab] === seq) setTabLoading(tab, false);
   };
 
-  // Is `seq` still the most recent request for `tab`? Used to discard responses
-  // from superseded requests (section switches / project changes / refreshes /
-  // time-range changes). This MUST be checked per-tab, not against the global
-  // `requestSeq`: a section can fire several sequential requests (e.g. activity
-  // loads stats then the chart), and a request for a *different* tab bumps the
-  // global seq — so a global check would wrongly discard a still-valid response
-  // (e.g. the new activity stats being thrown away because the trailing chart
-  // request advanced the global seq).
   const isLatestRequest = (tab: LoadKey, seq: number) => tabSeq.current[tab] === seq;
 
   // Real data states
@@ -95,6 +77,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   const [analyticsTimeSeries, setAnalyticsTimeSeries] = useState<any>(null);
   const [granularInsights, setGranularInsights] = useState<any>(null);
   const [shareableReports, setShareableReports] = useState<any[]>([]);
+  const [shareablePage, setShareablePage] = useState(0);
+  const [shareableHasNext, setShareableHasNext] = useState(false);
   const [dashboardWidgets, setDashboardWidgets] = useState<DashboardWidgetDef[]>(
     () => selectedProject == null ? DEFAULT_WIDGETS : loadWidgetLayout(selectedProject, userId).widgets,
   );
@@ -209,14 +193,26 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     }
   };
 
-  const loadShareableReports = async (): Promise<boolean> => {
+  const loadShareableReports = async (page = shareablePage): Promise<boolean> => {
     if (!selectedProject) return false;
     const seq = beginRequest('shareable');
     setError('shareable', null);
+    setShareablePage(page);
+    setShareableHasNext(false);
     try {
-      const data = await analyticsAPI.getShareableReports(selectedProject);
+      const loadPage = (index: number) => analyticsAPI.getShareableReports(selectedProject, {
+        skip: index * SHAREABLE_PAGE_SIZE,
+        limit: SHAREABLE_PAGE_SIZE + 1,
+      });
+      let data = await loadPage(page);
       if (!isLatestRequest('shareable', seq)) return true;
-      setShareableReports(Array.isArray(data) ? data : []);
+      if (page > 0 && data.length === 0) {
+        setShareablePage(0);
+        data = await loadPage(0);
+        if (!isLatestRequest('shareable', seq)) return true;
+      }
+      setShareableReports(data.slice(0, SHAREABLE_PAGE_SIZE));
+      setShareableHasNext(data.length > SHAREABLE_PAGE_SIZE);
       return true;
     } catch (err) {
       console.error('Failed to load shareable reports:', err);
@@ -529,6 +525,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     analyticsTimeSeries,
     granularInsights,
     shareableReports,
+    shareablePage,
+    shareableHasNext,
     dashboardWidgets,
     setDashboardWidgets,
     traceabilityData,
