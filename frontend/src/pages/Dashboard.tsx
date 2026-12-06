@@ -1,4 +1,5 @@
-import { useMemo, useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, type KeyboardEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,9 +10,11 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { auditAPI, analyticsAPI, getApiErrorMessage } from '@/lib/api';
 import { useProjectStore } from '@/stores/projectStore';
+import { useAuthStore } from '@/stores/authStore';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { AuditAction, AuditTrail, EntityType } from '@/types';
-import { buildListUrl } from '@/lib/urlState';
+import { buildListUrl, type ListUrlStateInput } from '@/lib/urlState';
+import { isFeatureEnabled, type ProjectFeatureKey } from '@/lib/projectFeatures';
 
 // Calm, cohesive icon-chip tones shared across stat cards and quick actions.
 // Soft tint in light mode, low-opacity fill in dark mode — reads modern and
@@ -76,7 +79,7 @@ const StatCard = ({ title, value, icon: Icon, color, trend, onClick }: StatCardP
   <Card
     role={onClick ? 'button' : undefined}
     tabIndex={onClick ? 0 : undefined}
-    className="hover:shadow-lg transition-shadow duration-200 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+    className={onClick ? 'cursor-pointer transition-shadow duration-200 hover:bg-gray-50 hover:shadow-lg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-gray-800' : undefined}
     onClick={onClick}
     onKeyDown={handleKeyDown}
   >
@@ -207,60 +210,32 @@ export function Dashboard() {
   const { t, isRTL } = useTranslation();
   const { formatDateTime } = useDateFormat();
   const navigate = useNavigate();
-  const { selectedProject } = useProjectStore();
-  const { canWrite } = useProjectPermissions(selectedProject?.id ?? null);
-  const [recentActivities, setRecentActivities] = useState<AuditTrail[]>([]);
-  const [dashboardStats, setDashboardStats] = useState<DashboardStatistics | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isActivityLoading, setIsActivityLoading] = useState(true);
-  const [statsError, setStatsError] = useState('');
-  const [activityError, setActivityError] = useState('');
+  const selectedProject = useProjectStore((state) => state.selectedProject);
+  const userId = useAuthStore((state) => state.user?.id);
+  const projectId = selectedProject?.id;
+  const { canWrite } = useProjectPermissions(projectId);
+  const statsQuery = useQuery<DashboardStatistics>({
+    queryKey: ['dashboard', 'statistics', userId, projectId],
+    queryFn: ({ signal }) => analyticsAPI.getDashboardStatistics(projectId, signal),
+  });
+  const activityQuery = useQuery({
+    queryKey: ['dashboard', 'recentActivity', userId, projectId],
+    queryFn: ({ signal }) => auditAPI.getAuditTrails({ limit: 10, project_id: projectId }, signal),
+  });
+  const dashboardStats = statsQuery.data;
+  const recentActivities = activityQuery.data?.items ?? [];
 
   useEffect(() => {
-    const controller = new AbortController();
-    const projectId = selectedProject?.id;
+    if (statsQuery.error) console.error('Failed to load dashboard statistics:', statsQuery.error);
+    if (activityQuery.error) console.error('Failed to load recent activities:', activityQuery.error);
+  }, [statsQuery.error, activityQuery.error]);
 
-    const loadRecentActivities = async () => {
-      setIsActivityLoading(true);
-      setActivityError('');
-      try {
-        const response = await auditAPI.getAuditTrails({ limit: 10, project_id: projectId }, controller.signal);
-        setRecentActivities(response.items);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        console.error('Failed to load recent activities:', error);
-        setRecentActivities([]);
-        setActivityError(getApiErrorMessage(error, t('failedToLoadRecentActivity')));
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsActivityLoading(false);
-        }
-      }
-    };
-
-    const loadDashboardStats = async () => {
-      setIsLoading(true);
-      setStatsError('');
-      try {
-        const stats = await analyticsAPI.getDashboardStatistics(projectId, controller.signal);
-        setDashboardStats(stats);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        console.error('Failed to load dashboard statistics:', error);
-        setDashboardStats(null);
-        setStatsError(getApiErrorMessage(error, t('failedToLoadDashboardStats')));
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsLoading(false);
-        }
-      }
-    };
-
-    loadRecentActivities();
-    loadDashboardStats();
-
-    return () => controller.abort();
-  }, [selectedProject?.id, t]);
+  const projectAction = (feature: ProjectFeatureKey, filters?: ListUrlStateInput) => {
+    if (!selectedProject || !isFeatureEnabled(selectedProject.features, feature)) return undefined;
+    const section = feature.replaceAll('_', '-');
+    const href = buildListUrl(`/projects/${selectedProject.id}/${section}`, { ...filters, source: 'dashboard' });
+    return () => navigate(href);
+  };
 
   const handleActivityClick = (activity: AuditTrail) => {
     // Account-level activities don't need a project context.
@@ -337,65 +312,26 @@ export function Dashboard() {
     }
   };
 
-  const stats = useMemo(() => {
-    if (!dashboardStats) {
-      // Return empty stats while loading
-      return {
-        totalTests: 0,
-        totalTestSuites: 0,
-        totalTestRuns: 0,
-        passRate: 0,
-        totalRequirements: 0,
-        totalDefects: 0,
-        totalMilestones: 0,
-      totalTestPlans: 0,
-      totalProjects: 0,
-      totalExecuted: 0,
-      totalNotStarted: 0,
+  const stats = {
+      totalTests: dashboardStats?.totalTestCases ?? 0,
+      totalTestSuites: dashboardStats?.totalTestSuites ?? 0,
+      totalTestRuns: dashboardStats?.totalTestRuns ?? 0,
+      passRate: dashboardStats?.passRate ?? 0,
+      totalRequirements: dashboardStats?.totalRequirements ?? 0,
+      totalDefects: dashboardStats?.totalDefects ?? 0,
+      totalMilestones: dashboardStats?.totalMilestones ?? 0,
+      totalTestPlans: dashboardStats?.totalTestPlans ?? 0,
       releaseReadiness: {
-        passRate: 0,
-        openCriticalDefects: 0,
-        untestedRequirements: 0,
-        staleTests: 0,
-        activeRequirements: 0,
-        activeTestCases: 0,
-        executedTestCases: 0,
-        failedTestCases: 0,
+        passRate: dashboardStats?.releaseReadiness?.passRate ?? dashboardStats?.passRate ?? 0,
+        openCriticalDefects: dashboardStats?.releaseReadiness?.openCriticalDefects ?? 0,
+        untestedRequirements: dashboardStats?.releaseReadiness?.untestedRequirements ?? 0,
+        staleTests: dashboardStats?.releaseReadiness?.staleTests ?? 0,
+        activeRequirements: dashboardStats?.releaseReadiness?.activeRequirements ?? 0,
+        activeTestCases: dashboardStats?.releaseReadiness?.activeTestCases ?? 0,
+        executedTestCases: dashboardStats?.releaseReadiness?.executedTestCases ?? 0,
+        failedTestCases: dashboardStats?.releaseReadiness?.failedTestCases ?? 0,
       },
-      recentActivity: recentActivities
-    };
-    }
-
-    const totalTests = dashboardStats.totalTestCases || 0;
-    const totalTestSuites = dashboardStats.totalTestSuites || 0;
-    const totalTestRuns = dashboardStats.totalTestRuns || 0;
-    const passRate = dashboardStats.passRate || 0;
-
-    return {
-      totalTests,
-      totalTestSuites,
-      totalTestRuns,
-      passRate,
-      totalRequirements: dashboardStats.totalRequirements || 0,
-      totalDefects: dashboardStats.totalDefects || 0,
-      totalMilestones: dashboardStats.totalMilestones || 0,
-      totalTestPlans: dashboardStats.totalTestPlans || 0,
-      totalProjects: dashboardStats.totalProjects || 0,
-      totalExecuted: dashboardStats.totalExecuted || 0,
-      totalNotStarted: dashboardStats.totalNotStarted || 0,
-      releaseReadiness: {
-        passRate: dashboardStats.releaseReadiness?.passRate ?? passRate,
-        openCriticalDefects: dashboardStats.releaseReadiness?.openCriticalDefects || 0,
-        untestedRequirements: dashboardStats.releaseReadiness?.untestedRequirements || 0,
-        staleTests: dashboardStats.releaseReadiness?.staleTests || 0,
-        activeRequirements: dashboardStats.releaseReadiness?.activeRequirements || 0,
-        activeTestCases: dashboardStats.releaseReadiness?.activeTestCases || 0,
-        executedTestCases: dashboardStats.releaseReadiness?.executedTestCases || 0,
-        failedTestCases: dashboardStats.releaseReadiness?.failedTestCases || 0,
-      },
-      recentActivity: recentActivities
-    };
-  }, [dashboardStats, recentActivities]);
+  };
 
   const readinessPassRate = Math.max(0, Math.min(100, stats.releaseReadiness.passRate));
   // Failed and not-yet-executed cases are release blockers too. Without them a
@@ -437,7 +373,7 @@ export function Dashboard() {
     detail: string;
     icon: LucideIcon;
     tone: Tone;
-    onClick: () => void;
+    onClick?: () => void;
   }[] = [
     {
       id: 'open-critical-defects',
@@ -446,13 +382,7 @@ export function Dashboard() {
       detail: t('openCriticalDefectsHelp'),
       icon: AlertTriangle,
       tone: 'rose',
-      onClick: () => navigate(selectedProject
-        ? buildListUrl(`/projects/${selectedProject.id}/defects`, {
-          status: 'open',
-          severity: 'critical',
-          source: 'dashboard',
-        })
-        : '/projects'),
+      onClick: projectAction('defects', { status: 'open', severity: 'critical' }),
     },
     {
       id: 'untested-requirements',
@@ -461,12 +391,7 @@ export function Dashboard() {
       detail: t('untestedRequirementsHelp'),
       icon: FileCheck,
       tone: 'indigo',
-      onClick: () => navigate(selectedProject
-        ? buildListUrl(`/projects/${selectedProject.id}/requirements`, {
-          attention: 'untested',
-          source: 'dashboard',
-        })
-        : '/projects'),
+      onClick: projectAction('requirements', { attention: 'untested' }),
     },
     {
       id: 'stale-tests',
@@ -475,22 +400,18 @@ export function Dashboard() {
       detail: t('staleTestsHelp'),
       icon: TestTube,
       tone: 'amber',
-      onClick: () => navigate(selectedProject
-        ? buildListUrl(`/projects/${selectedProject.id}/test-asset-health`, { source: 'dashboard' })
-        : '/projects'),
+      onClick: projectAction('test_asset_health'),
     },
   ];
 
-  const allQuickActions: { id: string; title: string; description: string; icon: LucideIcon; tone: Tone; onClick: () => void; write: boolean }[] = [
+  const allQuickActions: { id: string; title: string; description: string; icon: LucideIcon; tone: Tone; onClick?: () => void; write: boolean }[] = [
     {
       id: 'create-test-case',
       title: t('createTestCase'),
       description: t('addNewTestCase'),
       icon: FileText,
       tone: 'blue',
-      onClick: () => navigate(selectedProject
-        ? buildListUrl(`/projects/${selectedProject.id}/test-cases`, { create: true, source: 'dashboard' })
-        : '/projects'),
+      onClick: projectAction('test_cases', { create: true }),
       write: true,
     },
     {
@@ -499,9 +420,7 @@ export function Dashboard() {
       description: t('executeTests'),
       icon: PlayCircle,
       tone: 'emerald',
-      onClick: () => navigate(selectedProject
-        ? buildListUrl(`/projects/${selectedProject.id}/test-runs`, { create: true, source: 'dashboard' })
-        : '/projects'),
+      onClick: projectAction('test_runs', { create: true }),
       write: true,
     },
     {
@@ -510,9 +429,7 @@ export function Dashboard() {
       description: t('logNewIssue'),
       icon: Bug,
       tone: 'rose',
-      onClick: () => navigate(selectedProject
-        ? buildListUrl(`/projects/${selectedProject.id}/defects`, { create: true, source: 'dashboard' })
-        : '/projects'),
+      onClick: projectAction('defects', { create: true }),
       write: true,
     },
     {
@@ -521,13 +438,14 @@ export function Dashboard() {
       description: t('checkAnalytics'),
       icon: FileCheck,
       tone: 'violet',
-      onClick: () => navigate(selectedProject
-        ? buildListUrl(`/projects/${selectedProject.id}/reports`, { source: 'dashboard' })
-        : '/projects'),
+      onClick: projectAction('reports'),
       write: false,
     },
   ];
-  const quickActions = allQuickActions.filter((action) => canWrite || !action.write);
+  const quickActions = allQuickActions.filter((action) => action.onClick && (canWrite || !action.write));
+  const openReleaseScope = projectAction('test_cases') ?? projectAction('requirements');
+  const hasNoProjects = dashboardStats?.totalProjects === 0;
+  const showQuickActions = !selectedProject || quickActions.length > 0;
 
   return (
     <div className="space-y-6" dir={isRTL ? 'rtl' : 'ltr'}>
@@ -536,9 +454,7 @@ export function Dashboard() {
           <div>
             <h1 className="text-3xl font-bold">{t('dashboard')}</h1>
             <p className="text-gray-600 dark:text-gray-400">
-              {selectedProject
-                ? t('viewingDataFor', { name: selectedProject.name })
-                : t('welcomeToTestManagement')}
+              {t('viewingDataFor', { name: selectedProject?.name ?? t('allProjects') })}
             </p>
           </div>
           {selectedProject && (
@@ -550,23 +466,32 @@ export function Dashboard() {
         </div>
       </div>
 
-      {isLoading && (
-        <div className="flex items-center justify-center py-8">
+      {statsQuery.isPending && (
+        <div role="status" className="flex items-center justify-center py-8">
           <Loader2 className={`h-8 w-8 animate-spin text-blue-600 ${isRTL ? 'ml-2' : 'mr-2'}`} />
           <span className="text-gray-600">{t('loadingDashboardStats')}</span>
         </div>
       )}
 
-      {statsError && (
-        <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
-          {statsError}
+      {statsQuery.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+          <span role="alert">{getApiErrorMessage(statsQuery.error, t('failedToLoadDashboardStats'))}</span>
+          <Button variant="outline" size="sm" disabled={statsQuery.isFetching} onClick={() => void statsQuery.refetch()}>
+            {t('retry')}
+          </Button>
         </div>
       )}
 
-      {/* Metrics are only meaningful once the statistics request succeeds; while
-          loading or after an error, showing zeroed cards and an empty readiness
-          state reads as real data. */}
-      {dashboardStats && (
+      {hasNoProjects && (
+        <Card>
+          <CardContent className="flex items-center gap-3 py-6 text-muted-foreground">
+            <FileCheck aria-hidden="true" className="h-5 w-5 shrink-0" />
+            {t('noProjectsFound')}
+          </CardContent>
+        </Card>
+      )}
+
+      {dashboardStats && !hasNoProjects && (
         <>
       {/* Key Metrics */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -576,7 +501,7 @@ export function Dashboard() {
           icon={FileText}
           color="text-blue-600"
           trend={t('totalTestCasesHint')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/test-cases`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('test_cases')}
         />
         <StatCard
           title={t('testSuites')}
@@ -584,7 +509,7 @@ export function Dashboard() {
           icon={TestTube}
           color="text-green-600"
           trend={t('organizedTestSuites')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/test-suites`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('test_suites')}
         />
         <StatCard
           title={t('testRuns')}
@@ -592,7 +517,7 @@ export function Dashboard() {
           icon={PlayCircle}
           color="text-yellow-600"
           trend={t('totalTestRunsHint')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/test-runs`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('test_runs')}
         />
         <StatCard
           title={t('passRate')}
@@ -600,7 +525,7 @@ export function Dashboard() {
           icon={TrendingUp}
           color="text-purple-600"
           trend={t('overallSuccessRate')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/test-runs`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('test_runs')}
         />
       </div>
 
@@ -612,7 +537,7 @@ export function Dashboard() {
           icon={FileCheck}
           color="text-indigo-600"
           trend={t('trackedRequirements')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/requirements`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('requirements')}
         />
         <StatCard
           title={t('defects')}
@@ -620,7 +545,7 @@ export function Dashboard() {
           icon={AlertTriangle}
           color="text-red-600"
           trend={t('totalDefectsHint')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/defects`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('defects')}
         />
         <StatCard
           title={t('milestones')}
@@ -628,7 +553,7 @@ export function Dashboard() {
           icon={Flag}
           color="text-orange-600"
           trend={t('totalMilestonesHint')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/milestones`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('milestones')}
         />
         <StatCard
           title={t('testPlans')}
@@ -636,7 +561,7 @@ export function Dashboard() {
           icon={Calendar}
           color="text-teal-600"
           trend={t('totalTestPlansHint')}
-          onClick={() => navigate(selectedProject ? buildListUrl(`/projects/${selectedProject.id}/test-plans`, { source: 'dashboard' }) : '/projects')}
+          onClick={projectAction('test_plans')}
         />
       </div>
 
@@ -655,9 +580,11 @@ export function Dashboard() {
               <Badge variant="outline" className="w-fit bg-white/80 text-xs dark:bg-gray-950/60">
                 {t('releaseReadinessLive')}
               </Badge>
-              <Badge variant="outline" className={`w-fit text-xs ${readinessStatusClasses}`}>
-                {isReleaseReady ? t('releaseReady') : t('releaseNeedsAttention')}
-              </Badge>
+              {hasReadinessScope && (
+                <Badge variant="outline" className={`w-fit text-xs ${readinessStatusClasses}`}>
+                  {isReleaseReady ? t('releaseReady') : t('releaseNeedsAttention')}
+                </Badge>
+              )}
             </div>
           </div>
         </CardHeader>
@@ -672,18 +599,14 @@ export function Dashboard() {
                         <ShieldCheck className="h-7 w-7 text-blue-600 dark:text-blue-400" />
                       </div>
                       <p className="mt-4 text-lg font-semibold text-gray-900 dark:text-white">{t('releaseReadinessEmptyTitle')}</p>
-                      <p className="mt-2 max-w-sm text-sm leading-6 text-gray-600 dark:text-gray-400">{t('releaseReadinessEmptyDescription')}</p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="mt-5"
-                        onClick={() => navigate(selectedProject
-                          ? buildListUrl(`/projects/${selectedProject.id}/test-cases`, { source: 'dashboard' })
-                          : '/projects')}
-                      >
-                        {t('releaseReadinessEmptyAction')}
-                      </Button>
+                      {selectedProject && (
+                        <p className="mt-2 max-w-sm text-sm leading-6 text-gray-600 dark:text-gray-400">{t('releaseReadinessEmptyDescription')}</p>
+                      )}
+                      {openReleaseScope && (
+                        <Button type="button" variant="outline" size="sm" className="mt-5" onClick={openReleaseScope}>
+                          {t('releaseReadinessEmptyAction')}
+                        </Button>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -745,12 +668,13 @@ export function Dashboard() {
               {readinessMetrics.map((metric) => {
                 const Icon = metric.icon;
                 const hasIssue = metric.value > 0;
+                const Metric = metric.onClick ? 'button' : 'div';
                 return (
-                  <button
+                  <Metric
                     key={metric.id}
-                    type="button"
+                    type={metric.onClick ? 'button' : undefined}
                     onClick={metric.onClick}
-                    className="group flex items-center gap-4 rounded-2xl border border-gray-200 bg-gray-50/70 p-4 text-start transition hover:border-blue-200 hover:bg-white hover:shadow-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring dark:border-gray-800 dark:bg-gray-900/70 dark:hover:border-blue-900 dark:hover:bg-gray-900"
+                    className={`group flex items-center gap-4 rounded-2xl border border-gray-200 bg-gray-50/70 p-4 text-start dark:border-gray-800 dark:bg-gray-900/70 ${metric.onClick ? 'transition hover:border-blue-200 hover:bg-white hover:shadow-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring dark:hover:border-blue-900 dark:hover:bg-gray-900' : ''}`}
                   >
                     <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${TONES[metric.tone]}`}>
                       <Icon className="h-5 w-5" />
@@ -762,8 +686,8 @@ export function Dashboard() {
                     <span className={`text-2xl font-bold tabular-nums ${hasIssue ? 'text-gray-900 dark:text-white' : 'text-gray-300 dark:text-gray-600'}`}>
                       {metric.value}
                     </span>
-                    <ChevronRight className={`h-4 w-4 shrink-0 text-gray-300 transition-transform group-hover:translate-x-0.5 dark:text-gray-600 ${isRTL ? 'rotate-180' : ''}`} />
-                  </button>
+                    {metric.onClick && <ChevronRight className={`h-4 w-4 shrink-0 text-gray-300 transition-transform group-hover:translate-x-0.5 dark:text-gray-600 ${isRTL ? 'rotate-180' : ''}`} />}
+                  </Metric>
                 );
               })}
             </div>
@@ -774,7 +698,7 @@ export function Dashboard() {
       )}
 
       {/* Recent Activity + Quick Actions */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <div className={`grid grid-cols-1 gap-6 ${showQuickActions ? 'lg:grid-cols-3' : ''}`}>
         <Card className="rounded-2xl border-gray-200/80 shadow-xs lg:col-span-2 dark:border-gray-800">
           <CardHeader className="border-b border-gray-200 dark:border-gray-800">
             <div className="flex items-center justify-between">
@@ -791,14 +715,17 @@ export function Dashboard() {
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            {isActivityLoading ? (
-              <div className="flex items-center justify-center gap-2 py-12 px-4 text-sm text-gray-600 dark:text-gray-400">
+            {activityQuery.isPending ? (
+              <div role="status" className="flex items-center justify-center gap-2 py-12 px-4 text-sm text-gray-600 dark:text-gray-400">
                 <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
                 <span>{t('loadingRecentActivity')}</span>
               </div>
-            ) : activityError ? (
-              <div role="alert" className="m-4 rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
-                {activityError}
+            ) : activityQuery.isError ? (
+              <div className="m-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                <span role="alert">{getApiErrorMessage(activityQuery.error, t('failedToLoadRecentActivity'))}</span>
+                <Button variant="outline" size="sm" disabled={activityQuery.isFetching} onClick={() => void activityQuery.refetch()}>
+                  {t('retry')}
+                </Button>
               </div>
             ) : recentActivities.length === 0 ? (
               <div className="text-center py-12 px-4">
@@ -810,7 +737,7 @@ export function Dashboard() {
               </div>
             ) : (
               <div className="divide-y divide-gray-100 dark:divide-gray-800">
-                {stats.recentActivity.map((activity, index) => (
+                {recentActivities.map((activity, index) => (
                   <div
                     key={activity.id || index}
                     role="button"
@@ -843,11 +770,16 @@ export function Dashboard() {
         </Card>
 
         {/* Quick Actions */}
-        <Card className="rounded-2xl border-gray-200/80 shadow-xs lg:self-start dark:border-gray-800">
+        {showQuickActions && <Card className="rounded-2xl border-gray-200/80 shadow-xs lg:self-start dark:border-gray-800">
           <CardHeader className="border-b border-gray-200 dark:border-gray-800">
             <CardTitle className="text-base font-semibold text-gray-900 dark:text-white">{t('quickActions')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 p-3">
+            {!selectedProject && (
+              <Button variant="outline" className="w-full" onClick={() => navigate('/projects')}>
+                {t('goToProjects')}
+              </Button>
+            )}
             {quickActions.map((action) => {
               const Icon = action.icon;
               return (
@@ -869,7 +801,7 @@ export function Dashboard() {
               );
             })}
           </CardContent>
-        </Card>
+        </Card>}
       </div>
     </div>
   );
