@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
@@ -201,6 +201,11 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
   const { toast } = useToast();
   const { t, isRTL } = useTranslation();
   const { formatDate } = useDateFormat();
+  const isCurrentPage = useRef(false);
+  useLayoutEffect(() => {
+    isCurrentPage.current = true;
+    return () => { isCurrentPage.current = false; };
+  }, []);
 
   const numericProjectId = useMemo(() => {
     if (!projectId) return null;
@@ -209,7 +214,8 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
   }, [projectId]);
 
   // The URL carries the per-project sequence; resolve it to the global suite id.
-  const { id: numericSuiteId, loading: suiteIdLoading } = useResolvedEntityId(projectId, 'test-suites', id);
+  const { id: numericSuiteId, loading: suiteIdLoading, error: suiteIdError, retry: retrySuiteId } =
+    useResolvedEntityId(projectId, 'test-suites', id);
   const { canWrite, canDelete } = useProjectPermissions(numericProjectId);
 
   // Runs live in their own module. The API lets a suite create a run while either
@@ -323,8 +329,9 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
   const sections = sectionsQuery.data ?? EMPTY_SECTIONS;
   const refreshProjectData = () => invalidateSuiteProjectData(queryClient, numericProjectId);
   const loading = suiteIdLoading || (detailEnabled && detailQuery.isLoading);
-  const status = isAxiosError(detailQuery.error) ? detailQuery.error.response?.status : undefined;
-  const error = !detailQuery.isError ? null
+  const loadError = suiteIdError ?? detailQuery.error;
+  const status = isAxiosError(loadError) ? loadError.response?.status : undefined;
+  const error = !loadError ? null
     : status === 404 ? t('testSuiteNotFound')
     : status === 403 ? t('permissionDeniedViewTestSuite')
     : status === 401 ? t('authenticationRequired')
@@ -590,7 +597,9 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
         name: t('testRunName', { name: Array.from(testSuite.name).slice(0, nameLength).join('').trimEnd(), date }),
         description: t('automatedTestRunDescription', { name: testSuite.name }),
       });
-      navigate(`/projects/${numericProjectId}/test-runs/${newTestRun.project_seq ?? newTestRun.id}`);
+      if (isCurrentPage.current) {
+        navigate(`/projects/${numericProjectId}/test-runs/${newTestRun.project_seq ?? newTestRun.id}`);
+      }
     } catch (err: unknown) {
       toast({
         title: t('error'),
@@ -651,7 +660,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
       void refreshProjectData();
       toast({ title: t('success'), description: t('testSuiteDeletedSuccessfullyDetail') });
       setShowDeleteSuiteDialog(false);
-      navigate(`/projects/${numericProjectId}/test-suites`, { replace: true });
+      if (isCurrentPage.current) navigate(`/projects/${numericProjectId}/test-suites`, { replace: true });
     } catch (err: unknown) {
       toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToDeleteTestSuiteDetail')), variant: 'destructive' });
       if (isAxiosError(err) && [404, 409].includes(err.response?.status ?? 0)) void refreshProjectData();
@@ -767,7 +776,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
         title: t('success'),
         description: t('sectionDeletedSuccessfully', { name: deleteSectionTarget.name }),
       });
-      if (selectedSectionId === deleteSectionTarget.id) {
+      if (isCurrentPage.current && selectedSectionId === deleteSectionTarget.id) {
         setSelectedSection(null);
       }
       setDeleteSectionTarget(null);
@@ -878,21 +887,6 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     setBulkDeleteTargets([]);
   };
 
-  if (!numericProjectId || (!numericSuiteId && !suiteIdLoading)) {
-    return (
-      <div className="space-y-4" dir={isRTL ? 'rtl' : 'ltr'}>
-        <Alert variant="destructive">
-          <AlertCircle className="h-4 w-4" />
-          <AlertDescription>{t('testSuiteNotFound')}</AlertDescription>
-        </Alert>
-        <Button onClick={() => navigate(numericProjectId ? `/projects/${numericProjectId}/test-suites` : '/projects')}>
-          <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
-          {t('backToTestSuites')}
-        </Button>
-      </div>
-    );
-  }
-
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12">
@@ -913,12 +907,13 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
           <TestTube className="mx-auto h-12 w-12 text-gray-400" />
           <h3 className="mt-2 text-sm font-semibold text-gray-900 dark:text-gray-100">{error || t('testSuiteNotFound')}</h3>
           {!error && <p className="mt-1 text-sm text-gray-500">{t('testSuiteNotFoundDescription')}</p>}
-          {detailQuery.isError && (
-            <Button variant="outline" className="me-2 mt-4" disabled={detailQuery.isFetching} onClick={() => void detailQuery.refetch()}>
+          {loadError != null && (
+            <Button variant="outline" className="me-2 mt-4" disabled={detailQuery.isFetching}
+              onClick={() => suiteIdError ? retrySuiteId() : void detailQuery.refetch()}>
               {t('retry')}
             </Button>
           )}
-          <Button className="mt-4" onClick={() => navigate(`/projects/${numericProjectId}/test-suites`)}>
+          <Button className="mt-4" onClick={() => navigate(numericProjectId ? `/projects/${numericProjectId}/test-suites` : '/projects')}>
             <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {t('backToTestSuites')}
           </Button>

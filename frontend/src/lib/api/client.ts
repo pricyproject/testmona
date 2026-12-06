@@ -15,9 +15,10 @@ export async function resolveProjectSeq(
   projectId: number,
   entity: string,
   seqOrId: number,
+  signal?: AbortSignal,
 ): Promise<number> {
-  const response = await api.get(`/projects/${projectId}/lookup/${entity}/${seqOrId}`);
-  return response.data.id as number;
+  const response = await api.get<{ id: number }>(`/projects/${projectId}/lookup/${entity}/${seqOrId}`, { signal });
+  return response.data.id;
 }
 
 export const seqAPI = { resolve: resolveProjectSeq };

@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, type KeyboardEvent } from 'react';
+import { useState, useRef, useMemo, useLayoutEffect, type KeyboardEvent } from 'react';
 import { isAxiosError } from 'axios';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -81,6 +81,11 @@ function ProjectTestSuites({ currentProjectId }: { currentProjectId: number | nu
   const { toast } = useToast();
   const { t, isRTL } = useTranslation();
   const { formatDate } = useDateFormat();
+  const isCurrentPage = useRef(false);
+  useLayoutEffect(() => {
+    isCurrentPage.current = true;
+    return () => { isCurrentPage.current = false; };
+  }, []);
   
   // Dialog states
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -191,6 +196,8 @@ function ProjectTestSuites({ currentProjectId }: { currentProjectId: number | nu
     
     return filtered;
   }, [testCases, searchQuery, priorityFilter]);
+  const customPriorities = useMemo(() => [...new Set(testCases.map((testCase) => testCase.priority))]
+    .filter((priority) => priority && !['all', 'low', 'medium', 'high', 'critical'].includes(priority)), [testCases]);
 
   const casesBySection = useMemo(() => {
     const groups = new Map<number | null, TestCase[]>();
@@ -318,7 +325,9 @@ function ProjectTestSuites({ currentProjectId }: { currentProjectId: number | nu
         toast({ title: t('warning'), description: t('suiteCasesNotMoved', { count: skipped }) });
       }
 
-      navigate(`/projects/${currentProjectId}/test-suites/${newTestSuite.project_seq ?? newTestSuite.id}`);
+      if (isCurrentPage.current) {
+        navigate(`/projects/${currentProjectId}/test-suites/${newTestSuite.project_seq ?? newTestSuite.id}`);
+      }
     } catch (err: unknown) {
       const status = isAxiosError(err) ? err.response?.status : undefined;
       const message = getApiErrorMessage(err,
@@ -362,7 +371,7 @@ function ProjectTestSuites({ currentProjectId }: { currentProjectId: number | nu
         title: t('success'),
         description: t('testSuiteDuplicatedSuccessfully'),
       });
-      navigate(`/projects/${currentProjectId}/test-suites/${copy.project_seq ?? copy.id}`);
+      if (isCurrentPage.current) navigate(`/projects/${currentProjectId}/test-suites/${copy.project_seq ?? copy.id}`);
     } catch (err: unknown) {
       toast({
         title: t('error'),
@@ -574,6 +583,7 @@ function ProjectTestSuites({ currentProjectId }: { currentProjectId: number | nu
                                 <SelectItem value="medium">{t('medium')}</SelectItem>
                                 <SelectItem value="high">{t('high')}</SelectItem>
                                 <SelectItem value="critical">{t('critical')}</SelectItem>
+                                {customPriorities.map((priority) => <SelectItem key={priority} value={priority}>{t(priority)}</SelectItem>)}
                               </SelectContent>
                             </Select>
                           </div>

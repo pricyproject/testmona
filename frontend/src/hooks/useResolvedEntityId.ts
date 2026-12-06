@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useReducer, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { seqAPI } from '@/lib/api';
 
@@ -18,37 +18,37 @@ export function useResolvedEntityId(
   projectId: number | string | undefined,
   entity: string,
   rawParam: string | number | undefined,
-): { id: number; loading: boolean } {
+): { id: number; loading: boolean; error?: unknown; retry: () => void } {
   const sequence = Number(rawParam);
   const parsedProjectId = Number(projectId);
   const validSequence = Number.isSafeInteger(sequence) && sequence > 0;
   const validProject = Number.isSafeInteger(parsedProjectId) && parsedProjectId > 0;
-  const lookupKey = validSequence && validProject ? `${parsedProjectId}/${entity}/${sequence}` : null;
-  const [resolution, setResolution] = useState<{ key: string; id: number } | null>(null);
+  const [attempt, retry] = useReducer((previous: number) => previous + 1, 0);
+  const lookupKey = validSequence && validProject ? `${parsedProjectId}/${entity}/${sequence}/${attempt}` : null;
+  const [resolution, setResolution] = useState<{ key: string; id: number; error?: unknown } | null>(null);
 
   useEffect(() => {
     if (!lookupKey) return;
-    let cancelled = false;
+    const controller = new AbortController();
     seqAPI
-      .resolve(parsedProjectId, entity, sequence)
+      .resolve(parsedProjectId, entity, sequence, controller.signal)
       .then((resolved) => {
-        if (!cancelled) setResolution({ key: lookupKey, id: resolved });
+        if (!controller.signal.aborted) setResolution({ key: lookupKey, id: resolved });
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
-          const id = isAxiosError(error) && error.response?.status === 404 ? sequence : NaN;
-          setResolution({ key: lookupKey, id });
-        }
+        if (controller.signal.aborted) return;
+        const legacyId = isAxiosError(error) && error.response?.status === 404;
+        setResolution({ key: lookupKey, id: legacyId ? sequence : NaN, error: legacyId ? undefined : error });
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [lookupKey, parsedProjectId, entity, sequence]);
 
   if (!lookupKey) {
-    return { id: projectId == null && validSequence ? sequence : NaN, loading: false };
+    return { id: projectId == null && validSequence ? sequence : NaN, loading: false, retry };
   }
   return resolution?.key === lookupKey
-    ? { id: resolution.id, loading: false }
-    : { id: NaN, loading: true };
+    ? { id: resolution.id, error: resolution.error, loading: false, retry }
+    : { id: NaN, loading: true, retry };
 }
