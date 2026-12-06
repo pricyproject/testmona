@@ -77,6 +77,10 @@ export function TestCaseExecutionHistory() {
         ]);
 
         if (!isMounted) return;
+        if (projectId && Number(caseData.test_suite?.project_id ?? caseData.project_id) !== Number(projectId)) {
+          setError(t('invalidProjectId'));
+          return;
+        }
         setTestCase(caseData);
         setHistory(historyData || []);
       } catch (loadError) {
@@ -92,7 +96,7 @@ export function TestCaseExecutionHistory() {
     return () => {
       isMounted = false;
     };
-  }, [id, language, t, resolvedTcId, tcIdLoading]);
+  }, [projectId, language, t, resolvedTcId, tcIdLoading]);
 
   const groupedRuns = useMemo(() => {
     const grouped = new Map<number, any[]>();
@@ -107,6 +111,7 @@ export function TestCaseExecutionHistory() {
       const latest = entries[0];
       return {
         runId,
+        runSequence: latest?.test_run_project_seq ?? runId,
         entries,
         latest,
         name: latest?.test_run_name || `${t('testRun')} #${runId}`,
@@ -131,7 +136,7 @@ export function TestCaseExecutionHistory() {
     navigate(`/test-cases/${id}`);
   };
 
-  if (loading) {
+  if (loading || tcIdLoading) {
     return (
       <div className="mx-auto max-w-7xl space-y-5 px-4 py-6">
         <div className="h-32 animate-pulse rounded-3xl bg-slate-200 dark:bg-slate-800" />
@@ -201,7 +206,8 @@ export function TestCaseExecutionHistory() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => navigate(`/projects/${run.projectId}/test-runs/${run.runId}/test-cases/${id}`)}
+                      disabled={!run.projectId}
+                      onClick={() => navigate(`/projects/${run.projectId}/test-runs/${run.runSequence}/test-cases/${testCase.project_seq ?? testCase.id}`)}
                     >
                       {t('openExecution')}
                     </Button>

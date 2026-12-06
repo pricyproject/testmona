@@ -429,7 +429,7 @@ def register_result_routes(app):
 
         test_case = db.query(TestCase).filter(
             TestCase.id == test_case_id,
-            TestCase.is_deleted == False
+            TestCase.is_deleted.is_not(True),
         ).first()
         if not test_case:
             raise HTTPException(status_code=404, detail="Test case not found")
@@ -445,13 +445,15 @@ def register_result_routes(app):
             joinedload(TestResult.test_run).joinedload(TestRun.project),
             joinedload(TestResult.test_run).joinedload(TestRun.assignee),
             joinedload(TestResult.executor),
-        ).filter(
-            TestResult.test_case_id == test_case_id
+        ).join(TestRun, TestResult.test_run_id == TestRun.id).filter(
+            TestResult.test_case_id == test_case_id,
+            TestRun.project_id == suite.project_id,
         ).order_by(
             desc(case(
                 (TestResult.executed_at.isnot(None), TestResult.executed_at),
                 else_=TestResult.created_at
-            ))
+            )),
+            TestResult.id.desc(),
         ).limit(limit).all()
 
         result = []

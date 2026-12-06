@@ -2,7 +2,7 @@ from sqlalchemy.orm import Session, joinedload, noload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError, OperationalError
-from typing import List, Optional
+from typing import List, Optional, Sequence
 from datetime import datetime, timedelta, timezone
 import logging
 import re
@@ -513,7 +513,9 @@ def get_test_runs(
     return query.offset(skip).limit(limit).all()
 
 
-def create_test_run(db: Session, test_run: TestRunCreate):
+def create_test_run(
+    db: Session, test_run: TestRunCreate, *, case_ids: Sequence[int] = ()
+) -> TestRun:
     # Convert assigned_to from string to int if needed
     test_run_data = test_run.model_dump()
     if test_run_data.get('assigned_to') and isinstance(test_run_data['assigned_to'], str):
@@ -536,6 +538,12 @@ def create_test_run(db: Session, test_run: TestRunCreate):
     )
     
     db.add(db_test_run)
+    if case_ids:
+        db.flush()
+        db.add_all([
+            TestResult(test_run_id=db_test_run.id, test_case_id=case_id, status="not_started")
+            for case_id in case_ids
+        ])
     safe_commit(db)
     db.refresh(db_test_run)
     return db_test_run

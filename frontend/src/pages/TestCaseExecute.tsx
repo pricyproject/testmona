@@ -15,7 +15,7 @@ import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 
 type CandidateRun = {
   id: number;
-  project_seq: number;
+  project_seq?: number | null;
   name: string;
   status: string;
   hasCase: boolean;
@@ -59,28 +59,37 @@ export function TestCaseExecute() {
 
       try {
         const caseData = await testCasesAPI.getById(testCaseId);
-        const finalProjectId = routeProjectId && !Number.isNaN(routeProjectId)
-          ? routeProjectId
-          : Number(caseData.project_id);
+        const finalProjectId = Number(caseData.test_suite?.project_id ?? caseData.project_id);
 
-        if (!finalProjectId || Number.isNaN(finalProjectId)) {
+        if (!Number.isSafeInteger(finalProjectId) || finalProjectId <= 0 || (routeProjectId && routeProjectId !== finalProjectId)) {
           throw new Error('missing_project_id');
         }
 
+        const loadRuns = async (): Promise<CandidateRun[]> => {
+          const pageSize = 100;
+          const runs = new Map<number, CandidateRun>();
+          for (let offset = 0; isMounted; offset += pageSize) {
+            const page = await testRunsAPI.getAll(finalProjectId, offset, pageSize) as CandidateRun[];
+            const previousSize = runs.size;
+            page.forEach((run) => runs.set(run.id, run));
+            if (page.length < pageSize) break;
+            if (runs.size === previousSize) {
+              throw new Error('Test run pagination did not advance');
+            }
+          }
+          return Array.from(runs.values()).filter((run) => run.status !== 'completed');
+        };
         const [runs, caseResults] = await Promise.all([
-          testRunsAPI.getAll(finalProjectId, 0, 100),
+          loadRuns(),
           testResultsAPI.getAll(undefined, testCaseId, 0, 500).catch(() => []),
         ]);
         const runIdsContainingCase = new Set(
           caseResults.map((result: any) => Number(result.test_run_id))
         );
-        const runChecks = runs.map((run: any) => ({
-          id: run.id,
-          project_seq: run.project_seq,
-          name: run.name,
-          status: run.status,
+        const runChecks = runs.map((run) => ({
+          ...run,
           hasCase: runIdsContainingCase.has(Number(run.id)),
-        } as CandidateRun));
+        }));
 
         const prioritizedRuns = runChecks.sort((a, b) => Number(b.hasCase) - Number(a.hasCase));
         const defaultRun = prioritizedRuns.find((run) => run.hasCase) ?? prioritizedRuns[0];
@@ -117,16 +126,20 @@ export function TestCaseExecute() {
   const goBackToCase = () => {
     if (!id) return;
     if (resolvedProjectId) {
-      navigate(`/projects/${resolvedProjectId}/test-cases/${id}`);
+      navigate(`/projects/${resolvedProjectId}/test-cases/${testCase?.project_seq ?? testCase?.id ?? id}`);
       return;
     }
     navigate(`/test-cases/${id}`);
   };
 
-  const ensureCaseInRunAndNavigate = async (runId: number, runSeq?: number) => {
-    if (!id || !resolvedProjectId) return;
+  const navigateToExecution = (runId: number, runSeq?: number | null) => {
+    navigate(`/projects/${resolvedProjectId}/test-runs/${runSeq ?? runId}/test-cases/${testCase.project_seq ?? testCase.id}`);
+  };
 
-    const testCaseId = resolvedTcId;
+  const ensureCaseInRunAndNavigate = async (runId: number, runSeq?: number | null) => {
+    if (!testCase || !resolvedProjectId) return;
+
+    const testCaseId = testCase.id;
     const existingResults = await testResultsAPI.getAll(runId, testCaseId, 0, 1);
 
     if (existingResults.length === 0) {
@@ -139,11 +152,11 @@ export function TestCaseExecute() {
       });
     }
 
-    navigate(`/projects/${resolvedProjectId}/test-runs/${runSeq ?? runId}/test-cases/${id}`);
+    navigateToExecution(runId, runSeq);
   };
 
   const handleStartInSelectedRun = async () => {
-    if (!canWrite) return;
+    if (!canWrite || starting || creating) return;
     if (!selectedRunId) {
       toast({
         title: t('warning'),
@@ -170,7 +183,7 @@ export function TestCaseExecute() {
   };
 
   const handleCreateRunAndStart = async () => {
-    if (!canWrite) return;
+    if (!canWrite || starting || creating) return;
     if (!resolvedProjectId || !id || !testCase) return;
 
     const trimmedRunName = newRunName.trim();
@@ -190,10 +203,10 @@ export function TestCaseExecute() {
         description: t('manualExecutionRunDescription', { title: testCase.title }),
         project_id: resolvedProjectId,
         status: 'in_progress',
-        priority: testCase.priority || 'medium',
+        test_case_ids: [testCase.id],
       });
 
-      await ensureCaseInRunAndNavigate(newRun.id, newRun.project_seq);
+      navigateToExecution(newRun.id, newRun.project_seq);
     } catch (createError) {
       console.error('Failed to create run and start execution:', createError);
       toast({
@@ -206,7 +219,7 @@ export function TestCaseExecute() {
     }
   };
 
-  if (loading) {
+  if (loading || tcIdLoading) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600" />
@@ -278,7 +291,7 @@ export function TestCaseExecute() {
               </div>
 
               {canWrite && (
-              <Button onClick={handleStartInSelectedRun} disabled={starting || !selectedRunId}>
+              <Button onClick={handleStartInSelectedRun} disabled={starting || creating || !selectedRunId}>
                 <Play className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
                 {starting ? t('startingExecution') : t('startInSelectedRun')}
               </Button>
@@ -311,7 +324,7 @@ export function TestCaseExecute() {
           </div>
 
           {canWrite && (
-          <Button onClick={handleCreateRunAndStart} disabled={creating}>
+          <Button onClick={handleCreateRunAndStart} disabled={creating || starting}>
             <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {creating ? t('creatingAndStarting') : t('createRunAndStart')}
           </Button>
