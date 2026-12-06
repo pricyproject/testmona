@@ -56,11 +56,11 @@ describe('setProjects', () => {
     expect(useProjectStore.getState().selectedProject?.name).toBe('Renamed');
   });
 
-  it('keeps the stale selectedProject when it is not found in the new list', () => {
+  it('clears selectedProject when it is not found in the refreshed list', () => {
     const original = mkProject(99);
     useProjectStore.getState().setSelectedProject(original);
     useProjectStore.getState().setProjects([mkProject(1), mkProject(2)]);
-    expect(useProjectStore.getState().selectedProject).toEqual(original);
+    expect(useProjectStore.getState().selectedProject).toBeNull();
   });
 
   it('sets selectedProject to null when there was none and the list is empty', () => {

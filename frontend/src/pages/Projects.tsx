@@ -72,7 +72,7 @@ export function Projects() {
     [translate, n],
   );
   const { appName } = useAppName(false);
-  const { selectedProject, setSelectedProject, projects: storeProjects, setProjects: setStoreProjects, removeProjects } = useProjectStore();
+  const { selectedProject, setSelectedProject, setProjects: setStoreProjects, removeProjects } = useProjectStore();
   const { user } = useAuthStore();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -168,7 +168,7 @@ export function Projects() {
     setArchivedError(null);
 
     const result = await enhancedApiCall(
-      () => projectsAPI.getAll(0, 100, { status: 'archived' }),
+      () => projectsAPI.getAllPaged({ status: 'archived' }),
       {
         maxRetries: 3,
         retryDelay: 1000,
@@ -192,6 +192,7 @@ export function Projects() {
 
   // Initialize projects on component mount with enhanced error handling
   useEffect(() => {
+    let cancelled = false;
     const initializeProjects = async () => {
       setIsLoading(true);
       setError(null);
@@ -199,18 +200,20 @@ export function Projects() {
       setRetryCount(0);
 
       const result = await enhancedApiCall(
-        () => projectsAPI.getAll(0, 100, { includeArchived: false }),
+        () => projectsAPI.getAllPaged({ includeArchived: false }),
         {
           maxRetries: 3,
           retryDelay: 1000,
           timeout: 30000,
           onRetry: (attempt) => {
+            if (cancelled) return;
             setIsRetrying(true);
             setRetryCount(attempt);
           },
         }
       );
 
+      if (cancelled) return;
       if (result.data) {
         setProjects(result.data);
         setStoreProjects(result.data);
@@ -220,7 +223,6 @@ export function Projects() {
         console.error('Failed to fetch projects:', result.error);
         setIsBackendDown(true);
         setProjects([]);
-        setStoreProjects([]);
         setError(getApiErrorMessage(result.error, t('backendConnectionFailed')));
       }
 
@@ -229,6 +231,7 @@ export function Projects() {
     };
 
     initializeProjects();
+    return () => { cancelled = true; };
   }, [enhancedApiCall, setStoreProjects]);
 
   useEffect(() => {
@@ -389,9 +392,7 @@ export function Projects() {
   };
 
   const handleSelectProject = (project: Project) => {
-    setSelectedProject(project);
-    // Navigate to project overview or test cases
-    navigate(`/projects/${project.id}/test-cases`);
+    handleViewTestCases(project);
   };
 
   const handleOpenDeleteDialog = (project: Project) => {
@@ -778,7 +779,7 @@ export function Projects() {
 
     if (result.data) {
       // Refresh from the server so the clone's test suite/case counts are accurate.
-      const refreshResult = await enhancedApiCall(() => projectsAPI.getAll(0, 100, { includeArchived: false }));
+      const refreshResult = await enhancedApiCall(() => projectsAPI.getAllPaged({ includeArchived: false }));
       if (refreshResult.data) {
         setProjects(refreshResult.data);
         setStoreProjects(refreshResult.data);
@@ -969,7 +970,7 @@ export function Projects() {
       });
 
       // Refresh projects list
-      const refreshResult = await enhancedApiCall(() => projectsAPI.getAll(0, 100, { includeArchived: false }));
+      const refreshResult = await enhancedApiCall(() => projectsAPI.getAllPaged({ includeArchived: false }));
       if (refreshResult.data) {
         setProjects(refreshResult.data);
         setStoreProjects(refreshResult.data);

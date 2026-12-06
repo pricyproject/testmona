@@ -45,7 +45,7 @@ export const useProjectStore = create<ProjectState>()(
       setProjects: (projects: Project[]) => {
         const selectedProject = get().selectedProject;
         const refreshedSelectedProject = selectedProject
-          ? projects.find((project) => project.id === selectedProject.id) || selectedProject
+          ? projects.find((project) => project.id === selectedProject.id) ?? null
           : null;
 
         set({ projects, selectedProject: refreshedSelectedProject });
@@ -74,12 +74,7 @@ export const useProjectStore = create<ProjectState>()(
         get().removeProjects([projectId]);
       },
 
-      /**
-       * Drop deleted/archived projects from the list. Always route removals
-       * through here rather than `setProjects`: it also clears `selectedProject`
-       * when the active project is gone, which otherwise leaves the navbar and
-       * sidebar pointing at a project the user can no longer open.
-       */
+      /** Drop deleted or archived projects without replacing the entire list. */
       removeProjects: (projectIds: number[]) => {
         if (projectIds.length === 0) return;
         const removed = new Set(projectIds);
