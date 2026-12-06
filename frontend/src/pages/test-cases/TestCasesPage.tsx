@@ -284,11 +284,12 @@ export function TestCases() {
   const [sections, setSections] = useState<Section[]>([]);
   const [scope, setScope] = useState('all');
   const linkedSection = urlSectionId ? findSectionById(sections, urlSectionId) : null;
+  const unresolvedSection = Boolean(urlSectionId && !linkedSection);
   const selectedSection = linkedSection ?? findSectionById(sections, scope);
   const requestedSuiteId = selectedSection?.test_suite_id ?? getSuiteIdFromSelectionValue(scope);
   const scopedSuiteId = testSuites.some((suite) => suite.id === requestedSuiteId) ? requestedSuiteId : null;
   const selectedTestSuite = selectedSection?.id ?? (scopedSuiteId ? scope : 'all');
-  const currentTestSuiteId = scopedSuiteId ?? testSuites[0]?.id ?? null;
+  const currentTestSuiteId = unresolvedSection ? null : scopedSuiteId ?? testSuites[0]?.id ?? null;
   const currentTestSuite = testSuites.find((suite) => suite.id === currentTestSuiteId);
   const [isTestSuiteLoading, setIsTestSuiteLoading] = useState(true);
   const [isSuiteDialogOpen, setIsSuiteDialogOpen] = useState(false);
@@ -336,9 +337,7 @@ export function TestCases() {
   // loads so we don't bake any project's actual ids into source.
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(['all']));
   const [sectionsPanelCollapsed, setSectionsPanelCollapsed] = useState(true);
-  // Tracks the last `?section=` deep link already applied, so switching projects
-  // can re-apply the same section id instead of being treated as a no-op.
-  const hierarchyRequest = useRef(0);
+  const hierarchyRequest = useRef<AbortController | null>(null);
   const [sectionsFailed, setSectionsFailed] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
 
@@ -410,6 +409,17 @@ export function TestCases() {
   const testCasesQuery = useProjectTestCases(currentProjectId);
   const apiTestCases = testCasesQuery.data ?? EMPTY_TEST_CASES;
   const loading = testCasesQuery.isLoading;
+  const tableLoading = loading || (isTestSuiteLoading && (unresolvedSection || apiTestCases.length === 0));
+  const casesBySuite = useMemo(() => {
+    const catalogue = new Map<number, { cases: TestCase[]; unsectioned: TestCase[] }>();
+    for (const testCase of apiTestCases) {
+      const group = catalogue.get(testCase.test_suite_id) ?? { cases: [], unsectioned: [] };
+      group.cases.push(testCase);
+      if (testCase.section_id == null) group.unsectioned.push(testCase);
+      catalogue.set(testCase.test_suite_id, group);
+    }
+    return catalogue;
+  }, [apiTestCases]);
   const testTypes = useMemo(() => Array.from(new Set([
     ...testTypeOptions.map((option) => option.value),
     ...apiTestCases.map((testCase) => testCase.test_type?.toLowerCase()).filter(Boolean),
@@ -707,15 +717,18 @@ export function TestCases() {
   };
 
   const loadSections = async () => {
-    const request = ++hierarchyRequest.current;
     if (!currentProjectId) {
       setIsTestSuiteLoading(false);
       return;
     }
 
+    hierarchyRequest.current?.abort();
+    const request = new AbortController();
+    hierarchyRequest.current = request;
+    if (testSuites.length === 0) setIsTestSuiteLoading(true);
     try {
-      const { hierarchy } = await sectionsAPI.getProjectSectionHierarchy(currentProjectId);
-      if (request !== hierarchyRequest.current) return;
+      const { hierarchy } = await sectionsAPI.getProjectSectionHierarchy(currentProjectId, request.signal);
+      if (request.signal.aborted) return;
       const transformSection = (section: SectionTreeNode, suite: SuiteSummary, parentId?: string): Section => {
         const id = String(section.id);
         const children = section.subsections.map((child) => transformSection(child, suite, id));
@@ -735,16 +748,17 @@ export function TestCases() {
         sections.map((section) => transformSection(section, test_suite))));
       setSectionsFailed(false);
     } catch (error) {
+      if (request.signal.aborted) return;
       console.error('Failed to load section hierarchy:', error);
-      if (request === hierarchyRequest.current) setSectionsFailed(true);
+      setSectionsFailed(true);
     } finally {
-      if (request === hierarchyRequest.current) setIsTestSuiteLoading(false);
+      if (!request.signal.aborted) setIsTestSuiteLoading(false);
     }
   };
 
   useEffect(() => {
     void loadSections();
-    return () => { hierarchyRequest.current += 1; };
+    return () => hierarchyRequest.current?.abort();
   }, [currentProjectId]);
 
   // Load custom fields for the current project
@@ -936,7 +950,6 @@ export function TestCases() {
       });
 
       await loadSections();
-      await loadTestCases();
     } catch (error) {
       console.error('Failed to delete section:', error);
       toast({
@@ -1118,17 +1131,17 @@ export function TestCases() {
   }, [apiTestCases, testSuites]);
 
   const scopedTestCases = useMemo(() => {
+    if (unresolvedSection) return EMPTY_TEST_CASES;
     if (selectedTestSuite === 'all') return apiTestCases;
     const selectedSuiteId = getSuiteIdFromSelectionValue(selectedTestSuite);
     if (selectedSuiteId != null) {
-      const unsectioned = isUnsectionedSelectionValue(selectedTestSuite);
-      return apiTestCases.filter((testCase) =>
-        testCase.test_suite_id === selectedSuiteId && (!unsectioned || testCase.section_id == null));
+      const group = casesBySuite.get(selectedSuiteId);
+      return (isUnsectionedSelectionValue(selectedTestSuite) ? group?.unsectioned : group?.cases) ?? EMPTY_TEST_CASES;
     }
 
     const selectedSectionIds = selectedSection && new Set(collectSectionAndDescendantIds(selectedSection));
     return apiTestCases.filter((testCase) => testCase.section_id != null && selectedSectionIds?.has(testCase.section_id));
-  }, [apiTestCases, selectedSection, selectedTestSuite]);
+  }, [apiTestCases, casesBySuite, selectedSection, selectedTestSuite, unresolvedSection]);
 
   const sortedTestCases = useMemo(() => {
     const field = manualOrder ? 'order_index' : sortField;
@@ -1153,7 +1166,7 @@ export function TestCases() {
 
   useEffect(() => {
     setSelectedTestCases([]);
-  }, [selectedTestSuite]);
+  }, [selectedTestSuite, unresolvedSection]);
 
   // Pagination logic using filtered data
   const totalPages = Math.ceil(filteredAndSortedTestCases.length / itemsPerPage);
@@ -1720,8 +1733,7 @@ export function TestCases() {
       });
 
       // Refresh the test cases list and sections
-      await loadTestCases();
-      await loadSections();
+      await Promise.all([loadTestCases(), loadSections()]);
     } catch (error) {
       console.error('Error creating test case:', error);
       toast({
@@ -2381,11 +2393,11 @@ export function TestCases() {
               {t('openTestSuiteToManageSections')}
             </Button>
           )}
-          <Button variant="outline" onClick={handleExportCSV}>
+          <Button variant="outline" onClick={handleExportCSV} disabled={unresolvedSection}>
             <Download className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {t('exportCSV')}
           </Button>
-          {canWrite && <Button variant="outline" onClick={handleImportClick} disabled={!currentTestSuiteId}>
+          {canWrite && <Button variant="outline" onClick={handleImportClick} disabled={!currentTestSuiteId || testCasesQuery.data === undefined}>
             <Upload className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {t('importCSV')}
           </Button>}
@@ -2395,7 +2407,7 @@ export function TestCases() {
             </Button>
           ) : sectionsFailed && !currentTestSuiteId ? (
             <Button variant="outline" onClick={loadSections}>{t('retry')}</Button>
-          ) : !currentTestSuiteId ? (
+          ) : unresolvedSection ? null : !currentTestSuiteId ? (
             <Dialog open={isSuiteDialogOpen} onOpenChange={setIsSuiteDialogOpen}>
               {canWrite && (
                 <DialogTrigger asChild>
@@ -3352,13 +3364,13 @@ export function TestCases() {
                           {suiteData.name}
                         </span>
                         <span className="shrink-0 text-[11px] font-medium text-gray-400">
-                          {t('testCasesCountSimple', { count: apiTestCases.filter((tc) => tc.test_suite_id === suiteId).length })}
+                          {t('testCasesCountSimple', { count: casesBySuite.get(suiteId)?.cases.length ?? 0 })}
                         </span>
                       </button>
                       <div className="ml-2 space-y-0.5 border-l border-gray-100 pl-2 rtl:border-l-0 rtl:border-r rtl:pl-0 rtl:pr-2 dark:border-gray-800">
                         {(() => {
                           const unsectionedValue = getUnsectionedSelectionValue(suiteId);
-                          const unsectionedCount = apiTestCases.filter((tc) => tc.test_suite_id === suiteId && !tc.section_id).length;
+                          const unsectionedCount = casesBySuite.get(suiteId)?.unsectioned.length ?? 0;
                           const unsectionedMatches = t('unsectioned').toLowerCase().includes(normalizedQuery);
                           const showUnsectioned = !normalizedQuery || suiteData.matchesSuite || unsectionedMatches;
 
@@ -3648,7 +3660,7 @@ export function TestCases() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {loading && paginatedTestCases.length === 0 && (
+                      {tableLoading && paginatedTestCases.length === 0 && (
                         Array.from({ length: 6 }).map((_, i) => (
                           <TableRow key={`skeleton-${i}`} className="hover:bg-transparent">
                             <TableCell className="py-3"><div className="h-4 w-4 animate-pulse rounded bg-gray-200 dark:bg-gray-700" /></TableCell>
@@ -3682,7 +3694,7 @@ export function TestCases() {
                           isRTL={isRTL}
                         />
                       ))}
-                       {!loading && testCasesQuery.isError && (
+                      {!tableLoading && testCasesQuery.isError && (
                         <TableRow>
                           <TableCell colSpan={8} className="h-40 text-center">
                             <p role="alert" className="mb-3 text-destructive">{getApiErrorMessage(testCasesQuery.error, t('failedToLoadData'))}</p>
@@ -3690,7 +3702,15 @@ export function TestCases() {
                           </TableCell>
                         </TableRow>
                       )}
-                      {!loading && !testCasesQuery.isError && paginatedTestCases.length === 0 && (() => {
+                      {!tableLoading && unresolvedSection && (
+                        <TableRow>
+                          <TableCell colSpan={8} className="h-40 text-center">
+                            <p role="alert" className="mb-3 text-destructive">{t(sectionsFailed ? 'failedToLoadTestSuites' : 'noSectionsFound')}</p>
+                            <Button variant="outline" onClick={() => handleScopeSelection('all')}>{t('allTestCases')}</Button>
+                          </TableCell>
+                        </TableRow>
+                      )}
+                      {!tableLoading && !unresolvedSection && !testCasesQuery.isError && paginatedTestCases.length === 0 && (() => {
                         const filtersActive =
                           searchQuery.trim() !== '' ||
                           filterType !== 'all' ||
@@ -3930,7 +3950,7 @@ export function TestCases() {
                 sectionId={importDestination.sectionId}
                 customFields={customFields}
                 sections={sections.filter((section) => section.test_suite_id === importDestination.suiteId)}
-                existingTestCases={apiTestCases.filter((testCase) => testCase.test_suite_id === importDestination.suiteId)}
+                existingTestCases={casesBySuite.get(importDestination.suiteId)?.cases ?? EMPTY_TEST_CASES}
                 onConfirm={async (validatedData, options) => {
                   importPending.current = true;
                   try {

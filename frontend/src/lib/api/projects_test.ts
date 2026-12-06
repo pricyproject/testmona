@@ -141,14 +141,14 @@ export const sectionsAPI = {
     const response = await api.delete(`/test-case-sections/${id}`);
     return response.data;
   },
-  getProjectSectionHierarchy: async (projectId: number) => {
+  getProjectSectionHierarchy: async (projectId: number, signal?: AbortSignal) => {
     const response = await api.get<{
       project_id: number;
       hierarchy: {
         test_suite: Pick<TestSuite, 'id' | 'project_seq' | 'name' | 'description'>;
         sections: import('@/components/SectionTree').SectionTreeNode[];
       }[];
-    }>(`/projects/${projectId}/sections/hierarchy`);
+    }>(`/projects/${projectId}/sections/hierarchy`, { signal });
     return response.data;
   },
   getByProject: async (projectId: number, skip = 0, limit = 500) => {
