@@ -27,16 +27,29 @@ import { WatchButton } from '@/components/WatchButton';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useToast } from '@/hooks/use-toast';
-import { api, customFieldsAPI, datasetsAPI, sectionsAPI, testCasesAPI, testSuitesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { api, customFieldsAPI, datasetsAPI, sectionsAPI, testCasesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { entityKey, entitySeq } from '@/lib/utils';
 import { loadProjectParameters, paramsToMap, referencedKeys, resolveParameters } from '@/utils/parameters';
 import { unescapeMarkdown } from '@/utils/markdown';
-import { CustomFieldDefinition, CustomFieldValue, Requirement, TestCase, TestSuite } from '@/types';
+import { CustomFieldDefinition, CustomFieldValue, Requirement, TestCase } from '@/types';
+import type { SectionTreeNode } from '@/components/SectionTree';
+import { useAuthStore } from '@/stores/authStore';
+import { normalizeRole, USER_ROLES } from '@/utils/roles';
 
 type SectionCrumb = { id: number; name: string };
 type CustomFieldDisplayRow = { field: CustomFieldDefinition | null; value: string; valueId?: number; fieldDefinitionId: number };
+type CaseDetail = TestCase & { project_id?: number | null; dataset_id?: number | null };
+
+function findSectionPath(nodes: SectionTreeNode[], sectionId: number): SectionCrumb[] | undefined {
+  for (const node of nodes) {
+    const crumb = { id: node.id, name: node.name };
+    if (node.id === sectionId) return [crumb];
+    const children = findSectionPath(node.subsections, sectionId);
+    if (children) return [crumb, ...children];
+  }
+}
 
 const SIDEBAR_VISIBLE_STORAGE_KEY = 'testCaseDetail.showSidebar';
 
@@ -61,22 +74,19 @@ export function TestCaseDetail() {
   // The URL carries the per-project sequence; resolve it to the global test-case id.
   const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
   const { canWrite } = useProjectPermissions(projectId != null ? Number(projectId) : null);
+  const role = normalizeRole(useAuthStore((state) => state.user?.role));
+  const canViewRevisions = role === USER_ROLES.ADMIN || role === USER_ROLES.MANAGER;
   const navigate = useNavigate();
-  const [testCase, setTestCase] = useState<TestCase | null>(null);
+  const [testCase, setTestCase] = useState<CaseDetail | null>(null);
   const [dataset, setDataset] = useState<TestDataset | null>(null);
   const [globalParams, setGlobalParams] = useState<GlobalParameter[]>([]);
-  const [testSuite, setTestSuite] = useState<TestSuite | null>(null);
+  const testSuite = testCase?.test_suite;
   const [section, setSection] = useState<{ name: string; path: SectionCrumb[] } | null>(null);
-  const [testSteps, setTestSteps] = useState<Array<{
-    step_number: number;
-    action: string;
-    expected_result: string;
-    step_type: string;
-  }>>([]);
   const [loading, setLoading] = useState(true);
   const [revisions, setRevisions] = useState<any[]>([]);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [testRunHistory, setTestRunHistory] = useState<any[]>([]);
+  const [executionHistoryStatus, setExecutionHistoryStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   const [showLinkedRequirements, setShowLinkedRequirements] = useState(true);
   const [linkedRequirements, setLinkedRequirements] = useState<Requirement[]>([]);
   const [linkedRequirementsLoading, setLinkedRequirementsLoading] = useState(false);
@@ -116,7 +126,7 @@ export function TestCaseDetail() {
     return parseIsMultistep((testCase as any).is_multistep);
   }, [testCase]);
 
-  const effectiveProjectId = projectId || testSuite?.project_id?.toString() || (testCase as any)?.project_id?.toString();
+  const effectiveProjectId = projectId || testSuite?.project_id?.toString() || testCase?.project_id?.toString();
 
   const navigateBack = () => {
     if (effectiveProjectId) {
@@ -128,8 +138,6 @@ export function TestCaseDetail() {
 
   const resetDetailState = () => {
     setTestCase(null);
-    setTestSuite(null);
-    setTestSteps([]);
     setSection(null);
     setRevisions([]);
     setTestRunHistory([]);
@@ -139,12 +147,15 @@ export function TestCaseDetail() {
 
   useEffect(() => {
     let isMounted = true;
+    const controller = new AbortController();
 
-    const fetchTestCaseAndSuite = async () => {
+    const fetchTestCase = async () => {
       if (tcIdLoading) return;  // wait for the seq -> id resolution
       setLoading(true);
       setIsValidatingProject(true);
       setWrongProject(false);
+      resetDetailState();
+      setExecutionHistoryStatus('loading');
 
       const testCaseId = resolvedTcId;
       if (!testCaseId || Number.isNaN(testCaseId)) {
@@ -155,37 +166,26 @@ export function TestCaseDetail() {
       }
 
       try {
-        const testCaseData = await testCasesAPI.getById(testCaseId, { includeLinkedRequirements: true });
-        let testSuiteData: TestSuite | null = null;
-
-        if (testCaseData.test_suite_id) {
-          try {
-            testSuiteData = await testSuitesAPI.getById(testCaseData.test_suite_id);
-          } catch (suiteError) {
-            console.error('Failed to fetch test suite:', suiteError);
-          }
-        }
+        const testCaseData: CaseDetail = await testCasesAPI.getById(testCaseId, {
+          includeLinkedRequirements: true,
+          signal: controller.signal,
+        });
+        if (!isMounted) return;
 
         // The seq resolver falls back to treating the URL number as a global id
         // when the project has no such sequence, so a case from another project
         // can come back here. Validate against the case's own project (and its
         // suite's, as a fallback) before rendering anything.
-        const owningProjectId = Number(
-          (testCaseData as any).project_id ?? testSuiteData?.project_id ?? NaN,
-        );
-        if (projectId && Number.isFinite(owningProjectId) && Number(projectId) !== owningProjectId) {
-          if (!isMounted) return;
-          resetDetailState();
+        const owningProjectId = testCaseData.test_suite?.project_id ?? testCaseData.project_id;
+        if (projectId && Number(projectId) !== owningProjectId) {
           setWrongProject(true);
           return;
         }
 
-        if (!isMounted) return;
         setTestCase(testCaseData);
-        setTestSuite(testSuiteData);
         setLinkedRequirements(Array.isArray(testCaseData.linked_requirements) ? testCaseData.linked_requirements : []);
 
-        const projectForCustomFields = Number(projectId || testSuiteData?.project_id || testCaseData.test_suite?.project_id || (testCaseData as any).project_id);
+        const projectForCustomFields = owningProjectId;
         if (projectForCustomFields && !Number.isNaN(projectForCustomFields)) {
           setCustomFieldsLoading(true);
           customFieldsAPI.getDefinitions(projectForCustomFields, 'test_case')
@@ -203,118 +203,51 @@ export function TestCaseDetail() {
           setCustomFields([]);
         }
 
-        const projectForSections = projectId || testSuiteData?.project_id || (testCaseData as any).project_id;
-        if (testCaseData.section_id && projectForSections) {
-          try {
-            const hierarchyData = await sectionsAPI.getProjectSectionHierarchy(Number(projectForSections));
-            const sectionsById = new Map<number, any>();
-
-            // The hierarchy nests suites as `{ test_suite, sections }` and each
-            // section's children under `subsections`. Walking `sections` at every
-            // level would index only the roots, so any case filed in a subsection
-            // would lose its breadcrumb.
-            const indexSections = (nodes: any[] | undefined) => {
-              if (!Array.isArray(nodes)) return;
-              for (const node of nodes) {
-                const nodeId = Number(node?.id);
-                if (!Number.isFinite(nodeId) || sectionsById.has(nodeId)) continue;
-                sectionsById.set(nodeId, node);
-                indexSections(node.subsections);
-              }
-            };
-
-            const flattenSections = (suiteBlocks: any[] | undefined) => {
-              if (!Array.isArray(suiteBlocks)) return;
-              for (const block of suiteBlocks) {
-                indexSections(block?.sections);
-              }
-            };
-
-            const findSectionPath = (sectionId: number): SectionCrumb[] => {
-              const visited = new Set<number>();
-              const path: SectionCrumb[] = [];
-              let cursor: number | null | undefined = sectionId;
-              while (cursor != null && Number.isFinite(Number(cursor))) {
-                const numericId = Number(cursor);
-                if (visited.has(numericId)) break; // cycle guard
-                visited.add(numericId);
-                const node = sectionsById.get(numericId);
-                if (!node) break;
-                path.unshift({ id: numericId, name: node.name });
-                cursor = node.parent_section_id ?? null;
-              }
-              return path;
-            };
-
-            flattenSections(hierarchyData?.hierarchy || []);
-            let sectionPath = findSectionPath(Number(testCaseData.section_id));
-
-            if (sectionPath.length === 0) {
-              try {
-                const sectionData = await sectionsAPI.getSectionDetails(testCaseData.section_id);
-                const actualSection = sectionData?.section || sectionData;
-                sectionPath = [
-                  ...(sectionData?.parent_section?.id ? [{ id: Number(sectionData.parent_section.id), name: sectionData.parent_section.name }] : []),
-                  ...(actualSection?.id ? [{ id: Number(actualSection.id), name: actualSection.name }] : []),
-                ];
-              } catch (sectionFallbackError) {
-                console.error('Failed to fetch section fallback details:', sectionFallbackError);
-              }
-            }
-
-            if (isMounted) {
-              setSection(sectionPath.length > 0 ? {
-                name: sectionPath.map((crumb) => crumb.name).join(' > '),
-                path: sectionPath,
-              } : null);
-            }
-          } catch (sectionError) {
-            console.error('Failed to fetch section details:', sectionError);
-            if (isMounted) setSection(null);
-          }
-        } else if (isMounted) {
-          setSection(null);
+        if (testCaseData.section) {
+          const { id, name } = testCaseData.section;
+          setSection({ name, path: [{ id, name }] });
+        }
+        const sectionId = testCaseData.section_id;
+        if (sectionId && owningProjectId) {
+          void sectionsAPI.getProjectSectionHierarchy(owningProjectId, controller.signal)
+            .then(({ hierarchy }) => {
+              if (!isMounted) return;
+              const suite = hierarchy.find(({ test_suite }) => test_suite.id === testCaseData.test_suite_id);
+              const path = suite && findSectionPath(suite.sections, sectionId);
+              if (path) setSection({ name: path.map((crumb) => crumb.name).join(' > '), path });
+            })
+            .catch((error: unknown) => {
+              if (isMounted) console.error('Failed to load section breadcrumb:', error);
+            });
         }
 
-        if (parseIsMultistep((testCaseData as any).is_multistep)) {
-          try {
-            const steps = await testCasesAPI.getSteps(testCaseId);
-            if (isMounted) setTestSteps(Array.isArray(steps) ? steps : []);
-          } catch (stepsError) {
-            console.error('Failed to fetch test steps:', stepsError);
-            if (isMounted) setTestSteps([]);
-          }
-        } else if (isMounted) {
-          setTestSteps([]);
+        setRevisionsLoading(canViewRevisions);
+        if (canViewRevisions) {
+          void api.get(`/test-cases/${testCaseId}/revisions`, { signal: controller.signal })
+            .then(({ data }) => {
+              if (isMounted) setRevisions(Array.isArray(data) ? data : []);
+            })
+            .catch((error: unknown) => {
+              if (isMounted) console.error('Failed to fetch revisions:', error);
+            })
+            .finally(() => {
+              if (isMounted) setRevisionsLoading(false);
+            });
         }
 
-        setRevisionsLoading(true);
-        api.get(`/test-cases/${testCaseId}/revisions`)
-          .then((response) => {
-            if (isMounted) setRevisions(Array.isArray(response.data) ? response.data : []);
-          })
-          .catch((revisionError) => {
-            // 403 is expected for non-admin/manager users; keep silent in that case.
-            if (revisionError?.response?.status !== 403) {
-              console.error('Failed to fetch revisions:', revisionError);
-            }
-            if (isMounted) setRevisions([]);
-          })
-          .finally(() => {
-            if (isMounted) setRevisionsLoading(false);
-          });
-
-        testCasesAPI.getExecutionHistory(testCaseId, 50)
+        void testCasesAPI.getExecutionHistory(testCaseId, 50)
           .then((historyData) => {
-            if (isMounted) setTestRunHistory(Array.isArray(historyData) ? historyData : []);
+            if (!isMounted) return;
+            setTestRunHistory(Array.isArray(historyData) ? historyData : []);
+            setExecutionHistoryStatus('ready');
           })
-          .catch((historyError) => {
-            console.error('Failed to fetch execution history:', historyError);
-            if (isMounted) setTestRunHistory([]);
+          .catch((error: unknown) => {
+            if (!isMounted) return;
+            console.error('Failed to fetch execution history:', error);
+            setExecutionHistoryStatus('error');
           });
       } catch (error) {
-        console.error('Failed to fetch test case:', error);
-        if (isMounted) resetDetailState();
+        if (isMounted) console.error('Failed to fetch test case:', error);
       } finally {
         if (isMounted) {
           setLoading(false);
@@ -323,17 +256,18 @@ export function TestCaseDetail() {
       }
     };
 
-    fetchTestCaseAndSuite();
+    void fetchTestCase();
 
     return () => {
       isMounted = false;
+      controller.abort();
     };
     // resetDetailState only closes over setters (stable), so it doesn't belong in deps.
 
-  }, [id, projectId, resolvedTcId, tcIdLoading]);
+  }, [id, projectId, resolvedTcId, tcIdLoading, canViewRevisions]);
 
   // Load the attached dataset (if any) for read-only display.
-  const attachedDatasetId = (testCase as any)?.dataset_id ?? null;
+  const attachedDatasetId = testCase?.dataset_id;
   useEffect(() => {
     if (!attachedDatasetId) {
       setDataset(null);
@@ -389,8 +323,9 @@ export function TestCaseDetail() {
         }));
 
     if (isMultistepCase) {
-      if (testSteps && testSteps.length > 0) return testSteps;
-      // Fall back to legacy free-text steps if the multistep load failed or returned empty.
+      if (testCase?.test_steps?.length) {
+        return [...testCase.test_steps].sort((left, right) => left.step_number - right.step_number);
+      }
       return parseLegacyText(testCase?.steps);
     }
 
@@ -399,7 +334,7 @@ export function TestCaseDetail() {
       parsed[parsed.length - 1].expected_result = testCase?.expected_result || '';
     }
     return parsed;
-  }, [isMultistepCase, testCase, testSteps]);
+  }, [isMultistepCase, testCase]);
 
   // Global parameters actually referenced by this case's text, paired with the
   // value they resolve to during a run.
@@ -651,9 +586,9 @@ export function TestCaseDetail() {
 
           <div className="grid gap-px bg-slate-200 dark:bg-slate-800 sm:grid-cols-2 lg:grid-cols-4">
             <MetricCard label={t('stepCount')} value={displaySteps.length.toString()} />
-            <MetricCard label={t('totalRuns')} value={uniqueRunCount.toString()} />
-            <MetricCard label={t('latestResult')} value={latestExecution ? formatStatusLabel(latestExecution.status, t('unknown')) : t('neverExecuted')} />
-            <MetricCard label={t('revisionCount')} value={revisions.length.toString()} />
+            <MetricCard label={t('totalRuns')} value={executionHistoryStatus === 'ready' ? uniqueRunCount.toString() : '—'} />
+            <MetricCard label={t('latestResult')} value={executionHistoryStatus !== 'ready' ? '—' : latestExecution ? formatStatusLabel(latestExecution.status, t('unknown')) : t('neverExecuted')} />
+            <MetricCard label={t('revisionCount')} value={canViewRevisions && !revisionsLoading ? revisions.length.toString() : '—'} />
           </div>
         </div>
 
@@ -772,9 +707,9 @@ export function TestCaseDetail() {
               </CardHeader>
               <CardContent className="pt-0">
                 {isMultistepCase ? (
-                  testSteps.length > 0 ? (
+                  displaySteps.length > 0 ? (
                     <div className="space-y-4">
-                      {testSteps.map((step) => (
+                      {displaySteps.map((step) => (
                         <div key={step.step_number} className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-800 dark:bg-slate-950/60">
                           <div className="mb-3 flex items-center justify-between gap-3">
                             <div className="flex items-center gap-2">
@@ -1011,12 +946,16 @@ export function TestCaseDetail() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-3 gap-2 text-center">
+                {executionHistoryStatus === 'ready' && <div className="grid grid-cols-3 gap-2 text-center">
                   <MiniStat label={t('totalRuns')} value={uniqueRunCount.toString()} />
                   <MiniStat label={t('totalExecutions')} value={testRunHistory.length.toString()} />
                   <MiniStat label={t('uniqueExecutors')} value={uniqueExecutors.toString()} />
-                </div>
-                {testRunHistory.length === 0 ? (
+                </div>}
+                {executionHistoryStatus === 'loading' ? (
+                  <p role="status" className="text-sm text-slate-500">{t('loading')}</p>
+                ) : executionHistoryStatus === 'error' ? (
+                  <p role="alert" className="text-sm text-destructive">{t('failedToLoadExecutionHistory')}</p>
+                ) : testRunHistory.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center text-sm text-slate-500 dark:border-slate-700">
                     {t('noExecutionHistory')}
                   </div>

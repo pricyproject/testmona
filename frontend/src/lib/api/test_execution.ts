@@ -66,13 +66,13 @@ export const testCasesAPI = {
     }
     return Array.from(all.values());
   },
-  getById: async (id: number, options: { includeLinkedRequirements?: boolean } = {}) => {
+  getById: async (id: number, options: { includeLinkedRequirements?: boolean; signal?: AbortSignal } = {}) => {
     const params = new URLSearchParams();
     if (options.includeLinkedRequirements !== undefined) {
       params.append('include_linked_requirements', String(options.includeLinkedRequirements));
     }
     const query = params.toString();
-    const response = await api.get(`/test-cases/${id}${query ? `?${query}` : ''}`);
+    const response = await api.get(`/test-cases/${id}${query ? `?${query}` : ''}`, { signal: options.signal });
     return response.data;
   },
   create: async (testCase: any) => {
