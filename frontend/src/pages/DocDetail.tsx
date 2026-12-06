@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRightLeft, BarChart3, Check, CheckCircle2, ClipboardCheck, Download, Eye, FileText, History, Link2, Loader2, MoreHorizontal, Pencil, RotateCcw, Share2, Sparkles, Trash2, Users, X } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -46,6 +46,7 @@ import {
 } from '@/hooks/queries/docDetail';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { parsePositiveIntegerParam } from '@/utils/validation';
+import { docDetailPath } from '@/lib/utils';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import type { Doc, DocRequirementLink, DocSpace, DocStats } from '@/types';
 
@@ -75,15 +76,6 @@ export function DocDetail({ initialTab = 'document' }: { initialTab?: DocTab }) 
   const { id: resolvedDocId, loading: docIdLoading } = useResolvedEntityId(projectId, 'docs', docId);
   const parsedDocId = projectId ? resolvedDocId : rawDocId;
   const parsedProjectId = parsePositiveIntegerParam(projectId);
-  const basePath = parsedProjectId ? `/projects/${parsedProjectId}/docs` : '/docs';
-  // Project docs are addressed by their per-project sequence in the URL; using the
-  // global id there can resolve to the wrong doc when it collides with another
-  // doc's project_seq (mirrors DocHub/DocEditor).
-  const docHref = useCallback(
-    (d: { id: number; project_seq?: number | null }) =>
-      `${basePath}/${parsedProjectId ? d.project_seq ?? d.id : d.id}`,
-    [basePath, parsedProjectId],
-  );
 
   // `/…/revisions` deep-links the revisions tab; other tabs ride a `?tab=` param
   // so navigating between them (which remounts this route) keeps the selection.
@@ -105,6 +97,8 @@ export function DocDetail({ initialTab = 'document' }: { initialTab?: DocTab }) 
   const docEnabled = !(projectId && docIdLoading) && !!parsedDocId;
   const docQuery = useDocDetail(parsedDocId, docEnabled);
   const doc: Doc | null = docQuery.data?.doc ?? null;
+  const docsProjectId = parsedProjectId ?? doc?.project_id;
+  const basePath = docsProjectId ? `/projects/${docsProjectId}/docs` : '/docs';
   const space: DocSpace | null = docQuery.data?.space ?? null;
   const links: DocRequirementLink[] = docQuery.data?.links ?? [];
   const stats: DocStats | null = docQuery.data?.stats ?? null;
@@ -204,9 +198,9 @@ export function DocDetail({ initialTab = 'document' }: { initialTab?: DocTab }) 
     // Canonical URL per tab: revisions has its own path; everything else lives on
     // the doc URL (document = bare, others via ?tab=) so deep-links and refreshes
     // land on the right tab.
-    if (next === 'revisions') navigate(`${docHref(doc)}/revisions`, { replace: true });
-    else if (next === 'document') navigate(docHref(doc), { replace: true });
-    else navigate(`${docHref(doc)}?tab=${next}`, { replace: true });
+    if (next === 'revisions') navigate(`${docDetailPath(doc)}/revisions`, { replace: true });
+    else if (next === 'document') navigate(docDetailPath(doc), { replace: true });
+    else navigate(`${docDetailPath(doc)}?tab=${next}`, { replace: true });
   };
 
   const handleDelete = async () => {
@@ -264,7 +258,7 @@ export function DocDetail({ initialTab = 'document' }: { initialTab?: DocTab }) 
             <span className="flex-1" />
             <WatchButton entityType="doc" entityId={doc.id} />
             {doc.can_edit && (
-              <Button size="sm" onClick={() => navigate(`${docHref(doc)}/edit`)}>
+              <Button size="sm" onClick={() => navigate(`${docDetailPath(doc)}/edit`)}>
                 <Pencil className={iconCls} />
                 {t('edit')}
               </Button>

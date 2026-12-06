@@ -1,5 +1,6 @@
 import type { Notification } from "@/types";
 import { api } from "@/lib/api";
+import { docDetailPath } from '@/lib/utils';
 
 const ENTITY_SECTIONS = new Map<string, string>([
   ['test_case', 'test-cases'],
@@ -28,9 +29,10 @@ export async function resolveEntityTarget(
   if (!section || !Number.isSafeInteger(id) || id <= 0) return null;
 
   const { data } = await api.get<EntityRouteData>(`/${section}/${id}`, { signal });
+  if (type === 'doc') return docDetailPath({ id, ...data });
   const projectId = data.project_id ?? data.test_suite?.project_id;
   if (projectId && data.project_seq) return `/projects/${projectId}/${section}/${data.project_seq}`;
-  if (type === 'doc' || type === 'test_case') return `/${section}/${id}`;
+  if (type === 'test_case') return `/${section}/${id}`;
   // Legacy records can lack a sequence. A global ID in a project URL can
   // collide with an unrelated record's sequence in that same project.
   return projectId ? `/projects/${projectId}/${section}` : null;

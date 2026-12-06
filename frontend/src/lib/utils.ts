@@ -18,6 +18,11 @@ export function entitySeq(item: SeqLike): number | undefined {
   return item.project_seq ?? item.id;
 }
 
+export function docDetailPath(doc: { id: number; project_id?: number | null; project_seq?: number | null }): string {
+  if (doc.project_id && doc.project_seq) return `/projects/${doc.project_id}/docs/${doc.project_seq}`;
+  return `/docs/${doc.id}`;
+}
+
 /** Build a display key like `TC-001` / `REQ-007` from a per-project sequence. */
 export function entityKey(prefix: string, item: SeqLike, pad = 3): string {
   const seq = entitySeq(item);

@@ -75,6 +75,7 @@ import { formatNumber } from '@/utils/datetime';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { TestCaseSearchBar, type SearchSuggestionGroup } from '@/components/TestCases/TestCaseSearchBar';
 import type { DocFacets, DocFolder, DocListItem, DocSpace, DocStatsOverview, DocStatus } from '@/types';
+import { docDetailPath } from '@/lib/utils';
 
 const PAGE_SIZE = 30;
 type ViewMode = 'grid' | 'table' | 'list';
@@ -671,7 +672,7 @@ export function DocHub() {
       const doc = await docsAPI.create({ title: newDocTitle.trim(), space_id: activeSpaceId, folder_id: activeFolderId, content_markdown: '' });
       setDocDialogOpen(false);
       setNewDocTitle('');
-      navigate(`${basePath}/${doc.project_seq ?? doc.id}/edit`);
+      navigate(`${docDetailPath(doc)}/edit`);
     } catch (e: unknown) {
       toast({ title: t('error'), description: getApiErrorMessage(e, t('docCreateFailed')), variant: 'destructive' });
     } finally {
@@ -784,7 +785,7 @@ export function DocHub() {
           <div className="mb-1 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => navigate(`${basePath}/${doc.project_seq ?? doc.id}`)}
+              onClick={() => navigate(docDetailPath(doc))}
               className="min-w-0 flex-1 truncate text-start text-sm font-medium hover:text-primary"
               dir="auto"
               title={doc.title}
@@ -795,7 +796,7 @@ export function DocHub() {
           </div>
           <button
             type="button"
-            onClick={() => navigate(`${basePath}/${doc.project_seq ?? doc.id}`)}
+            onClick={() => navigate(docDetailPath(doc))}
             className="block w-full truncate text-start text-xs text-muted-foreground hover:text-primary"
           >
             {doc.my_last_visited_at ? t('docVisitedTime', { time: formatRelative(doc.my_last_visited_at) }) : t(`docStatus_${doc.status}` as any)}
@@ -935,7 +936,7 @@ export function DocHub() {
                           <button
                             key={doc.id}
                             type="button"
-                            onClick={() => navigate(`${basePath}/${doc.project_seq ?? doc.id}`)}
+                            onClick={() => navigate(docDetailPath(doc))}
                             className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-muted"
                           >
                             <span className="min-w-0 flex-1 truncate text-sm" dir="auto">{doc.title}</span>
@@ -1484,7 +1485,7 @@ export function DocHub() {
                   {docs.map((d) => (
                     <tr
                       key={d.id}
-                      onClick={() => navigate(`${basePath}/${d.project_seq ?? d.id}`)}
+                      onClick={() => navigate(docDetailPath(d))}
                       className="cursor-pointer transition-colors hover:bg-muted/50"
                     >
                       <td className="px-3 py-2">
@@ -1520,7 +1521,7 @@ export function DocHub() {
                 <li key={d.id} className="flex items-center gap-2 px-3 py-2.5 transition-colors hover:bg-muted/50">
                   <button
                     type="button"
-                    onClick={() => navigate(`${basePath}/${d.project_seq ?? d.id}`)}
+                    onClick={() => navigate(docDetailPath(d))}
                     className="flex min-w-0 flex-1 items-center gap-3 text-start"
                   >
                     <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -1545,11 +1546,11 @@ export function DocHub() {
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => navigate(`${basePath}/${d.project_seq ?? d.id}`)}
+                    onClick={() => navigate(docDetailPath(d))}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault();
-                        navigate(`${basePath}/${d.project_seq ?? d.id}`);
+                        navigate(docDetailPath(d));
                       }
                     }}
                     className="flex h-full w-full flex-col rounded-2xl border border-border bg-card p-4 text-start shadow-sm transition-colors hover:border-primary/40 hover:bg-muted/30"

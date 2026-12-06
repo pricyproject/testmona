@@ -48,10 +48,8 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { docsAPI, getApiErrorMessage, projectAssignmentsAPI } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
-import { useProjectPermissions } from '@/hooks/useProjectPermissions';
-import { usePermissions } from '@/hooks/usePermissions';
 import { parsePositiveIntegerParam } from '@/utils/validation';
-import { cn } from '@/lib/utils';
+import { cn, docDetailPath } from '@/lib/utils';
 import type { Doc, DocDir, DocFolder, DocListItem, DocSpace, DocStatus } from '@/types';
 
 const STATUSES: DocStatus[] = ['draft', 'published', 'archived'];
@@ -88,22 +86,9 @@ export function DocEditor() {
   // Project docs carry the per-project sequence in the URL; the global /docs route uses the raw id.
   const { id: resolvedDocId, loading: docIdLoading } = useResolvedEntityId(projectId, 'docs', docId);
   const parsedDocId = projectId ? resolvedDocId : rawDocId;
-  const parsedProjectId = parsePositiveIntegerParam(projectId);
-  const { canWrite: projectCanWrite } = useProjectPermissions(parsedProjectId);
-  const { canWrite: globalCanWrite } = usePermissions();
-  const canWrite = projectId ? projectCanWrite : globalCanWrite;
-  const basePath = parsedProjectId ? `/projects/${parsedProjectId}/docs` : '/docs';
-  // Project docs are addressed by their per-project sequence in the URL; the global
-  // /docs route (and rows not yet numbered) fall back to the raw id. Using the global
-  // id inside a project URL leaks the PK and can resolve to the wrong doc when that id
-  // collides with another doc's project_seq.
-  const docHref = useCallback(
-    (d: { id: number; project_seq?: number | null }) =>
-      `${basePath}/${parsedProjectId ? d.project_seq ?? d.id : d.id}`,
-    [basePath, parsedProjectId],
-  );
-
   const [doc, setDoc] = useState<Doc | null>(null);
+  const canWrite = Boolean(doc?.can_edit);
+  const basePath = doc?.project_id ? `/projects/${doc.project_id}/docs` : '/docs';
   const [loading, setLoading] = useState(true);
   const [space, setSpace] = useState<DocSpace | null>(null);
   const [folders, setFolders] = useState<DocFolder[]>([]);
@@ -183,7 +168,7 @@ export function DocEditor() {
         if (cancelled) return;
         if (!data.can_edit) {
           toast({ title: t('readOnlyMode'), description: t('readOnlyNotice') });
-          navigate(docHref(data), { replace: true });
+          navigate(docDetailPath(data), { replace: true });
           return;
         }
         setDoc(data);
@@ -215,14 +200,17 @@ export function DocEditor() {
         setFolders(fl);
         setSpaceDocs(docs.filter((item) => item.id !== data.id));
         setHasLinkedRequirements(reqLinks.length > 0);
-      } catch {
+      } catch (error) {
+        if (cancelled) return;
+        console.error('Failed to load document editor:', error);
+        setDoc(null);
         toast({ title: t('error'), description: t('docLoadFailed'), variant: 'destructive' });
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [parsedDocId, docIdLoading, projectId, docHref, navigate, t, toast]);
+  }, [parsedDocId, docIdLoading, projectId, navigate, t, toast]);
 
   // Project members power @mention autocomplete (project docs only; global docs
   // have no member audience, matching the backend which never notifies on them).
@@ -393,7 +381,7 @@ export function DocEditor() {
     <div className="mx-auto w-full max-w-6xl px-4 py-6" dir={isRTL ? 'rtl' : 'ltr'}>
       {/* Toolbar */}
       <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Button variant="ghost" size="sm" onClick={() => navigate(docHref(doc))}>
+        <Button variant="ghost" size="sm" onClick={() => navigate(docDetailPath(doc))}>
           <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2 rotate-180' : 'mr-2'}`} />
           {t('back')}
         </Button>
@@ -463,7 +451,7 @@ export function DocEditor() {
               // for mention notifications (project docs only).
               ...members.map((m) => ({ id: `user:${m.user_id}`, label: m.username, group: 'people' as const })),
               // Links: navigable references to other docs/folders.
-              ...spaceDocs.map((item) => ({ id: `doc:${item.id}`, label: item.title, href: docHref(item), group: 'links' as const })),
+              ...spaceDocs.map((item) => ({ id: `doc:${item.id}`, label: item.title, href: docDetailPath(item), group: 'links' as const })),
               ...folders.map((folder) => ({ id: `folder:${folder.id}`, label: folder.name, href: `${basePath}?folder=${folder.id}`, group: 'links' as const })),
             ]}
           />
