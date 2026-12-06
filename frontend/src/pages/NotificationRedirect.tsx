@@ -4,6 +4,8 @@ import { Loader2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { resolveNotificationTarget } from '@/lib/notificationNavigation';
 import { useTranslation } from '@/hooks/useTranslation';
+import { parsePositiveQueryNumber } from '@/lib/urlState';
+import type { Notification } from '@/types';
 
 /**
  * Landing route for notification deep-links sent in emails / Slack (``/n/:id``).
@@ -19,36 +21,38 @@ export function NotificationRedirect() {
   const { t } = useTranslation();
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const fallback = (messageKey: string) => {
       navigate('/inbox', { replace: true, state: { notificationRedirectError: messageKey } });
     };
     const go = async () => {
-      const notificationId = Number(id);
-      if (!Number.isFinite(notificationId) || notificationId < 1) {
+      const notificationId = parsePositiveQueryNumber(id);
+      if (!notificationId) {
         fallback('notificationRedirectInvalid');
         return;
       }
       try {
-        const { data } = await api.get(`/notifications/${notificationId}`);
+        const { data } = await api.get<Notification>(`/notifications/${notificationId}`, { signal });
         try {
-          await api.put(`/notifications/${notificationId}`, { is_read: true });
-          window.dispatchEvent(new CustomEvent('notifications:refresh'));
-        } catch {
-          /* Best-effort mark-as-read; navigation still proceeds. */
+          await api.put(`/notifications/${notificationId}`, { is_read: true }, { signal });
+          if (!signal.aborted) window.dispatchEvent(new CustomEvent('notifications:refresh'));
+        } catch (error) {
+          if (!signal.aborted) console.warn('Failed to mark notification as read:', error);
         }
-        const target = await resolveNotificationTarget(data);
-        if (cancelled) return;
+        if (signal.aborted) return;
+        const target = await resolveNotificationTarget(data, signal);
+        if (signal.aborted) return;
         if (target) navigate(target, { replace: true });
         else fallback('notificationRedirectUnavailable');
-      } catch {
-        if (!cancelled) fallback('notificationRedirectUnavailable');
+      } catch (error) {
+        if (signal.aborted) return;
+        console.error('Failed to open notification:', error);
+        fallback('notificationRedirectUnavailable');
       }
     };
     void go();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [id, navigate]);
 
   return (

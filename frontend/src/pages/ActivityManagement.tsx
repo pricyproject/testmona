@@ -1,4 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useProjectStore } from '@/stores/projectStore';
+import { parsePositiveQueryNumber } from '@/lib/urlState';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -149,10 +152,20 @@ const ENTITY_ICONS: Record<EntityType, React.ReactNode> = {
 const ENTITY_TYPES = Object.keys(ENTITY_LABELS) as EntityType[];
 
 export function ActivityManagement() {
+  const [searchParams] = useSearchParams();
+  const projectId = parsePositiveQueryNumber(searchParams.get('project_id'));
+  return <ActivityLog key={projectId ?? 'all'} projectId={projectId} />;
+}
+
+function ActivityLog({ projectId }: { projectId?: number }) {
   const { t, isRTL } = useTranslation();
   const { formatDateTime: fmtDateTime } = useDateFormat();
+  const projectName = useProjectStore((state) =>
+    state.projects.find(({ id }) => id === projectId)?.name ??
+    (state.selectedProject?.id === projectId ? state.selectedProject?.name : undefined),
+  );
   const [auditTrails, setAuditTrails] = useState<AuditTrail[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [total, setTotal] = useState(0);
@@ -165,7 +178,7 @@ export function ActivityManagement() {
   const [detailDialogOpen, setDetailDialogOpen] = useState(false);
   const [limit, setLimit] = useState(50);
   const [offset, setOffset] = useState(0);
-  const requestIdRef = useRef(0);
+  const loadController = useRef<AbortController | null>(null);
 
   const getActionLabel = (action: AuditAction) => {
     const key = ACTION_LABELS[action];
@@ -187,10 +200,11 @@ export function ActivityManagement() {
   const baseFilters = useMemo((): AuditTrailFilters => ({
     limit,
     offset,
+    project_id: projectId,
     search: debouncedSearchQuery || undefined,
     action: selectedAction !== 'all' ? selectedAction : undefined,
     entity_type: selectedEntityType !== 'all' ? selectedEntityType : undefined
-  }), [limit, offset, debouncedSearchQuery, selectedAction, selectedEntityType]);
+  }), [limit, offset, projectId, debouncedSearchQuery, selectedAction, selectedEntityType]);
 
   const buildFilters = useCallback((overrides: AuditTrailFilters = {}): AuditTrailFilters => {
     const now = new Date();
@@ -216,16 +230,15 @@ export function ActivityManagement() {
   }, [searchQuery]);
 
   const loadAuditTrails = useCallback(async () => {
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     const activeFilters = buildFilters();
     setLoading(true);
     setLoadError('');
     try {
-      const response = await auditAPI.getAuditTrails(activeFilters);
-      if (requestId !== requestIdRef.current) {
-        return;
-      }
+      const response = await auditAPI.getAuditTrails(activeFilters, controller.signal);
+      if (controller.signal.aborted) return;
       if (response.total > 0 && activeFilters.offset !== undefined && activeFilters.limit && activeFilters.offset >= response.total) {
         setOffset(Math.floor((response.total - 1) / activeFilters.limit) * activeFilters.limit);
         return;
@@ -233,17 +246,13 @@ export function ActivityManagement() {
       setAuditTrails(response.items);
       setTotal(response.total);
     } catch (error) {
-      if (requestId !== requestIdRef.current) {
-        return;
-      }
+      if (controller.signal.aborted) return;
       console.error('Failed to load audit trails:', error);
       setAuditTrails([]);
       setTotal(0);
       setLoadError(getApiErrorMessage(error, t('failedToLoadAuditTrails')));
     } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false);
-      }
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [buildFilters, t]);
 
@@ -252,7 +261,10 @@ export function ActivityManagement() {
       loadAuditTrails();
     }, 0);
 
-    return () => window.clearTimeout(timeoutId);
+    return () => {
+      window.clearTimeout(timeoutId);
+      loadController.current?.abort();
+    };
   }, [loadAuditTrails]);
 
   const handleViewDetails = (auditTrail: AuditTrail) => {
@@ -386,7 +398,7 @@ export function ActivityManagement() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold">{t('activityManagement')}</h1>
           <p className="text-gray-600 dark:text-gray-400">{t('activityManagementDescription')}</p>
@@ -402,6 +414,15 @@ export function ActivityManagement() {
           </Button>
         </div>
       </div>
+
+      {projectId && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline">{t('viewingDataFor', { name: projectName ?? `#${projectId}` })}</Badge>
+          <Button asChild variant="ghost" size="sm">
+            <Link to="/activity-management">{t('allProjects')}</Link>
+          </Button>
+        </div>
+      )}
 
       {/* Filters */}
       <Card>

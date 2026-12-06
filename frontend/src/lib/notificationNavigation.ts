@@ -1,60 +1,55 @@
-import { Notification } from "@/types";
+import type { Notification } from "@/types";
 import { api } from "@/lib/api";
 
-/**
- * Resolve the in-app route a notification should open, performing whatever
- * lookups are needed to translate a related entity into a project-scoped URL.
- *
- * This is the single source of truth shared by the bell dropdown and the Work
- * Inbox page, so a notification deep-links the same way wherever it is opened.
- * Returns null when the notification has no navigable target.
- */
+const ENTITY_SECTIONS = new Map<string, string>([
+  ['test_case', 'test-cases'],
+  ['test_run', 'test-runs'],
+  ['test_suite', 'test-suites'],
+  ['defect', 'defects'],
+  ['test_plan', 'test-plans'],
+  ['requirement', 'requirements'],
+  ['milestone', 'milestones'],
+  ['doc', 'docs'],
+]);
+
+interface EntityRouteData {
+  project_id?: number | null;
+  project_seq?: number | null;
+  test_suite?: { project_id?: number | null } | null;
+}
+
+/** Translate a global database ID from an activity or notification into an in-app URL. */
+export async function resolveEntityTarget(
+  type: string,
+  id: number,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const section = ENTITY_SECTIONS.get(type);
+  if (!section || !Number.isSafeInteger(id) || id <= 0) return null;
+
+  const { data } = await api.get<EntityRouteData>(`/${section}/${id}`, { signal });
+  const projectId = data.project_id ?? data.test_suite?.project_id;
+  if (projectId && data.project_seq) return `/projects/${projectId}/${section}/${data.project_seq}`;
+  if (type === 'doc' || type === 'test_case') return `/${section}/${id}`;
+  // Legacy records can lack a sequence. A global ID in a project URL can
+  // collide with an unrelated record's sequence in that same project.
+  return projectId ? `/projects/${projectId}/${section}` : null;
+}
+
 export async function resolveNotificationTarget(
-  notification: Pick<Notification, "related_entity_type" | "related_entity_id">
+  notification: Pick<Notification, "related_entity_type" | "related_entity_id">,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const { related_entity_type: type, related_entity_id: id } = notification;
   if (!type || !id) return null;
 
-  switch (type) {
-    case "test_run": {
-      const { data } = await api.get(`/test-runs/${id}`);
-      return `/projects/${data.project_id}/test-runs/${id}`;
-    }
-    case "defect":
-    case "defect_change": {
-      const { data } = await api.get(`/defects/${id}`);
-      return data.project_id ? `/projects/${data.project_id}/defects/${id}` : `/defects/${id}`;
-    }
-    case "test_case":
-    case "test_case_change":
-      return `/test-cases/${id}`;
-    case "test_plan":
-    case "test_plan_change": {
-      const { data } = await api.get(`/test-plans/${id}`);
-      return data.project_id ? `/projects/${data.project_id}/test-plans/${id}` : `/test-plans/${id}`;
-    }
-    case "requirement": {
-      const { data } = await api.get(`/requirements/${id}`);
-      return `/projects/${data.project_id}/requirements/${data.project_seq ?? id}`;
-    }
-    case "requirement_change": {
-      // Watch alert: open the requirement with its version-history diff in view.
-      const { data } = await api.get(`/requirements/${id}`);
-      return `/projects/${data.project_id}/requirements/${data.project_seq ?? id}?compare=1`;
-    }
-    case "doc": {
-      const { data } = await api.get(`/docs/${id}`);
-      return data.project_id ? `/projects/${data.project_id}/docs/${id}` : `/docs/${id}`;
-    }
-    case "doc_change": {
-      // Watch alert: land on the revisions tab in diff mode.
-      const { data } = await api.get(`/docs/${id}`);
-      const base = data.project_id ? `/projects/${data.project_id}/docs/${id}` : `/docs/${id}`;
-      return `${base}/revisions?compare=1`;
-    }
-    default:
-      return null;
-  }
+  const isChange = type.endsWith('_change');
+  const entityType = isChange ? type.slice(0, -'_change'.length) : type;
+  const target = await resolveEntityTarget(entityType, id, signal);
+  if (!target || !isChange) return target;
+  if (entityType === 'doc') return `${target}/revisions?compare=1`;
+  if (entityType === 'requirement' && !target.endsWith('/requirements')) return `${target}?compare=1`;
+  return target;
 }
 
 /** Resolve and navigate to a notification's target. Returns true on success. */

@@ -1,4 +1,4 @@
-import { useEffect, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
@@ -15,6 +15,7 @@ import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { AuditAction, AuditTrail, EntityType } from '@/types';
 import { buildListUrl, type ListUrlStateInput } from '@/lib/urlState';
 import { isFeatureEnabled, type ProjectFeatureKey } from '@/lib/projectFeatures';
+import { resolveEntityTarget } from '@/lib/notificationNavigation';
 
 // Calm, cohesive icon-chip tones shared across stat cards and quick actions.
 // Soft tint in light mode, low-opacity fill in dark mode — reads modern and
@@ -224,91 +225,60 @@ export function Dashboard() {
   });
   const dashboardStats = statsQuery.data;
   const recentActivities = activityQuery.data?.items ?? [];
+  const activityNavigation = useRef<AbortController | null>(null);
+  const [openingActivity, setOpeningActivity] = useState<{ id: number; projectId?: number } | null>(null);
+  const activityLogPath = projectId ? `/activity-management?project_id=${projectId}` : '/activity-management';
 
   useEffect(() => {
     if (statsQuery.error) console.error('Failed to load dashboard statistics:', statsQuery.error);
     if (activityQuery.error) console.error('Failed to load recent activities:', activityQuery.error);
   }, [statsQuery.error, activityQuery.error]);
 
+  useEffect(() => () => activityNavigation.current?.abort(), [projectId]);
+
   const projectAction = (feature: ProjectFeatureKey, filters?: ListUrlStateInput) => {
     if (!selectedProject || !isFeatureEnabled(selectedProject.features, feature)) return undefined;
-    const section = feature.replaceAll('_', '-');
+    const section = feature.replace(/_/g, '-');
     const href = buildListUrl(`/projects/${selectedProject.id}/${section}`, { ...filters, source: 'dashboard' });
     return () => navigate(href);
   };
 
-  const handleActivityClick = (activity: AuditTrail) => {
-    // Account-level activities don't need a project context.
+  const handleActivityClick = async (activity: AuditTrail) => {
+    activityNavigation.current?.abort();
+    setOpeningActivity(null);
+
     if (activity.entity_type === 'user') {
       navigate('/settings');
       return;
     }
 
-    // There is no project-detail route; the projects list is the hub.
     if (activity.entity_type === 'project') {
       navigate('/projects');
       return;
     }
 
-    // Never context-switch into a different project while one is selected.
-    if (selectedProject && activity.project_id != null && selectedProject.id !== activity.project_id) {
+    if (activity.action === 'delete' || !activity.entity_id) {
+      navigate(activityLogPath);
       return;
     }
 
-    // Fall back to the selected project for activities without one (system
-    // events), otherwise send the user somewhere useful instead of a dead click.
-    const projectId = activity.project_id ?? selectedProject?.id;
-
-    if (!projectId) {
-      navigate('/activity-management');
-      return;
-    }
-
-    // Handle real audit trail data
-    switch (activity.entity_type) {
-      case 'test_case':
-        if (activity.entity_id) {
-          navigate(`/projects/${projectId}/test-cases/${activity.entity_id}`);
-        } else {
-          navigate(`/projects/${projectId}/test-cases`);
-        }
-        break;
-      case 'test_run':
-        if (activity.entity_id) {
-          navigate(`/projects/${projectId}/test-runs/${activity.entity_id}`);
-        } else {
-          navigate(`/projects/${projectId}/test-runs`);
-        }
-        break;
-      case 'test_suite':
-        if (activity.entity_id) {
-          navigate(`/projects/${projectId}/test-suites/${activity.entity_id}`);
-        } else {
-          navigate(`/projects/${projectId}/test-suites`);
-        }
-        break;
-      case 'requirement':
-        navigate(`/projects/${projectId}/requirements${activity.entity_id ? `/${activity.entity_id}` : ''}`);
-        break;
-      case 'defect':
-        navigate(`/projects/${projectId}/defects${activity.entity_id ? `/${activity.entity_id}` : ''}`);
-        break;
-      case 'test_plan':
-        navigate(`/projects/${projectId}/test-plans${activity.entity_id ? `/${activity.entity_id}` : ''}`);
-        break;
-      case 'milestone':
-        navigate(`/projects/${projectId}/milestones${activity.entity_id ? `/${activity.entity_id}` : ''}`);
-        break;
-      default:
-        // For other entity types, navigate to activity management
-        navigate('/activity-management');
-        break;
-    }
-  };
-  const handleActivityKeyDown = (event: KeyboardEvent<HTMLDivElement>, activity: AuditTrail) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      handleActivityClick(activity);
+    const controller = new AbortController();
+    activityNavigation.current = controller;
+    setOpeningActivity({ id: activity.id, projectId });
+    try {
+      const target = await resolveEntityTarget(activity.entity_type, activity.entity_id, controller.signal);
+      if (controller.signal.aborted) return;
+      const outsideProject = projectId && target?.startsWith('/projects/') && !target.startsWith(`/projects/${projectId}/`);
+      navigate(outsideProject ? activityLogPath : target ?? activityLogPath);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error('Failed to open dashboard activity:', error);
+      navigate(activityLogPath);
+    } finally {
+      if (activityNavigation.current === controller) {
+        activityNavigation.current = null;
+        if (!controller.signal.aborted) setOpeningActivity(null);
+      }
     }
   };
 
@@ -706,7 +676,7 @@ export function Dashboard() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => navigate('/activity-management')}
+                 onClick={() => navigate(activityLogPath)}
                 className="h-8 px-3 text-xs font-medium"
               >
                 <ExternalLink className={`h-3.5 w-3.5 ${isRTL ? 'ml-1.5' : 'mr-1.5'}`} />
@@ -737,32 +707,31 @@ export function Dashboard() {
               </div>
             ) : (
               <div className="divide-y divide-gray-100 dark:divide-gray-800">
-                {recentActivities.map((activity, index) => (
-                  <div
-                    key={activity.id || index}
-                    role="button"
-                    tabIndex={0}
-                    className="flex items-center gap-3 p-4 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer transition-all duration-150 group focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => handleActivityClick(activity)}
-                    onKeyDown={(event) => handleActivityKeyDown(event, activity)}
+                {recentActivities.map((activity) => (
+                  <button
+                    key={activity.id}
+                    type="button"
+                    aria-busy={openingActivity?.id === activity.id && openingActivity.projectId === projectId}
+                    className="group flex w-full cursor-pointer items-center gap-3 p-4 text-start transition-colors duration-150 hover:bg-gray-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring aria-busy:opacity-60 dark:hover:bg-gray-800/50"
+                    onClick={() => void handleActivityClick(activity)}
                   >
-                    <div className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center bg-gray-100 dark:bg-gray-800 group-hover:scale-105 transition-transform">
+                    <span className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center bg-gray-100 dark:bg-gray-800 group-hover:scale-105 transition-transform">
                       <ActivityIcon activity={activity} />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm text-gray-900 dark:text-white font-medium leading-snug">
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm text-gray-900 dark:text-white font-medium leading-snug">
                         <span>{formatActivityToken(activity.action, t) || t('unknown')}</span>
                         {activity.entity_type && <span className="text-gray-600 dark:text-gray-400 font-normal"> {formatEntityLabel(activity.entity_type, t)}</span>}
                         {activity.description && <span className="text-gray-600 dark:text-gray-400 font-normal">: {formatActivityDescription(activity.description, t)}</span>}
-                      </p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      </span>
+                      <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
                         {formatDateTime(activity.created_at) || t('unknownTime')}
-                      </p>
-                    </div>
-                    <div className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                      </span>
+                    </span>
+                    <span className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
                       <ExternalLink className="h-4 w-4 text-gray-400 dark:text-gray-500" />
-                    </div>
-                  </div>
+                    </span>
+                  </button>
                 ))}
               </div>
             )}
