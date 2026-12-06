@@ -3686,6 +3686,7 @@ export const ar = {
   unknownSuite: 'مجموعة غير معروفة',
   refreshTestCases: 'تحديث حالات الاختبار',
   scopedToUnsectioned: 'يتم عرض حالات الاختبار التي لا تنتمي إلى أي قسم.',
+  sectionUnavailable: 'هذا القسم غير متاح. امسح التحديد أو اختر قسمًا آخر.',
   failedToLoadEnums: 'تعذر تحميل تعريفات الأولوية وأنواع الاختبار من الخادم.',
   sectionsManagedInTestSuites: 'تتم إدارة الأقسام داخل مجموعة الاختبارات الخاصة بها. افتح المجموعة لإضافة الأقسام أو تعديلها أو إعادة ترتيبها.',
   openTestSuiteToManageSections: 'فتح مجموعة الاختبارات',

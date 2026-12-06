@@ -3660,6 +3660,7 @@ export const fa = {
   unknownSuite: 'مجموعه ناشناخته',
   refreshTestCases: 'به‌روزرسانی موارد آزمون',
   scopedToUnsectioned: 'نمایش موارد آزمون که هیچ بخشی ندارند.',
+  sectionUnavailable: 'این بخش در دسترس نیست. انتخاب را پاک کنید یا بخش دیگری را انتخاب کنید.',
   failedToLoadEnums: 'بارگیری تعاریف اولویت و نوع آزمون از سرور ناموفق بود.',
   sectionsManagedInTestSuites: 'بخش‌ها داخل مجموعه آزمون مدیریت می‌شوند. برای افزودن، ویرایش یا مرتب‌سازی بخش‌ها، مجموعه را باز کنید.',
   openTestSuiteToManageSections: 'بازکردن مجموعه آزمون',

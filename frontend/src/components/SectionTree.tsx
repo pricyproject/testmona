@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   closestCenter,
   DndContext,
@@ -7,7 +7,7 @@ import {
   DragStartEvent,
   KeyboardSensor,
   PointerSensor,
-  TouchSensor,
+  pointerWithin,
   useDraggable,
   useDroppable,
   useSensor,
@@ -54,11 +54,11 @@ interface SectionTreeProps {
   onToggle: (id: number) => void;
   onSelect: (id: number | null) => void;
   onEdit: (section: SectionTreeNode) => void;
-  onDelete: (section: SectionTreeNode) => void;
+  onDelete?: (section: SectionTreeNode) => void;
   onAddChild: (section: SectionTreeNode) => void;
   onMove: (sectionId: number, newParentId: number | null) => void | Promise<void>;
   onInvalidMove?: (message: string) => void;
-  /** Hides section mutation affordances (add/edit/delete/drag) for read-only viewers. */
+  /** Hides section editing and dragging for read-only viewers. */
   readOnly?: boolean;
 }
 
@@ -106,9 +106,8 @@ export function SectionTree({
 }: SectionTreeProps) {
   const { t } = useTranslation();
   const sensors = useSensors(
-    useSensor(PointerSensor),
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor),
-    useSensor(TouchSensor),
   );
   const [activeDragId, setActiveDragId] = useState<number | null>(null);
   const [draggedNode, setDraggedNode] = useState<SectionTreeNode | null>(null);
@@ -119,15 +118,18 @@ export function SectionTree({
     setDraggedNode(findNode(sections, id));
   };
 
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event;
+  const clearDrag = () => {
     setActiveDragId(null);
     setDraggedNode(null);
-    if (!over || !active) return;
+  };
+
+  const handleDragEnd = async ({ active, over }: DragEndEvent) => {
+    clearDrag();
+    if (!over || readOnly) return;
 
     const draggedId = Number(active.id);
     const dropTargetId = String(over.id);
-    if (String(draggedId) === dropTargetId) return;
+    if (`section-${draggedId}` === dropTargetId) return;
 
     const dragged = findNode(sections, draggedId);
     if (!dragged) return;
@@ -162,9 +164,15 @@ export function SectionTree({
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={closestCenter}
+      collisionDetection={(args) => {
+        if (!args.pointerCoordinates) return closestCenter(args);
+        const collisions = pointerWithin(args);
+        const sectionHits = collisions.filter(({ id }) => String(id).startsWith('section-'));
+        return sectionHits.length ? sectionHits : collisions;
+      }}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
+      onDragCancel={clearDrag}
     >
       <SuiteRootDropZone
         suiteId={suiteId}
@@ -238,7 +246,7 @@ function SuiteRootDropZone({
           : 'border-dashed border-border/60'
       }`}
     >
-      {isOver && isDragging && hint && (
+      {isDragging && hint && (
         <p className="px-3 py-1.5 text-center text-xs font-medium text-blue-600 dark:text-blue-400">
           {hint}
         </p>
@@ -277,7 +285,7 @@ function SectionTreeNodeView({
   onToggle: (id: number) => void;
   onSelect: (id: number | null) => void;
   onEdit: (section: SectionTreeNode) => void;
-  onDelete: (section: SectionTreeNode) => void;
+  onDelete?: (section: SectionTreeNode) => void;
   onAddChild: (section: SectionTreeNode) => void;
   readOnly?: boolean;
 }) {
@@ -298,6 +306,10 @@ function SectionTreeNodeView({
     data: { type: 'section', sectionId: section.id, testSuiteId: section.test_suite_id },
     disabled: readOnly,
   });
+  const setRowRef = useCallback((row: HTMLDivElement | null) => {
+    setDroppableRef(row);
+    setDraggableRef(row);
+  }, [setDroppableRef, setDraggableRef]);
 
   const transformStyle = useMemo(
     () =>
@@ -313,9 +325,9 @@ function SectionTreeNodeView({
   const isSelected = selectedId === section.id;
 
   return (
-    <div ref={setDroppableRef} className="select-none">
+    <div className="select-none">
       <div
-        ref={setDraggableRef}
+        ref={setRowRef}
         style={{ ...transformStyle, paddingInlineStart: `${level * 20 + 8}px` }}
         className={`group flex items-center gap-2 rounded-md py-1.5 pe-2 transition-colors ${
           isSelected ? 'bg-accent border-s-4 border-blue-500' : 'hover:bg-accent/60'
@@ -325,7 +337,7 @@ function SectionTreeNodeView({
         <button
           type="button"
           aria-label={t('dragSectionToMove')}
-          className="cursor-grab text-muted-foreground active:cursor-grabbing"
+          className="touch-none cursor-grab text-muted-foreground active:cursor-grabbing"
           {...attributes}
           {...listeners}
         >
@@ -333,22 +345,20 @@ function SectionTreeNodeView({
         </button>
         )}
 
-        <Button
+        {hasSubsections ? <Button
           type="button"
           variant="ghost"
           size="sm"
           className="h-6 w-6 p-0"
+          aria-label={t(isExpanded ? 'collapse' : 'expand')}
+          aria-expanded={isExpanded}
           onClick={(e) => {
             e.stopPropagation();
             onToggle(section.id);
           }}
         >
-          {hasSubsections ? (
-            isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />
-          ) : (
-            <span className="h-4 w-4" />
-          )}
-        </Button>
+          {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4 rtl:rotate-180" />}
+        </Button> : <span className="w-6 shrink-0" />}
 
         {hasSubsections ? (
           isExpanded ? (
@@ -363,6 +373,7 @@ function SectionTreeNodeView({
         <button
           type="button"
           className="flex min-w-0 flex-1 items-center gap-2 text-start"
+          aria-pressed={isSelected}
           onClick={() => onSelect(isSelected ? null : section.id)}
         >
           <span className="truncate font-medium">{section.name}</span>
@@ -385,8 +396,9 @@ function SectionTreeNodeView({
         </button>
 
         {/* Actions: always visible on touch (no hover available); fade in on hover on md+. */}
-        {!readOnly && (
+        {(!readOnly || onDelete) && (
         <div className="flex items-center gap-1 opacity-100 transition-opacity md:opacity-40 md:group-hover:opacity-100">
+          {!readOnly && <>
           <Button
             type="button"
             variant="ghost"
@@ -415,7 +427,8 @@ function SectionTreeNodeView({
           >
             <Edit className="h-3.5 w-3.5" />
           </Button>
-          <Button
+          </>}
+          {onDelete && <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -428,13 +441,13 @@ function SectionTreeNodeView({
             title={t('deleteSection')}
           >
             <Trash2 className="h-3.5 w-3.5" />
-          </Button>
+          </Button>}
         </div>
         )}
       </div>
 
       {hasSubsections && isExpanded && (
-        <div className="ms-6 border-l-2 border-border/60">
+        <div className="ms-6 border-s-2 border-border/60">
           {section.subsections.map((child) => (
             <SectionTreeNodeView
               key={child.id}

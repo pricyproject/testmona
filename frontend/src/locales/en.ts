@@ -3838,6 +3838,7 @@ export const en = {
   unknownSuite: 'Unknown suite',
   refreshTestCases: 'Refresh test cases',
   scopedToUnsectioned: 'Showing test cases that have no section.',
+  sectionUnavailable: 'This section is unavailable. Clear the selection or choose another section.',
   failedToLoadEnums: 'Failed to load priority and test-type definitions from the server.',
   sectionsManagedInTestSuites: 'Sections are managed inside their test suite. Open the suite to add, edit, or reorder sections.',
   openTestSuiteToManageSections: 'Open test suite',

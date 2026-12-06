@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import {
   AlertCircle,
   AlertTriangle,
@@ -50,8 +52,9 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { sectionsAPI, testCasesAPI, testSuitesAPI } from '@/lib/api';
-import { useTestSuiteDetail, useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
+import { getApiErrorMessage, importExportAPI, sectionsAPI, testCasesAPI, testSuitesAPI } from '@/lib/api';
+import { testSuiteDetailKeys, useTestSuiteDetail, useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
+import { invalidateSuiteProjectData } from '@/hooks/queries/testSuites';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { TestCase, TestSuite } from '@/types';
@@ -67,28 +70,14 @@ const TEST_CASE_STATUSES = ['active', 'inactive', 'archived'] as const;
 const TEST_CASE_PRIORITIES = ['critical', 'high', 'medium', 'low'] as const;
 const SUITE_STATUSES = ['active', 'inactive', 'archived'] as const;
 
-const normalizeTestCasesResponse = (data: unknown): TestCase[] => {
-  if (Array.isArray(data)) return data as TestCase[];
-  if (data && typeof data === 'object') {
-    const maybeItems = (data as { items?: unknown }).items;
-    if (Array.isArray(maybeItems)) return maybeItems as TestCase[];
-    const maybeData = (data as { data?: unknown }).data;
-    if (Array.isArray(maybeData)) return maybeData as TestCase[];
-  }
-  return [];
-};
+const EMPTY_CASES: TestCase[] = [];
+const EMPTY_SECTIONS: SectionTreeNode[] = [];
 
 const sanitizeFileName = (value: string): string =>
   value
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80) || 'test-suite';
-
-const escapeCsvCell = (value: string | null | undefined): string => {
-  const str = String(value ?? '');
-  // RFC 4180: wrap in quotes and double any quote inside the value.
-  return `"${str.replace(/"/g, '""')}"`;
-};
 
 type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline';
 
@@ -202,7 +191,12 @@ function UnsectionedNode({
 
 export function TestSuiteDetail() {
   const { projectId, id } = useParams<{ projectId: string; id: string }>();
+  return <ProjectSuiteDetail key={`${projectId}/${id}`} projectId={projectId} id={id} />;
+}
+
+function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const { toast } = useToast();
   const { t, isRTL } = useTranslation();
@@ -211,27 +205,21 @@ export function TestSuiteDetail() {
   const numericProjectId = useMemo(() => {
     if (!projectId) return null;
     const parsed = Number(projectId);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   }, [projectId]);
 
   // The URL carries the per-project sequence; resolve it to the global suite id.
   const { id: numericSuiteId, loading: suiteIdLoading } = useResolvedEntityId(projectId, 'test-suites', id);
-  const { canWrite } = useProjectPermissions(projectId != null ? Number(projectId) : null);
+  const { canWrite, canDelete } = useProjectPermissions(numericProjectId);
 
   // Runs live in their own module. The API lets a suite create a run while either
   // module is on, but the run page is guarded by `test_runs`, so hide the action
   // when that module is off rather than sending the user to a disabled page.
   const { projects, selectedProject } = useProjectStore();
-  const testRunsEnabled = useMemo(() => {
-    const pid = Number(projectId);
-    const project = projects.find((p) => p.id === pid)
-      ?? (selectedProject?.id === pid ? selectedProject : null);
-    return isFeatureEnabled(project?.features, 'test_runs');
-  }, [projectId, projects, selectedProject]);
-
-  const [testSuite, setTestSuite] = useState<TestSuite | null>(null);
-  const [testCases, setTestCases] = useState<TestCase[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const project = projects.find((p) => p.id === numericProjectId)
+    ?? (selectedProject?.id === numericProjectId ? selectedProject : null);
+  const testRunsEnabled = isFeatureEnabled(project?.features, 'test_runs');
+  const testCasesEnabled = isFeatureEnabled(project?.features, 'test_cases');
 
   // Edit dialog state
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -249,7 +237,7 @@ export function TestSuiteDetail() {
 
   // Delete dialogs
   const [showDeleteSuiteDialog, setShowDeleteSuiteDialog] = useState(false);
-  const [showBulkDeleteDialog, setShowBulkDeleteDialog] = useState(false);
+  const [bulkDeleteTargets, setBulkDeleteTargets] = useState<number[]>([]);
 
   // Filters / pagination
   const [searchInput, setSearchInput] = useState('');
@@ -262,7 +250,6 @@ export function TestSuiteDetail() {
   const [selectedTestCases, setSelectedTestCases] = useState<number[]>([]);
 
   // Sections (folded in from former SectionManagement page)
-  const [sections, setSections] = useState<SectionTreeNode[]>([]);
   const [expandedSections, setExpandedSections] = useState<Set<number>>(new Set());
   const [isSectionFormOpen, setIsSectionFormOpen] = useState(false);
   const [editingSection, setEditingSection] = useState<SectionTreeNode | null>(null);
@@ -277,6 +264,7 @@ export function TestSuiteDetail() {
     name: string;
   } | null>(null);
   const [isDeletingSection, setIsDeletingSection] = useState(false);
+  const [isMovingSection, setIsMovingSection] = useState(false);
 
   // URL-driven selection so deep-links keep working after the section page was folded in.
   // 'unsectioned' is a virtual selection that scopes the test-case list to cases without
@@ -288,7 +276,7 @@ export function TestSuiteDetail() {
     if (!raw) return null;
     if (raw === 'unsectioned') return 'unsectioned';
     const parsed = Number(raw);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   }, [searchParams]);
 
   const selectedSectionId = typeof selectedSection === 'number' ? selectedSection : null;
@@ -328,65 +316,24 @@ export function TestSuiteDetail() {
 
   const detailEnabled = !suiteIdLoading && !!numericSuiteId && !!numericProjectId;
   const detailQuery = useTestSuiteDetail(numericProjectId, numericSuiteId, detailEnabled);
-  const sectionsQuery = useTestSuiteSections(numericProjectId, numericSuiteId, !!numericProjectId && !!numericSuiteId);
-
-  // Fetch via react-query, then seed local state so the page's existing
-  // optimistic mutations (inline edit + rollback, bulk-delete filtering) keep
-  // working unchanged. Manual reloads below become query refetches.
-  const loadTestSuite = useCallback(() => detailQuery.refetch(), [detailQuery]);
-  const loadSections = useCallback(() => sectionsQuery.refetch(), [sectionsQuery]);
-
-  useEffect(() => {
-    if (detailQuery.data) {
-      setTestSuite(detailQuery.data.suite);
-      setTestCases(normalizeTestCasesResponse(detailQuery.data.testCasesRaw));
-    }
-  }, [detailQuery.data]);
-
-  useEffect(() => {
-    if (suiteIdLoading) return;
-    if (!numericSuiteId || !numericProjectId) {
-      setError(t('testSuiteNotFound') || 'Invalid suite or project ID');
-      return;
-    }
-    if (detailQuery.isError) {
-      const status = (detailQuery.error as any)?.response?.status;
-      if (status === 404) setError(t('testSuiteNotFound'));
-      else if (status === 403) setError(t('permissionDeniedViewTestSuite'));
-      else if (status === 401) setError(t('authenticationRequired') || t('failedToLoadTestSuiteDetail'));
-      else setError(t('failedToLoadTestSuiteDetail'));
-    } else if (detailQuery.isSuccess) {
-      setError(null);
-    }
-  }, [suiteIdLoading, numericSuiteId, numericProjectId, detailQuery.status, detailQuery.isError, detailQuery.isSuccess, detailQuery.error, t]);
-
-  // While the URL sequence is still being resolved the suite id is NaN, so the
-  // detail query is not enabled yet — count the resolver itself as loading,
-  // otherwise the page flashes "not found" on every deep link.
+  const testSuite = detailQuery.data?.suite;
+  const testCases = detailQuery.data?.testCases ?? EMPTY_CASES;
+  const detailKey = testSuiteDetailKeys.detail(numericProjectId, numericSuiteId);
+  const sectionsQuery = useTestSuiteSections(numericProjectId, numericSuiteId, !!testSuite);
+  const sections = sectionsQuery.data ?? EMPTY_SECTIONS;
+  const refreshProjectData = () => invalidateSuiteProjectData(queryClient, numericProjectId);
   const loading = suiteIdLoading || (detailEnabled && detailQuery.isLoading);
-
-  const [sectionsError, setSectionsError] = useState<string | null>(null);
+  const status = isAxiosError(detailQuery.error) ? detailQuery.error.response?.status : undefined;
+  const error = !detailQuery.isError ? null
+    : status === 404 ? t('testSuiteNotFound')
+    : status === 403 ? t('permissionDeniedViewTestSuite')
+    : status === 401 ? t('authenticationRequired')
+    : t('failedToLoadTestSuiteDetail');
   const sectionsLoading = sectionsQuery.isFetching;
-
-  useEffect(() => {
-    if (sectionsQuery.data) {
-      setSections(sectionsQuery.data);
-    }
-  }, [sectionsQuery.data]);
-
-  useEffect(() => {
-    if (sectionsQuery.isError) {
-      const status = (sectionsQuery.error as any)?.response?.status;
-      const message =
-        status === 403
-          ? t('permissionDeniedViewSections') || t('failedToSaveSection')
-          : t('failedToLoadSections') || t('failedToSaveSection');
-      setSectionsError(message);
-      setSections([]);
-    } else if (sectionsQuery.isSuccess) {
-      setSectionsError(null);
-    }
-  }, [sectionsQuery.status, sectionsQuery.isError, sectionsQuery.isSuccess, sectionsQuery.error, t]);
+  const sectionsError = sectionsQuery.isError
+    ? t(isAxiosError(sectionsQuery.error) && sectionsQuery.error.response?.status === 403
+      ? 'permissionDeniedViewSections' : 'failedToLoadSections')
+    : null;
 
   // Auto-expand the path to the selected section so it's visible on load / deep-link.
   useEffect(() => {
@@ -418,6 +365,7 @@ export function TestSuiteDetail() {
     if (!node) return null;
     return { node, ids: collectSectionDescendantIds(node) };
   }, [sections, selectedSectionId]);
+  const unresolvedSection = searchParams.has('section') && !isUnsectionedSelected && !selectedSectionScope;
 
   // Recursive (own + descendants) count per section — for the "(N total)" suffix on
   // non-leaf rows so you can see branch size without expanding every level.
@@ -466,7 +414,7 @@ export function TestSuiteDetail() {
     const ids: number[] = [];
     const walk = (nodes: SectionTreeNode[]) => {
       nodes.forEach((n) => {
-        ids.push(n.id);
+        if (n.subsections.length > 0) ids.push(n.id);
         walk(n.subsections || []);
       });
     };
@@ -488,6 +436,7 @@ export function TestSuiteDetail() {
   }, [allSectionIds]);
 
   const filteredTestCases = useMemo(() => {
+    if (unresolvedSection) return EMPTY_CASES;
     let filtered = testCases;
     if (isUnsectionedSelected) {
       filtered = filtered.filter((tc) => !tc.section_id);
@@ -520,6 +469,7 @@ export function TestSuiteDetail() {
     priorityFilter,
     selectedSectionScope,
     isUnsectionedSelected,
+    unresolvedSection,
   ]);
 
   // Keep the selection scoped to what's actually visible. Without this, cases
@@ -539,7 +489,9 @@ export function TestSuiteDetail() {
   const parentSectionOptions = useMemo(() => {
     const flat = flattenSectionTree(sections);
     if (!editingSection) return flat;
-    const blocked = collectSectionDescendantIds(editingSection);
+    const latest = findSectionInTree(sections, editingSection.id);
+    if (!latest) return [];
+    const blocked = collectSectionDescendantIds(latest);
     return flat.filter((opt) => !blocked.has(opt.id));
   }, [sections, editingSection]);
 
@@ -575,7 +527,7 @@ export function TestSuiteDetail() {
   }, []);
 
   const openEditDialog = () => {
-    if (!testSuite) return;
+    if (!canWrite || !testSuite) return;
     setEditForm({
       name: testSuite.name,
       description: testSuite.description || '',
@@ -586,7 +538,7 @@ export function TestSuiteDetail() {
   };
 
   const handleSaveEdit = async () => {
-    if (!canWrite || !testSuite) return;
+    if (!canWrite || !testSuite || isUpdating) return;
     const trimmedName = editForm.name.trim();
     if (!trimmedName) {
       setEditError(t('testSuiteNameRequired'));
@@ -602,36 +554,21 @@ export function TestSuiteDetail() {
       return;
     }
 
-    const original = testSuite;
     setIsUpdating(true);
     setEditError(null);
-    // Optimistic update for snappy feel; reverted on failure.
-    setTestSuite({
-      ...testSuite,
-      name: trimmedName,
-      description: trimmedDescription || undefined,
-      status: editForm.status,
-    });
     try {
       const updated = await testSuitesAPI.update(testSuite.id, {
         name: trimmedName,
         description: trimmedDescription || null,
         status: editForm.status,
       });
-      setTestSuite(updated);
+      await queryClient.cancelQueries({ queryKey: detailKey });
+      queryClient.setQueryData<typeof detailQuery.data>(detailKey, (current) => current && { ...current, suite: updated });
       setIsEditDialogOpen(false);
       toast({ title: t('success'), description: t('testSuiteUpdatedSuccessfully') });
-    } catch (err: any) {
-      setTestSuite(original);
-      const detail = err?.response?.data?.detail;
-      const apiMsg = typeof detail === 'string' ? detail : null;
-      const status = err?.response?.status;
-      const message =
-        status === 403
-          ? apiMsg || t('failedToUpdateTestSuite')
-          : status === 404
-          ? t('testSuiteNotFound')
-          : apiMsg || t('failedToUpdateTestSuite');
+      void refreshProjectData();
+    } catch (err: unknown) {
+      const message = getApiErrorMessage(err, t('failedToUpdateTestSuite'));
       setEditError(message);
       toast({ title: t('error'), description: message, variant: 'destructive' });
     } finally {
@@ -640,26 +577,24 @@ export function TestSuiteDetail() {
   };
 
   const handleRunTestSuite = async () => {
-    if (!canWrite || !testSuite || !numericProjectId) return;
+    if (!canWrite || !testRunsEnabled || !testSuite || !numericProjectId || isCreatingRun) return;
     if (testCases.length === 0) {
       toast({ title: t('noData'), description: t('noTestCasesInSuite'), variant: 'destructive' });
       return;
     }
     setIsCreatingRun(true);
     try {
-      // TestSuiteRunCreate accepts only: name, description, priority, assigned_to,
-      // estimated_duration — priority defaults server-side, so it isn't sent.
+      const date = formatDate(new Date());
+      const nameLength = 255 - Array.from(t('testRunName', { name: '', date })).length;
       const newTestRun = await testSuitesAPI.createRun(testSuite.id, {
-        name: t('testRunName', { name: testSuite.name, date: formatDate(new Date()) }),
+        name: t('testRunName', { name: Array.from(testSuite.name).slice(0, nameLength).join('').trimEnd(), date }),
         description: t('automatedTestRunDescription', { name: testSuite.name }),
       });
       navigate(`/projects/${numericProjectId}/test-runs/${newTestRun.project_seq ?? newTestRun.id}`);
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      const apiMsg = typeof detail === 'string' ? detail : null;
+    } catch (err: unknown) {
       toast({
         title: t('error'),
-        description: apiMsg || t('failedToCreateTestRun'),
+        description: getApiErrorMessage(err, t('failedToCreateTestRun')),
         variant: 'destructive',
       });
     } finally {
@@ -668,14 +603,12 @@ export function TestSuiteDetail() {
   };
 
   const handleExportTestSuite = async () => {
-    if (!testSuite || !numericProjectId) return;
+    if (!testSuite || !numericProjectId || isExporting) return;
     setIsExporting(true);
     try {
-      const cases = await testCasesAPI
-        .getAllPages(numericProjectId, { testSuiteId: testSuite.id })
-        .then((data) => normalizeTestCasesResponse(data));
+      const result = await importExportAPI.exportTestCases(testSuite.id, 'csv', { projectId: numericProjectId });
 
-      if (cases.length === 0) {
+      if (!result.total_rows) {
         toast({
           title: t('noData'),
           description: t('noTestCasesToExport'),
@@ -684,19 +617,8 @@ export function TestSuiteDetail() {
         return;
       }
 
-      const headers = ['Title', 'Description', 'Priority', 'Status', 'Preconditions', 'Steps', 'Expected Result'];
-      const rows = cases.map((tc) => [
-        tc.title || '',
-        tc.description || '',
-        tc.priority || '',
-        tc.status || '',
-        tc.preconditions || '',
-        tc.steps || '',
-        tc.expected_result || '',
-      ]);
-      const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.map(escapeCsvCell).join(','))].join('\n');
       // BOM so Excel correctly detects UTF-8 (e.g. for Persian/Arabic suite content).
-      const blob = new Blob(['﻿', csv], { type: 'text/csv;charset=utf-8;' });
+      const blob = new Blob(['\uFEFF', result.content], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -704,16 +626,16 @@ export function TestSuiteDetail() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url));
 
       toast({
-        title: t('success'),
-        description: t('exportedTestCasesSuccessfully', { count: cases.length }),
+        title: t(result.truncated ? 'warning' : 'success'),
+        description: t(result.truncated ? 'exportLimitedToRows' : 'exportedTestCasesSuccessfully', { count: result.total_rows }),
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: t('error'),
-        description: t('failedToExportTestSuite'),
+        description: getApiErrorMessage(err, t('failedToExportTestSuite')),
         variant: 'destructive',
       });
     } finally {
@@ -722,27 +644,17 @@ export function TestSuiteDetail() {
   };
 
   const handleConfirmDeleteSuite = async () => {
-    if (!canWrite || !testSuite || !numericProjectId) return;
+    if (!canDelete || !testSuite || !numericProjectId || isDeleting || hasCasesOrSections) return;
     setIsDeleting(true);
     try {
       await testSuitesAPI.delete(testSuite.id);
+      void refreshProjectData();
       toast({ title: t('success'), description: t('testSuiteDeletedSuccessfullyDetail') });
       setShowDeleteSuiteDialog(false);
-      navigate(`/projects/${numericProjectId}/test-suites`);
-    } catch (err: any) {
-      const status = err?.response?.status;
-      const detail = err?.response?.data?.detail;
-      const apiMsg = typeof detail === 'string' ? detail : null;
-      const message =
-        status === 409
-          ? apiMsg || t('failedToDeleteTestSuiteDetail')
-          : status === 403
-          ? apiMsg || t('failedToDeleteTestSuiteDetail')
-          : status === 404
-          ? t('testSuiteNotFound')
-          : apiMsg || t('failedToDeleteTestSuiteDetail');
-      toast({ title: t('error'), description: message, variant: 'destructive' });
-      setShowDeleteSuiteDialog(false);
+      navigate(`/projects/${numericProjectId}/test-suites`, { replace: true });
+    } catch (err: unknown) {
+      toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToDeleteTestSuiteDetail')), variant: 'destructive' });
+      if (isAxiosError(err) && [404, 409].includes(err.response?.status ?? 0)) void refreshProjectData();
     } finally {
       setIsDeleting(false);
     }
@@ -808,17 +720,20 @@ export function TestSuiteDetail() {
   };
 
   const handleSaveSection = async () => {
-    if (!canWrite || !numericSuiteId) return;
+    if (!canWrite || !testSuite || isSavingSection) return;
     if (!validateSectionForm()) return;
+    const parentId = sectionForm.parent_section_id ? Number(sectionForm.parent_section_id) : null;
+    if (parentId !== null && !parentSectionOptions.some(({ id }) => id === parentId)) {
+      setSectionFormError(t('sectionUnavailable'));
+      return;
+    }
     setIsSavingSection(true);
     setSectionFormError(null);
     try {
       const payload: Record<string, unknown> = {
         name: sectionForm.name.trim(),
         description: sectionForm.description.trim() || null,
-        parent_section_id: sectionForm.parent_section_id
-          ? Number(sectionForm.parent_section_id)
-          : null,
+        parent_section_id: parentId,
       };
       if (editingSection) {
         await sectionsAPI.update(editingSection.id, payload);
@@ -827,7 +742,7 @@ export function TestSuiteDetail() {
           description: t('sectionUpdatedSuccessfully', { name: sectionForm.name.trim() }),
         });
       } else {
-        payload.test_suite_id = numericSuiteId;
+        payload.test_suite_id = testSuite.id;
         await sectionsAPI.create(payload);
         toast({
           title: t('success'),
@@ -835,18 +750,16 @@ export function TestSuiteDetail() {
         });
       }
       closeSectionForm(true);
-      await loadSections();
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      const message = typeof detail === 'string' ? detail : t('failedToSaveSection');
-      setSectionFormError(message);
+      await refreshProjectData();
+    } catch (err: unknown) {
+      setSectionFormError(getApiErrorMessage(err, t('failedToSaveSection')));
     } finally {
       setIsSavingSection(false);
     }
   };
 
   const handleDeleteSection = async () => {
-    if (!canWrite || !deleteSectionTarget) return;
+    if (!canDelete || !deleteSectionTarget || isDeletingSection) return;
     setIsDeletingSection(true);
     try {
       await sectionsAPI.delete(deleteSectionTarget.id);
@@ -858,40 +771,37 @@ export function TestSuiteDetail() {
         setSelectedSection(null);
       }
       setDeleteSectionTarget(null);
-      await loadSections();
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      const status = err?.response?.status;
-      const message =
-        typeof detail === 'string'
-          ? detail
-          : status === 409
-          ? t('sectionNotEmptyMoveContentFirst')
-          : t('failedToDeleteSection');
+      await refreshProjectData();
+    } catch (err: unknown) {
+      const status = isAxiosError(err) ? err.response?.status : undefined;
+      const message = status === 409 ? t('sectionNotEmptyMoveContentFirst')
+        : getApiErrorMessage(err, t('failedToDeleteSection'));
       toast({ title: t('error'), description: message, variant: 'destructive' });
-      setDeleteSectionTarget(null);
+      if (status === 404 || status === 409) {
+        setDeleteSectionTarget(null);
+        void refreshProjectData();
+      }
     } finally {
       setIsDeletingSection(false);
     }
   };
 
-  const handleMoveSection = useCallback(
-    async (sectionId: number, newParentId: number | null) => {
-      if (!canWrite) return;
-      try {
-        await sectionsAPI.update(sectionId, { parent_section_id: newParentId });
-        await loadSections();
-      } catch (err: any) {
-        const detail = err?.response?.data?.detail;
-        toast({
-          title: t('error'),
-          description: typeof detail === 'string' ? detail : t('failedToMoveSection'),
-          variant: 'destructive',
-        });
-      }
-    },
-    [loadSections, toast, t, canWrite],
-  );
+  const handleMoveSection = async (sectionId: number, newParentId: number | null) => {
+    if (!canWrite || isMovingSection) return;
+    setIsMovingSection(true);
+    try {
+      await sectionsAPI.update(sectionId, { parent_section_id: newParentId });
+      await refreshProjectData();
+    } catch (err: unknown) {
+      toast({
+        title: t('error'),
+        description: getApiErrorMessage(err, t('failedToMoveSection')),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsMovingSection(false);
+    }
+  };
 
   const handleInvalidMove = useCallback(
     (message: string) => {
@@ -913,12 +823,10 @@ export function TestSuiteDetail() {
   const deselectAll = () => setSelectedTestCases([]);
 
   const handleConfirmBulkDelete = async () => {
-    if (!canWrite || selectedTestCases.length === 0) {
-      setShowBulkDeleteDialog(false);
-      return;
-    }
+    if (!canDelete || isBulkActionLoading || !bulkDeleteTargets.length) return;
     setIsBulkActionLoading(true);
-    const targets = [...selectedTestCases];
+    const visibleIds = new Set(filteredTestCases.map((testCase) => testCase.id));
+    const targets = bulkDeleteTargets.filter((id) => visibleIds.has(id));
     // Sequential so a partial failure leaves the UI in a consistent state and a
     // large selection can't fire thousands of DELETEs at the database at once.
     const successIds: number[] = [];
@@ -930,20 +838,19 @@ export function TestSuiteDetail() {
         // Keep deleting the rest; the summary below reports the failures.
       }
     }
-    const failureCount = targets.length - successIds.length;
+    const failureCount = bulkDeleteTargets.length - successIds.length;
 
     if (successIds.length > 0) {
-      setTestCases((prev) => prev.filter((tc) => !successIds.includes(tc.id)));
-      setSelectedTestCases((prev) => prev.filter((tcId) => !successIds.includes(tcId)));
-      // Keep the info-card total accurate (it prefers the suite's own count).
-      setTestSuite((prev) =>
-        prev && typeof prev.test_case_count === 'number'
-          ? { ...prev, test_case_count: Math.max(0, prev.test_case_count - successIds.length) }
-          : prev,
-      );
-      // Refresh the section tree so per-section counts reflect the deletions.
-      void loadSections();
+      const deletedIds = new Set(successIds);
+      await queryClient.cancelQueries({ queryKey: detailKey });
+      queryClient.setQueryData<typeof detailQuery.data>(detailKey, (current) => {
+        if (!current) return current;
+        const remaining = current.testCases.filter((testCase) => !deletedIds.has(testCase.id));
+        return { testCases: remaining, suite: { ...current.suite, test_case_count: remaining.length } };
+      });
+      setSelectedTestCases((previous) => previous.filter((id) => !deletedIds.has(id)));
     }
+    void refreshProjectData();
 
     if (failureCount === 0) {
       toast({
@@ -968,17 +875,17 @@ export function TestSuiteDetail() {
     }
 
     setIsBulkActionLoading(false);
-    setShowBulkDeleteDialog(false);
+    setBulkDeleteTargets([]);
   };
 
   if (!numericProjectId || (!numericSuiteId && !suiteIdLoading)) {
     return (
-      <div className={`space-y-4 ${isRTL ? 'rtl' : 'ltr'}`}>
+      <div className="space-y-4" dir={isRTL ? 'rtl' : 'ltr'}>
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>{t('testSuiteNotFound')}</AlertDescription>
         </Alert>
-        <Button onClick={() => navigate(`/projects/${projectId || ''}/test-suites`)}>
+        <Button onClick={() => navigate(numericProjectId ? `/projects/${numericProjectId}/test-suites` : '/projects')}>
           <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
           {t('backToTestSuites')}
         </Button>
@@ -999,13 +906,18 @@ export function TestSuiteDetail() {
     );
   }
 
-  if (error || !testSuite) {
+  if (!testSuite || (error && (status === 401 || status === 403 || status === 404))) {
     return (
-      <div className="flex items-center justify-center py-12">
+      <div className="flex items-center justify-center py-12" dir={isRTL ? 'rtl' : 'ltr'}>
         <div className="text-center">
           <TestTube className="mx-auto h-12 w-12 text-gray-400" />
-          <h3 className="mt-2 text-sm font-semibold text-gray-900 dark:text-gray-100">{t('testSuiteNotFound')}</h3>
-          <p className="mt-1 text-sm text-gray-500">{error || t('testSuiteNotFoundDescription')}</p>
+          <h3 className="mt-2 text-sm font-semibold text-gray-900 dark:text-gray-100">{error || t('testSuiteNotFound')}</h3>
+          {!error && <p className="mt-1 text-sm text-gray-500">{t('testSuiteNotFoundDescription')}</p>}
+          {detailQuery.isError && (
+            <Button variant="outline" className="me-2 mt-4" disabled={detailQuery.isFetching} onClick={() => void detailQuery.refetch()}>
+              {t('retry')}
+            </Button>
+          )}
           <Button className="mt-4" onClick={() => navigate(`/projects/${numericProjectId}/test-suites`)}>
             <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {t('backToTestSuites')}
@@ -1018,13 +930,25 @@ export function TestSuiteDetail() {
   const hasActiveFilters =
     !!searchInput || searchQuery !== '' || statusFilter !== 'all' || priorityFilter !== 'all';
 
-  // The API refuses to delete a suite that still holds cases or sections (409), so
-  // don't offer the action at all instead of letting it fail after confirmation.
-  const hasCasesOrSections =
-    (testSuite.test_case_count ?? testCases.length) > 0 || sections.length > 0;
+  const caseCount = Math.max(testCases.length, testSuite.test_case_count ?? 0);
+  const sectionCount = Math.max(testSuite.section_count ?? 0, flattenSectionTree(sections).length);
+  const hasCasesOrSections = caseCount > 0 || sectionCount > 0;
+  const statusOptions = [...new Set([...TEST_CASE_STATUSES, ...testCases.map((testCase) => testCase.status).filter(Boolean)])];
+  const priorityOptions = [...new Set([...TEST_CASE_PRIORITIES, ...testCases.map((testCase) => testCase.priority).filter(Boolean)])];
 
   return (
-    <div className={`space-y-6 ${isRTL ? 'rtl' : 'ltr'}`}>
+    <div className="space-y-6" dir={isRTL ? 'rtl' : 'ltr'}>
+      {error && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            {error}
+            <Button variant="outline" size="sm" disabled={detailQuery.isFetching} onClick={() => void detailQuery.refetch()}>
+              {t('retry')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-4">
           <Button variant="outline" size="sm" onClick={() => navigate(`/projects/${numericProjectId}/test-suites`)}>
@@ -1104,7 +1028,7 @@ export function TestSuiteDetail() {
               <Download className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
               {t('exportTestSuite')}
             </Button>
-            {canWrite && (
+            {canDelete && (
             <Button
               className="w-full"
               variant="destructive"
@@ -1153,7 +1077,7 @@ export function TestSuiteDetail() {
               </>
             )}
             {canWrite && (
-            <Button size="sm" onClick={() => openCreateSection()}>
+            <Button size="sm" disabled={isMovingSection} onClick={() => openCreateSection()}>
               <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
               {t('newSection')}
             </Button>
@@ -1164,8 +1088,21 @@ export function TestSuiteDetail() {
           {sectionsError && (
             <Alert variant="destructive" className="mb-3">
               <AlertCircle className="h-4 w-4" />
-              <AlertDescription>{sectionsError}</AlertDescription>
+              <AlertDescription className="flex flex-wrap items-center gap-3">
+                {sectionsError}
+                <Button variant="outline" size="sm" disabled={sectionsLoading} onClick={() => void sectionsQuery.refetch()}>
+                  {t('retry')}
+                </Button>
+              </AlertDescription>
             </Alert>
+          )}
+          {unresolvedSection && (
+            <div className="mb-3 flex flex-wrap items-center gap-3 text-sm" role="status">
+              <span>{sectionsLoading && !sectionsQuery.data ? t('loading') : t('sectionUnavailable')}</span>
+              <Button variant="outline" size="sm" onClick={() => setSelectedSection(null)}>
+                {t('clearSelection')}
+              </Button>
+            </div>
           )}
           {selectedSectionScope && (
             <div className="mb-3 flex flex-col gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm dark:border-blue-800 dark:bg-blue-950/40">
@@ -1189,7 +1126,7 @@ export function TestSuiteDetail() {
                             {node.name}
                           </button>
                         )}
-                        {!isLast && <ChevronRight className="h-3 w-3 opacity-60" />}
+                        {!isLast && <ChevronRight className="h-3 w-3 opacity-60 rtl:rotate-180" />}
                       </span>
                     );
                   })}
@@ -1236,7 +1173,7 @@ export function TestSuiteDetail() {
               </Button>
             </div>
           )}
-          <SectionTree
+          {sectionsQuery.data && <SectionTree
             suiteId={numericSuiteId}
             sections={sections}
             selectedId={selectedSectionId}
@@ -1249,13 +1186,12 @@ export function TestSuiteDetail() {
             onToggle={toggleSectionExpansion}
             onSelect={setSelectedSection}
             onEdit={openEditSection}
-            onDelete={(section) =>
-              setDeleteSectionTarget({ id: section.id, name: section.name })
-            }
+            onDelete={canDelete && !isMovingSection ? (section) =>
+              setDeleteSectionTarget({ id: section.id, name: section.name }) : undefined}
             onAddChild={(section) => openCreateSection(section)}
             onMove={handleMoveSection}
             onInvalidMove={handleInvalidMove}
-            readOnly={!canWrite}
+            readOnly={!canWrite || isMovingSection}
             extraNodes={
               unsectionedCount > 0 ? (
                 <UnsectionedNode
@@ -1269,7 +1205,7 @@ export function TestSuiteDetail() {
                 />
               ) : null
             }
-          />
+          />}
         </CardContent>
       </Card>
 
@@ -1289,26 +1225,26 @@ export function TestSuiteDetail() {
                   className={isRTL ? 'pr-10' : 'pl-10'}
                 />
               </div>
-              <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="w-full sm:w-32">
+              <Select dir={isRTL ? 'rtl' : 'ltr'} value={statusFilter} onValueChange={setStatusFilter}>
+                <SelectTrigger aria-label={t('statusLabel')} className="w-full sm:w-32">
                   <SelectValue placeholder={t('statusLabel')} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t('allStatus')}</SelectItem>
-                  {TEST_CASE_STATUSES.map((s) => (
+                  {statusOptions.map((s) => (
                     <SelectItem key={s} value={s}>
                       {t(s)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <Select value={priorityFilter} onValueChange={setPriorityFilter}>
-                <SelectTrigger className="w-full sm:w-32">
+              <Select dir={isRTL ? 'rtl' : 'ltr'} value={priorityFilter} onValueChange={setPriorityFilter}>
+                <SelectTrigger aria-label={t('priority')} className="w-full sm:w-32">
                   <SelectValue placeholder={t('priority')} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t('allPriority')}</SelectItem>
-                  {TEST_CASE_PRIORITIES.map((p) => (
+                  {priorityOptions.map((p) => (
                     <SelectItem key={p} value={p}>
                       {t(p)}
                     </SelectItem>
@@ -1317,7 +1253,7 @@ export function TestSuiteDetail() {
               </Select>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            {canDelete && <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <Button
                   variant="outline"
@@ -1332,7 +1268,7 @@ export function TestSuiteDetail() {
                   <Square className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
                   {t('deselectAll')}
                 </Button>
-                {selectedTestCases.length > 0 && canWrite && (
+                {selectedTestCases.length > 0 && (
                   <>
                     <span className="text-sm text-gray-600 dark:text-gray-400">
                       {t('selectedCount', { count: selectedTestCases.length })}
@@ -1340,8 +1276,8 @@ export function TestSuiteDetail() {
                     <Button
                       variant="destructive"
                       size="sm"
-                      onClick={() => setShowBulkDeleteDialog(true)}
-                      disabled={isBulkActionLoading}
+                      onClick={() => setBulkDeleteTargets(selectedTestCases)}
+                      disabled={isBulkActionLoading || searchInput !== searchQuery}
                     >
                       {isBulkActionLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                       <Trash2 className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
@@ -1350,7 +1286,7 @@ export function TestSuiteDetail() {
                   </>
                 )}
               </div>
-            </div>
+            </div>}
 
             <div className="flex items-center justify-between text-sm text-gray-600 dark:text-gray-400">
               <div>
@@ -1382,7 +1318,7 @@ export function TestSuiteDetail() {
           </div>
         </CardHeader>
         <CardContent>
-          {filteredTestCases.length === 0 ? (
+          {unresolvedSection ? null : filteredTestCases.length === 0 ? (
             <div className="py-8 text-center">
               <TestTube className="mx-auto h-12 w-12 text-gray-400" />
               <h3 className="mt-2 text-sm font-semibold text-gray-900 dark:text-gray-100">
@@ -1401,11 +1337,12 @@ export function TestSuiteDetail() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <Checkbox
+                      {canDelete && <Checkbox
+                        aria-label={testCase.title}
                         checked={selectedTestCases.includes(testCase.id)}
                         onCheckedChange={() => toggleTestCaseSelection(testCase.id)}
                         className="mt-1 shrink-0"
-                      />
+                      />}
                       <div className="min-w-0 flex-1">
                         <div className="mb-2 flex items-center gap-3">
                           <FileText className="h-4 w-4 shrink-0 text-gray-400" />
@@ -1435,7 +1372,7 @@ export function TestSuiteDetail() {
                       </div>
                     </div>
 
-                    <div className="ml-4 flex shrink-0 items-center gap-2">
+                    {testCasesEnabled && <div className="flex shrink-0 items-center gap-2">
                       <Button
                         variant="outline"
                         size="sm"
@@ -1443,13 +1380,13 @@ export function TestSuiteDetail() {
                       >
                         {t('viewDetails')}
                       </Button>
-                    </div>
+                    </div>}
                   </div>
                 </div>
               ))}
 
               {paginationInfo.totalPages > 1 && (
-                <div className="flex items-center justify-between border-t pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
                   <div className="text-sm text-gray-600 dark:text-gray-400">
                     {t('showingTestCasesRange', {
                       start: paginationInfo.startIndex,
@@ -1466,7 +1403,7 @@ export function TestSuiteDetail() {
                       className="h-8 w-8 p-0"
                       aria-label={t('previousPage')}
                     >
-                      <ChevronLeft className="h-4 w-4" />
+                      <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
                     </Button>
                     <div className="flex items-center gap-1">
                       {Array.from({ length: Math.min(5, paginationInfo.totalPages) }, (_, i) => {
@@ -1486,6 +1423,7 @@ export function TestSuiteDetail() {
                             variant={paginationInfo.safePage === pageNum ? 'default' : 'outline'}
                             size="sm"
                             onClick={() => handlePageChange(pageNum)}
+                            aria-current={paginationInfo.safePage === pageNum ? 'page' : undefined}
                             className="h-8 w-8 p-0 text-xs"
                           >
                             {pageNum}
@@ -1501,7 +1439,7 @@ export function TestSuiteDetail() {
                       className="h-8 w-8 p-0"
                       aria-label={t('nextPage')}
                     >
-                      <ChevronRight className="h-4 w-4" />
+                      <ChevronRight className="h-4 w-4 rtl:rotate-180" />
                     </Button>
                   </div>
                 </div>
@@ -1517,7 +1455,7 @@ export function TestSuiteDetail() {
           isRTL={isRTL}
           className="sm:max-w-[460px]"
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && editForm.name.trim() && !isUpdating) {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.repeat && !e.nativeEvent.isComposing && editForm.name.trim() && !isUpdating) {
               e.preventDefault();
               void handleSaveEdit();
             }
@@ -1534,6 +1472,7 @@ export function TestSuiteDetail() {
               </Label>
               <Input
                 id="suite-name"
+                disabled={isUpdating}
                 value={editForm.name}
                 onChange={(e) => setEditForm((prev) => ({ ...prev, name: e.target.value }))}
                 placeholder={t('enterTestSuiteName')}
@@ -1546,6 +1485,7 @@ export function TestSuiteDetail() {
               <Label htmlFor="suite-description">{t('description')}</Label>
               <Textarea
                 id="suite-description"
+                disabled={isUpdating}
                 value={editForm.description}
                 onChange={(e) => setEditForm((prev) => ({ ...prev, description: e.target.value }))}
                 placeholder={t('enterTestSuiteDescription')}
@@ -1555,14 +1495,16 @@ export function TestSuiteDetail() {
               <p className="text-right text-xs text-muted-foreground">{editForm.description.length}/1000</p>
             </div>
             <div className="space-y-1.5">
-              <Label>{t('statusLabel')}</Label>
+              <Label htmlFor="suite-status">{t('statusLabel')}</Label>
               <Select
+                dir={isRTL ? 'rtl' : 'ltr'}
+                disabled={isUpdating}
                 value={editForm.status}
                 onValueChange={(value) =>
                   setEditForm((prev) => ({ ...prev, status: value as TestSuite['status'] }))
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger id="suite-status">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1605,10 +1547,10 @@ export function TestSuiteDetail() {
               {t('deleteTestSuite')}
             </DialogTitle>
             <DialogDescription className="pt-1">
-              {hasCasesOrSections
-                ? t('deleteSuiteNotEmptyWarning', {
-                    count: testSuite.test_case_count ?? testCases.length,
-                  })
+              {caseCount > 0
+                ? t('deleteSuiteNotEmptyWarning', { count: caseCount })
+                : hasCasesOrSections
+                ? t('deleteSuiteHasSectionsWarning', { count: sectionCount })
                 : t('areYouSureToDeleteSuite', { name: testSuite.name })}
             </DialogDescription>
           </DialogHeader>
@@ -1648,7 +1590,7 @@ export function TestSuiteDetail() {
           isRTL={isRTL}
           className="sm:max-w-[520px]"
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && sectionForm.name.trim() && !isSavingSection) {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.repeat && !e.nativeEvent.isComposing && sectionForm.name.trim() && !isSavingSection) {
               e.preventDefault();
               void handleSaveSection();
             }
@@ -1669,6 +1611,7 @@ export function TestSuiteDetail() {
               </Label>
               <Input
                 id="section-name"
+                disabled={isSavingSection}
                 value={sectionForm.name}
                 maxLength={255}
                 placeholder={t('enterSectionName')}
@@ -1689,6 +1632,7 @@ export function TestSuiteDetail() {
               <Textarea
                 id="section-desc"
                 value={sectionForm.description}
+                disabled={isSavingSection}
                 placeholder={t('enterSectionDescription')}
                 rows={3}
                 onChange={(e) =>
@@ -1698,8 +1642,10 @@ export function TestSuiteDetail() {
             </div>
 
             <div className="space-y-1.5">
-              <Label>{t('parentSectionOptional')}</Label>
+              <Label htmlFor="section-parent">{t('parentSectionOptional')}</Label>
               <Select
+                dir={isRTL ? 'rtl' : 'ltr'}
+                disabled={isSavingSection}
                 value={sectionForm.parent_section_id || 'root'}
                 onValueChange={(value) =>
                   setSectionForm((p) => ({
@@ -1708,7 +1654,7 @@ export function TestSuiteDetail() {
                   }))
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger id="section-parent">
                   <SelectValue placeholder={t('rootLevel')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -1801,8 +1747,8 @@ export function TestSuiteDetail() {
 
       {/* Bulk-delete test cases confirmation */}
       <Dialog
-        open={showBulkDeleteDialog}
-        onOpenChange={(open) => (isBulkActionLoading ? null : setShowBulkDeleteDialog(open))}
+        open={bulkDeleteTargets.length > 0}
+        onOpenChange={(open) => { if (!open && !isBulkActionLoading) setBulkDeleteTargets([]); }}
       >
         <DialogContent isRTL={isRTL} className="sm:max-w-[460px]">
           <DialogHeader>
@@ -1811,11 +1757,11 @@ export function TestSuiteDetail() {
               {t('deleteSelected')}
             </DialogTitle>
             <DialogDescription className="pt-1">
-              {t('areYouSureToDeleteTestCases', { count: selectedTestCases.length })}
+              {t('areYouSureToDeleteTestCases', { count: bulkDeleteTargets.length })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowBulkDeleteDialog(false)} disabled={isBulkActionLoading}>
+            <Button variant="outline" onClick={() => setBulkDeleteTargets([])} disabled={isBulkActionLoading}>
               {t('cancel')}
             </Button>
             <Button variant="destructive" onClick={handleConfirmBulkDelete} disabled={isBulkActionLoading}>

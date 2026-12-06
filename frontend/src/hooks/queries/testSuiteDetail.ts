@@ -15,12 +15,14 @@ export const testSuiteDetailKeys = {
 export function useTestSuiteDetail(projectId: number | null, suiteId: number | null, enabled: boolean) {
   return useQuery({
     queryKey: testSuiteDetailKeys.detail(projectId, suiteId),
-    queryFn: async () => {
-      const [suite, testCasesRaw] = await Promise.all([
-        testSuitesAPI.getById(suiteId as number),
-        testCasesAPI.getAllPages(projectId as number, { testSuiteId: suiteId as number }),
-      ]);
-      return { suite, testCasesRaw };
+    queryFn: async ({ signal }) => {
+      const suite = await testSuitesAPI.getById(suiteId!, signal);
+      // A legacy global ID fallback may resolve to a suite in another project.
+      if (suite.project_id !== projectId) return null;
+      const testCases = await testCasesAPI.getAllPages(projectId, {
+        testSuiteId: suite.id, maxPages: Infinity, signal,
+      });
+      return { suite, testCases };
     },
     enabled,
   });
@@ -29,10 +31,10 @@ export function useTestSuiteDetail(projectId: number | null, suiteId: number | n
 export function useTestSuiteSections(projectId: number | null, suiteId: number | null, enabled: boolean) {
   return useQuery({
     queryKey: testSuiteDetailKeys.sections(projectId, suiteId),
-    queryFn: async () => {
-      const data = await sectionsAPI.getProjectSectionHierarchy(projectId as number);
-      const suiteEntry = (data?.hierarchy || []).find((entry: any) => entry.test_suite?.id === suiteId);
-      return suiteEntry?.sections || [];
+    queryFn: async ({ signal }) => {
+      const data = await sectionsAPI.getProjectSectionHierarchy(projectId!, signal);
+      const suiteEntry = data.hierarchy.find((entry) => entry.test_suite.id === suiteId);
+      return suiteEntry?.sections ?? [];
     },
     enabled,
   });
