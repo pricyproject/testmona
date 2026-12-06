@@ -23,8 +23,9 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
 
   const matrixRef = useRef<HTMLDivElement>(null);
   const latestCoverage = coverageReports[coverageReports.length - 1];
-  // The traceability panel starts collapsed; drilling into a priority opens it.
+  const [coverageOpen, setCoverageOpen] = useState(false);
   const [matrixOpen, setMatrixOpen] = useState(false);
+  const [granularOpen, setGranularOpen] = useState(false);
 
   // Animate the coverage ring from 0 on mount instead of snapping to value.
   const [ringReady, setRingReady] = useState(false);
@@ -39,7 +40,10 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
     setTraceabilityPage(0);
     setSearchQuery('');
     setMatrixOpen(true);
-    requestAnimationFrame(() => matrixRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    requestAnimationFrame(() => {
+      matrixRef.current?.focus({ preventScroll: true });
+      matrixRef.current?.scrollIntoView({ block: 'start' });
+    });
   };
 
   const insights: any[] = granularInsights?.insights || [];
@@ -72,11 +76,13 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
     <div className="space-y-8">
       <CollapsibleSection
         title={t('reportsTabCoverage')}
+        open={coverageOpen}
+        onOpenChange={setCoverageOpen}
         subtitle={coverageReports.length > 0 && latestCoverage?.generated_at
           ? t('reports_coverageLastUpdated', { time: formatDateTime(latestCoverage.generated_at) })
           : undefined}
         actions={(
-          <Button onClick={handleGenerateCoverageReport} disabled={coverageLoading}>
+          <Button onClick={() => { setCoverageOpen(true); void handleGenerateCoverageReport(); }} disabled={coverageLoading}>
             <RefreshCw className="h-4 w-4 me-2" />
             {t('reports_generateReport')}
           </Button>
@@ -248,7 +254,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
       </CollapsibleSection>
 
       {/* Requirement → Test Case traceability matrix (with open defects) */}
-      <div ref={matrixRef}>
+      <div ref={matrixRef} tabIndex={-1} aria-label={t('reportsTabTraceability')}>
         <CollapsibleSection
           title={t('reportsTabTraceability')}
           subtitle={t('traceabilityMatrixSubtitle')}
@@ -263,10 +269,12 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
       <CollapsibleSection
         title={t('reportsTabGranular')}
         subtitle={t('reports_granularSubtitle')}
+        open={granularOpen}
+        onOpenChange={setGranularOpen}
         actions={(
           <div className="flex items-center gap-2">
-            <Select value={granularFilter} onValueChange={(v) => setGranularFilter(v as 'all' | 'failed' | 'slow')}>
-              <SelectTrigger className="w-40">
+            <Select value={granularFilter} onValueChange={(v) => { setGranularOpen(true); setGranularFilter(v as 'all' | 'failed' | 'slow'); }}>
+              <SelectTrigger className="w-40" aria-label={t('reportsTabGranular')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -275,7 +283,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                 <SelectItem value="slow">{t('reports_filterExecutionSpeed')}</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" onClick={() => loadGranularInsights()} disabled={granularLoading}>
+            <Button variant="outline" onClick={() => { setGranularOpen(true); void loadGranularInsights(); }} disabled={granularLoading}>
               <RefreshCw className="h-4 w-4 me-2" />
               {t('reports_refresh')}
             </Button>
