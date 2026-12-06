@@ -27,26 +27,32 @@ def _enum_value(value: object) -> str:
     return getattr(value, "value", value) or ""
 
 
-def _section_is_descendant_of(db: Session, candidate_id: int, ancestor_id: int) -> bool:
-    """Return True if `candidate_id` is the same as `ancestor_id` or sits below it
-    in the section tree. Used to block parent updates that would create a cycle."""
-    if candidate_id == ancestor_id:
-        return True
-    current_id: Optional[int] = candidate_id
-    # Walk up to 64 levels — far past any realistic project nesting; guards against
-    # any pre-existing cycle in the data so the check still terminates.
-    for _ in range(64):
+def _validate_section_parent(
+    db: Session, suite_id: int, section_id: int, parent_id: Optional[int],
+) -> None:
+    # Serialize reparenting in a suite so simultaneous moves cannot create a cycle.
+    suite = db.query(models.TestSuite.id).filter(models.TestSuite.id == suite_id).with_for_update().first()
+    if suite is None:
+        raise HTTPException(status_code=404, detail="Test suite for section not found")
+    if parent_id == section_id:
+        raise HTTPException(status_code=400, detail="A section cannot be its own parent")
+    seen = {section_id}
+    current_id = parent_id
+    while current_id is not None:
+        if current_id in seen:
+            raise HTTPException(status_code=400, detail="Cannot move a section into a cyclic parent chain")
+        seen.add(current_id)
         row = (
-            db.query(models.TestCaseSection.parent_section_id)
+            db.query(models.TestCaseSection.test_suite_id, models.TestCaseSection.parent_section_id)
             .filter(models.TestCaseSection.id == current_id)
+            .with_for_update()
             .first()
         )
-        if not row or row[0] is None:
-            return False
-        if row[0] == ancestor_id:
-            return True
-        current_id = row[0]
-    return False
+        if row is None:
+            raise HTTPException(status_code=404, detail="Parent section not found")
+        if row.test_suite_id != suite_id:
+            raise HTTPException(status_code=400, detail="Parent section must belong to the same test suite")
+        current_id = row.parent_section_id
 
 
 _REFERENCE_TOKEN_PATTERN = re.compile(r"^[a-z][a-z0-9]*-\d+$", flags=re.IGNORECASE)
@@ -309,7 +315,7 @@ __all__ = [
     "_notify_milestone_owner",
     "_notify_test_run_assignee",
     "_reference_tokens",
-    "_section_is_descendant_of",
+    "_validate_section_parent",
     "_validate_test_run_assignee",
     "_validate_test_run_scope",
 ]

@@ -73,17 +73,33 @@ def register_section_step_routes(app):
             else:
                 children_by_parent.setdefault(parent.id, []).append(sec)
 
-        def build_node(section: models.TestCaseSection) -> dict[str, object]:
+        visited: set[int] = set()
+
+        def build_node(section: models.TestCaseSection, parent_id: Optional[int]) -> dict[str, object]:
+            visited.add(section.id)
             return {
                 "id": section.id,
                 "name": section.name,
                 "description": section.description,
                 "test_suite_id": section.test_suite_id,
-                "parent_section_id": section.parent_section_id,
+                "parent_section_id": parent_id,
                 "order_index": section.order_index,
                 "test_case_count": counts_by_section.get(section.id, 0),
-                "subsections": [build_node(child) for child in children_by_parent.get(section.id, [])],
+                "subsections": [
+                    build_node(child, section.id)
+                    for child in children_by_parent.get(section.id, [])
+                    if child.id not in visited
+                ],
             }
+
+        tree_by_suite = {
+            suite_id: [build_node(root, None) for root in roots]
+            for suite_id, roots in roots_by_suite.items()
+        }
+        # A closed parent cycle has no root. Expose its sections so users can move or repair them.
+        for section in all_sections:
+            if section.id not in visited:
+                tree_by_suite.setdefault(section.test_suite_id, []).append(build_node(section, None))
 
         hierarchy = []
         for suite in test_suites:
@@ -94,7 +110,7 @@ def register_section_step_routes(app):
                     "name": suite.name,
                     "description": suite.description,
                 },
-                "sections": [build_node(section) for section in roots_by_suite.get(suite.id, [])],
+                "sections": tree_by_suite.get(suite.id, []),
             })
 
         return {"project_id": project_id, "hierarchy": hierarchy}
@@ -584,25 +600,12 @@ def register_section_step_routes(app):
 
         update_fields = section.model_dump(exclude_unset=True)
         if "parent_section_id" in update_fields:
-            new_parent_id = update_fields["parent_section_id"]
-            if new_parent_id is not None:
-                if new_parent_id == section_id:
-                    raise HTTPException(status_code=400, detail="A section cannot be its own parent")
-                parent = crud.get_test_case_section(db, section_id=new_parent_id)
-                if not parent:
-                    raise HTTPException(status_code=404, detail="Parent section not found")
-                if parent.test_suite_id != db_section.test_suite_id:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Parent section must belong to the same test suite",
-                    )
-                if _section_is_descendant_of(db, parent.id, section_id):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Cannot move a section into one of its own descendants",
-                    )
+            _validate_section_parent(db, db_section.test_suite_id, section_id, section.parent_section_id)
 
-        return crud.update_test_case_section(db, section_id=section_id, section=section)
+        updated_section = crud.update_test_case_section(db, section_id=section_id, section=section)
+        if updated_section is None:
+            raise HTTPException(status_code=404, detail="Section not found")
+        return updated_section
 
     @app.delete("/sections/{section_id}", response_model=schemas.MessageResponse,
              dependencies=[Depends(require_any_project_feature("test_cases", "test_suites"))])

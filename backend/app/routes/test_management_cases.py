@@ -159,25 +159,8 @@ def register_case_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         update_fields = section.model_dump(exclude_unset=True)
-        # Block cycles: a section cannot have itself or any of its descendants as a parent
         if "parent_section_id" in update_fields:
-            new_parent_id = update_fields["parent_section_id"]
-            if new_parent_id is not None:
-                if new_parent_id == section_id:
-                    raise HTTPException(status_code=400, detail="A section cannot be its own parent")
-                parent = crud.get_test_case_section(db, section_id=new_parent_id)
-                if not parent:
-                    raise HTTPException(status_code=404, detail="Parent section not found")
-                if parent.test_suite_id != existing.test_suite_id:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Parent section must belong to the same test suite",
-                    )
-                if _section_is_descendant_of(db, parent.id, section_id):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Cannot move a section into one of its own descendants",
-                    )
+            _validate_section_parent(db, existing.test_suite_id, section_id, section.parent_section_id)
 
         db_section = crud.update_test_case_section(db, section_id=section_id, section=section)
         if db_section is None:

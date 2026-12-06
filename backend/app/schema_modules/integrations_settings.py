@@ -473,6 +473,13 @@ class AuditTrailConfigUpdate(BaseModel):
 
 
 # Test Case Section Schemas
+def _validate_section_name(value: object) -> object:
+    cleaned = value.strip() if isinstance(value, str) else value
+    if cleaned is None or cleaned == "":
+        raise ValueError("Section name must not be blank")
+    return cleaned
+
+
 class TestCaseSectionBase(BaseModel):
     name: str
     description: Optional[str] = None
@@ -495,15 +502,21 @@ class TestCaseSectionBase(BaseModel):
 
 
 class TestCaseSectionCreate(TestCaseSectionBase):
+    name: str = Field(min_length=1, max_length=255)
     test_suite_id: int
+    parent_section_id: Optional[int] = Field(None, ge=1)
+
+    _validate_name = field_validator("name", mode="before")(_validate_section_name)
 
 
 class TestCaseSectionUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
-    parent_section_id: Optional[int] = None
+    parent_section_id: Optional[int] = Field(None, ge=1)
     order_index: Optional[int] = None
     is_active: Optional[bool] = None
+
+    _validate_name = field_validator("name", mode="before")(_validate_section_name)
 
     @model_validator(mode='before')
     @classmethod
