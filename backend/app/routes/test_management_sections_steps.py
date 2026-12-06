@@ -40,7 +40,8 @@ def register_section_step_routes(app):
             .join(models.TestSuite)
             .filter(models.TestSuite.project_id == project_id)
             .order_by(
-                models.TestCaseSection.order_index.asc().nullslast(),
+                models.TestCaseSection.order_index.is_(None),
+                models.TestCaseSection.order_index.asc(),
                 models.TestCaseSection.name.asc(),
                 models.TestCaseSection.id.asc(),
             )
@@ -397,7 +398,8 @@ def register_section_step_routes(app):
             db.query(models.TestCaseSection)
             .filter(models.TestCaseSection.parent_section_id == section_id)
             .order_by(
-                models.TestCaseSection.order_index.asc().nullslast(),
+                models.TestCaseSection.order_index.is_(None),
+                models.TestCaseSection.order_index.asc(),
                 models.TestCaseSection.name.asc(),
             )
             .all()
