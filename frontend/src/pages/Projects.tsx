@@ -11,7 +11,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
 import {
   AlertDialog,
@@ -86,6 +85,7 @@ export function Projects() {
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const projectNameInputRef = useRef<HTMLInputElement>(null);
+  const createProjectTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [archivedProjects, setArchivedProjects] = useState<Project[]>([]);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
@@ -95,11 +95,12 @@ export function Projects() {
   const [isBackendDown, setIsBackendDown] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const [partialFailure, setPartialFailure] = useState<{ successCount: number; totalCount: number } | null>(null);
 
   // Enhanced error handling hooks
-  const { isOnline, wasOffline, checkBackendConnectivity, isSlowConnection } = useNetworkStatus();
+  const { isOnline, wasOffline, isSlowConnection } = useNetworkStatus();
   const { enhancedApiCall, enhancedBulkApiCall, getQueueStatus, clearRequestQueue, processQueuedRequests, isProcessingQueue } = useEnhancedApiCall();
   const [queueSize, setQueueSize] = useState(0);
 
@@ -145,7 +146,10 @@ export function Projects() {
   // admin, manager, and tester roles, plus any reader elevated to tester in at
   // least one project. Viewers stay read-only.
   const userRole = normalizeRole(user?.role);
-  const { permissions } = usePermissions();
+  const { canManageProject: canManageProjectsGlobally, permissions } = usePermissions();
+  const canCreateProject = permissions
+    ? canManageProjectsGlobally
+    : isAdminUser(user) || userRole === USER_ROLES.MANAGER;
   const canImportExport =
     isAdminUser(user) ||
     userRole === USER_ROLES.MANAGER ||
@@ -232,7 +236,14 @@ export function Projects() {
 
     initializeProjects();
     return () => { cancelled = true; };
-  }, [enhancedApiCall, setStoreProjects]);
+  }, [enhancedApiCall, setStoreProjects, loadAttempt]);
+
+  const retryProjectLoad = () => setLoadAttempt((attempt) => attempt + 1);
+
+  const openCreateProject = (event: React.MouseEvent<HTMLButtonElement>) => {
+    createProjectTriggerRef.current = event.currentTarget;
+    setIsDialogOpen(true);
+  };
 
   useEffect(() => {
     if (showArchivedProjects && !isBackendDown) {
@@ -273,6 +284,8 @@ export function Projects() {
   }, [projectName, projectDescription]);
 
   const handleCreateProject = async () => {
+    const name = projectName.trim();
+    if (!canCreateProject || !name || isCreating || isBackendDown) return;
     if (!isOnline) {
       toast({
         title: t('offlineMode'),
@@ -287,7 +300,7 @@ export function Projects() {
       setIsRetrying(true);
       const result = await enhancedApiCall(
         () => projectsAPI.create({
-          name: projectName,
+          name,
           description: projectDescription,
           status: 'active',
         }),
@@ -308,7 +321,7 @@ export function Projects() {
 
         toast({
           title: t('success'),
-          description: t('projectCreatedSuccessfully', {name: projectName}),
+          description: t('projectCreatedSuccessfully', { name }),
         });
 
         setProjectName('');
@@ -329,6 +342,7 @@ export function Projects() {
   };
 
   const handleDialogClose = (open: boolean) => {
+    if (!open && isCreating) return;
     if (!open && hasUnsavedChanges) {
       setShowUnsavedDialog(true);
     } else {
@@ -1127,7 +1141,8 @@ export function Projects() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => window.location.reload()}
+                    onClick={retryProjectLoad}
+                    disabled={isLoading || !isOnline}
                     className={`${!isOnline ? 'text-yellow-700 border-yellow-300 hover:bg-yellow-100 dark:text-yellow-300 dark:border-yellow-700 dark:hover:bg-yellow-900/30' : 'text-red-700 border-red-300 hover:bg-red-100 dark:text-red-300 dark:border-red-700 dark:hover:bg-red-900/30'}`}
                   >
                     <RefreshCw className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
@@ -1263,14 +1278,17 @@ export function Projects() {
                   </Button>
                 </>
               )}
-              <Dialog open={isDialogOpen} onOpenChange={handleDialogClose}>
-                <DialogTrigger asChild>
-                  <Button disabled={!isOnline} className="bg-primary text-primary-foreground hover:bg-primary/90">
-                    <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
-                    {t('addNewProject')}
-                  </Button>
-                </DialogTrigger>
-              </Dialog>
+              {canCreateProject && (
+                <Button
+                  disabled={!isOnline || isBackendDown}
+                  onClick={openCreateProject}
+                  aria-haspopup="dialog"
+                  className="bg-primary text-primary-foreground hover:bg-primary/90"
+                >
+                  <Plus className="me-2 h-4 w-4" />
+                  {t('addNewProject')}
+                </Button>
+              )}
             </div>
           </div>
 
@@ -1667,17 +1685,12 @@ export function Projects() {
                   </p>
                   <div className="mt-6 flex flex-wrap justify-center gap-3">
                     <Button
-                      onClick={() => window.location.reload()}
+                      onClick={retryProjectLoad}
+                      disabled={isLoading || !isOnline}
                       className="bg-primary text-primary-foreground hover:bg-primary/90"
                     >
                       <RefreshCw className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
                       {t('retryConnection')}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      onClick={() => setIsBackendDown(false)}
-                    >
-                      {t('checkStatus')}
                     </Button>
                   </div>
                   <div className="mt-6 rounded-2xl bg-card p-4 text-sm text-muted-foreground shadow-xs">
@@ -1702,25 +1715,30 @@ export function Projects() {
                   <div className="mx-auto mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-primary text-primary-foreground shadow-xl shadow-muted">
                     <FolderOpen className="h-10 w-10" />
                   </div>
-                  <h3 className="text-3xl font-black tracking-tight text-foreground">{t('startFirstProject')}</h3>
-                  <p className="mt-4 text-muted-foreground leading-7">
-                    {t('startFirstProjectDesc', { appName })}
-                  </p>
-                  <div className="mt-7 space-y-4">
-                    <Dialog open={isDialogOpen} onOpenChange={handleDialogClose}>
-                      <DialogTrigger asChild>
-                        <Button className="bg-primary text-primary-foreground hover:bg-primary/90">
-                          <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
-                          {t('createFirstProject')}
-                        </Button>
-                      </DialogTrigger>
-                    </Dialog>
-                    <div className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground">
-                      <Badge variant="outline" className="bg-background/70"><TestTube className={`h-3.5 w-3.5 ${isRTL ? 'ml-1' : 'mr-1'}`} />{t('organizeTestSuites')}</Badge>
-                      <Badge variant="outline" className="bg-background/70"><BarChart3 className={`h-3.5 w-3.5 ${isRTL ? 'ml-1' : 'mr-1'}`} />{t('trackTestRuns')}</Badge>
-                      <Badge variant="outline" className="bg-background/70"><AlertTriangle className={`h-3.5 w-3.5 ${isRTL ? 'ml-1' : 'mr-1'}`} />{t('manageDefects')}</Badge>
-                    </div>
-                  </div>
+                   <h3 className="text-3xl font-black tracking-tight text-foreground">
+                     {t(canCreateProject ? 'startFirstProject' : 'noProjectsAvailable')}
+                   </h3>
+                   {canCreateProject && (
+                     <>
+                       <p className="mt-4 leading-7 text-muted-foreground">{t('startFirstProjectDesc', { appName })}</p>
+                       <div className="mt-7 space-y-4">
+                         <Button
+                           disabled={!isOnline}
+                           onClick={openCreateProject}
+                           aria-haspopup="dialog"
+                           className="bg-primary text-primary-foreground hover:bg-primary/90"
+                         >
+                           <Plus className="me-2 h-4 w-4" />
+                           {t('createFirstProject')}
+                         </Button>
+                         <div className="flex flex-wrap justify-center gap-2 text-sm text-muted-foreground">
+                           <Badge variant="outline" className="bg-background/70"><TestTube className="me-1 h-3.5 w-3.5" />{t('organizeTestSuites')}</Badge>
+                           <Badge variant="outline" className="bg-background/70"><BarChart3 className="me-1 h-3.5 w-3.5" />{t('trackTestRuns')}</Badge>
+                           <Badge variant="outline" className="bg-background/70"><AlertTriangle className="me-1 h-3.5 w-3.5" />{t('manageDefects')}</Badge>
+                         </div>
+                       </div>
+                     </>
+                   )}
                 </div>
               </CardContent>
             </Card>
@@ -1892,8 +1910,17 @@ export function Projects() {
       )}
 
       {/* Create Project Dialog */}
-      <Dialog open={isDialogOpen} onOpenChange={handleDialogClose}>
-        <DialogContent isRTL={isRTL} className="sm:max-w-[425px]" onKeyDown={handleKeyDown}>
+      <Dialog open={canCreateProject && isDialogOpen} onOpenChange={handleDialogClose}>
+        <DialogContent
+          isRTL={isRTL}
+          className="sm:max-w-[425px]"
+          onKeyDown={handleKeyDown}
+          onCloseAutoFocus={(event) => {
+            if (!createProjectTriggerRef.current?.isConnected) return;
+            event.preventDefault();
+            createProjectTriggerRef.current.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>{t('createNewProject')}</DialogTitle>
             <DialogDescription>
@@ -1954,7 +1981,7 @@ export function Projects() {
             <Button
               type="submit"
               onClick={handleCreateProject}
-              disabled={!projectName.trim() || isCreating}
+              disabled={!projectName.trim() || isCreating || isBackendDown || !isOnline}
               className="transition-all duration-200"
             >
               {isCreating ? t('creating') : t('createProject')}
