@@ -1096,6 +1096,7 @@ def register_analytics_dashboard_routes(app):
         Get comprehensive dashboard statistics for all entities.
         If project_id is provided, returns stats for that project only.
         Otherwise returns global statistics across all projects the user has access to.
+        Release readiness matches legacy requirement references within their own project.
         """
         try:
             # Get projects user has access to
@@ -1142,7 +1143,7 @@ def register_analytics_dashboard_routes(app):
                 total_test_cases = len(all_test_case_ids)
 
                 readiness_tc_rows = (
-                    db.query(models.TestCase.id, models.TestCase.reference)
+                    db.query(models.TestCase.id, models.TestCase.reference, models.TestSuite.project_id)
                     .join(models.TestSuite)
                     .filter(
                         models.TestSuite.project_id.in_(project_ids),
@@ -1272,12 +1273,15 @@ def register_analytics_dashboard_routes(app):
                 readiness_requirement_ids = [requirement.id for requirement in readiness_requirements]
                 requirement_ids = [requirement.id for requirement in requirements]
                 linked_test_case_ids = get_linked_requirement_test_case_ids(db, requirement_ids, readiness_test_case_ids)
-                add_legacy_reference_links(linked_test_case_ids, requirements, readiness_tc_rows)
+                # Requirement keys can repeat in different projects.
+                add_legacy_reference_links(
+                    linked_test_case_ids, requirements, readiness_tc_rows, scope_by_project=True
+                )
                 executed_statuses = {"passed", "failed", "blocked", "skipped"}
                 executed_test_case_ids = {
                     test_case_id
-                    for test_case_id, status in latest_status_by_test_case.items()
-                    if test_case_id in readiness_test_case_ids and status in executed_statuses
+                    for test_case_id in readiness_test_case_ids
+                    if latest_status_by_test_case.get(test_case_id) in executed_statuses
                 }
                 readiness_passed = len([
                     test_case_id for test_case_id in readiness_test_case_ids

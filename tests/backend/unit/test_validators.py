@@ -392,3 +392,10 @@ def test_analytics_shared_normalizers_and_reference_links():
     assert analytics_shared.get_reference_tokens("REQ-1, [DEF-22] req-1") == ["req-1", "def-22"]
     assert linked == {1: {10}, 2: set()}
 
+    requirements[0].project_id = test_cases[0].project_id = 1
+    requirements[1].project_id = test_cases[1].project_id = 2
+    requirements[1].requirement_id = requirements[0].requirement_id
+    scoped_links = {requirement.id: set() for requirement in requirements}
+    analytics_shared.add_legacy_reference_links(scoped_links, requirements, test_cases, scope_by_project=True)
+    assert scoped_links == linked
+

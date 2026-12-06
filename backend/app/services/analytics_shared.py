@@ -40,24 +40,32 @@ def get_reference_tokens(value: str | None) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
-def add_legacy_reference_links(linked_test_case_ids: dict[int, set[int]], requirements: list, test_cases: list) -> None:
+def add_legacy_reference_links(
+    linked_test_case_ids: dict[int, set[int]],
+    requirements: list,
+    test_cases: list,
+    *,
+    scope_by_project: bool = False,
+) -> None:
     # Index every test case token once. The previous nested loop re-tokenised
     # each test case for every requirement, which is O(requirements * cases)
     # and ran on every dashboard load.
-    test_case_ids_by_token: dict[str, set[int]] = {}
+    test_case_ids_by_token: dict[tuple[int | None, str], set[int]] = {}
     for test_case in test_cases:
         test_case_id = getattr(test_case, "id", None)
         if test_case_id is None:
             continue
+        project_id = test_case.project_id if scope_by_project else None
         for token in get_reference_tokens(getattr(test_case, "reference", None)):
-            test_case_ids_by_token.setdefault(token, set()).add(test_case_id)
+            test_case_ids_by_token.setdefault((project_id, token), set()).add(test_case_id)
 
     for requirement in requirements:
         requirement_id = getattr(requirement, "id", None)
         requirement_key = str(getattr(requirement, "requirement_id", None) or "").lower()
         if requirement_id is None or not requirement_key:
             continue
-        matching_ids = test_case_ids_by_token.get(requirement_key)
+        project_id = requirement.project_id if scope_by_project else None
+        matching_ids = test_case_ids_by_token.get((project_id, requirement_key))
         if matching_ids:
             linked_test_case_ids.setdefault(requirement_id, set()).update(matching_ids)
 
