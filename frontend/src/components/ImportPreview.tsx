@@ -325,6 +325,8 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   const [lastResult, setLastResult] = useState<ImportTestCasesResult | null>(null);
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
   const csvReadFailedMessageRef = useRef(t('importCsvReadFailed'));
+  const retryKey = useRef<{ storageKey: string; key: string; createdAt: number } | null>(null);
+  const importPending = useRef(false);
 
   useEffect(() => {
     csvReadFailedMessageRef.current = t('importCsvReadFailed');
@@ -334,7 +336,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   const sectionIdSet = useMemo(() => new Set(sectionOptions.map((section) => section.id)), [sectionOptions]);
   const mappingByColumn = useMemo(() => new Map(columnMapping.map((mapping) => [mapping.csvColumn, mapping])), [columnMapping]);
   const mappingPresetKey = useMemo(() => `test-case-import-mapping:${testSuiteId}:${file.name.split('.').pop()?.toLowerCase() || 'csv'}`, [file.name, testSuiteId]);
-  const idempotencyStorageKey = useMemo(() => `test-case-import-idempotency:${testSuiteId}:${file.name}:${file.size}:${file.lastModified}`, [file.lastModified, file.name, file.size, testSuiteId]);
+  const idempotencyStorageKey = `test-case-import-idempotency:${testSuiteId}:${sectionId ?? ''}:${file.name}:${file.size}:${file.lastModified}`;
   const fieldTypeByColumn = useMemo(() => {
     const next = new Map<string, string>();
     columnMapping.forEach((mapping) => {
@@ -992,6 +994,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   };
 
   const handleConfirm = async (dryRun = false) => {
+    if (importPending.current) return;
     const importRows = prepareImportRows();
     if (importRows.length === 0) {
       toast({ title: t('importFailed'), description: t('importNoValidRows'), variant: 'destructive' });
@@ -1002,22 +1005,31 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       return;
     }
 
+    importPending.current = true;
     setIsImporting(true);
     setLastResult(null);
     setProgress({ phase: dryRun ? 'validating' : 'uploading', processedRows: 0, totalRows: importRows.length, message: dryRun ? t('importPhaseValidating') : t('importPhaseUploading') });
     try {
-      const now = Date.now();
-      const storedIdempotency = localStorage.getItem(idempotencyStorageKey);
-      let parsedIdempotency: { key?: string; createdAt?: number } | null = null;
-      try {
-        parsedIdempotency = storedIdempotency ? JSON.parse(storedIdempotency) : null;
-      } catch {
-        localStorage.removeItem(idempotencyStorageKey);
+      let idempotencyKey: string | undefined;
+      if (!dryRun) {
+        const now = Date.now();
+        let previous = retryKey.current?.storageKey === idempotencyStorageKey ? retryKey.current : null;
+        try {
+          const stored = localStorage.getItem(idempotencyStorageKey);
+          if (!previous && stored) previous = JSON.parse(stored);
+        } catch {
+          // Keep the retry key in memory when browser storage is unavailable.
+        }
+        idempotencyKey = previous?.key && now - previous.createdAt < IDEMPOTENCY_TTL_MS
+          ? previous.key
+          : (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`);
+        retryKey.current = { storageKey: idempotencyStorageKey, key: idempotencyKey, createdAt: now };
+        try {
+          localStorage.setItem(idempotencyStorageKey, JSON.stringify(retryKey.current));
+        } catch {
+          // The in-memory key still protects retries from this dialog.
+        }
       }
-      const idempotencyKey = parsedIdempotency?.key && parsedIdempotency.createdAt && now - parsedIdempotency.createdAt < IDEMPOTENCY_TTL_MS
-        ? parsedIdempotency.key
-        : (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`);
-      localStorage.setItem(idempotencyStorageKey, JSON.stringify({ key: idempotencyKey, createdAt: now }));
       const result = await onConfirm(importRows, {
         duplicateMode,
         dryRun,
@@ -1027,7 +1039,12 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       });
       setLastResult(result);
       if (!dryRun) {
-        localStorage.removeItem(idempotencyStorageKey);
+        retryKey.current = null;
+        try {
+          localStorage.removeItem(idempotencyStorageKey);
+        } catch {
+          // Import succeeded; storage cleanup is optional.
+        }
       }
       if (result.errors?.length) {
         toast({ title: t('importCompletedWithIssues'), description: result.message, variant: 'destructive' });
@@ -1041,6 +1058,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       const message = Array.isArray(detail) ? detail.map((item: any) => item.msg).join(', ') : detail || error?.message || t('failedToImportTestCases');
       toast({ title: t('importFailed'), description: message, variant: 'destructive' });
     } finally {
+      importPending.current = false;
       setIsImporting(false);
     }
   };

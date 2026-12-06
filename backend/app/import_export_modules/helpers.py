@@ -72,7 +72,10 @@ def detect_duplicates(db: Session, rows: List[Dict[str, Any]], test_suite_id: in
     result = DuplicateDetectionResult()
 
     # Get existing test cases in the test suite
-    existing_cases = db.query(TestCase).filter(TestCase.test_suite_id == test_suite_id).all()
+    existing_cases = db.query(TestCase).filter(
+        TestCase.test_suite_id == test_suite_id,
+        TestCase.is_deleted.is_not(True),
+    ).all()
     existing_titles = {case.title.lower(): case for case in existing_cases}
     existing_ids = {case.id: case for case in existing_cases}
 

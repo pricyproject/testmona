@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Header, Request, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Header, Query, Request, status
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
@@ -693,26 +693,60 @@ async def import_previewed_test_cases(
 
 @router.get("/export/test-cases/", response_model=ExportTestCasesResponse)
 def export_test_cases(
-    test_suite_id: int,
+    test_suite_id: Optional[int] = Query(None, ge=1),
     format: str = "csv",
+    project_id: Optional[int] = Query(None, ge=1),
+    section_id: Optional[int] = Query(None, ge=1, description="Export this section and its descendants"),
+    unsectioned: bool = Query(False, description="Export only cases without a section"),
     db: Session = Depends(get_db),
     current_user: User = Depends(auth.get_current_active_user),
-):
+) -> dict[str, Any]:
     if format.lower() != "csv":
         raise HTTPException(status_code=400, detail="Only CSV format is supported")
 
-    test_suite = get_test_suite_or_404(db, test_suite_id)
-    if not rbac.has_permission(current_user, "read", test_suite.project_id, db):
+    if test_suite_id is not None:
+        test_suite = get_test_suite_or_404(db, test_suite_id)
+        if project_id is not None and project_id != test_suite.project_id:
+            raise HTTPException(status_code=400, detail="Test suite must belong to the selected project")
+        project_id = test_suite.project_id
+    if project_id is None:
+        raise HTTPException(status_code=400, detail="A project or test suite is required")
+    if not rbac.has_permission(current_user, "read", project_id, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to export test cases for this project")
-    project_custom_fields = get_custom_fields_for_project(db, test_suite.project_id)
+    if section_id is not None and (test_suite_id is None or unsectioned):
+        raise HTTPException(status_code=400, detail="A section export requires its test suite and cannot be unsectioned")
+    project_custom_fields = get_custom_fields_for_project(db, project_id)
 
-    test_cases = (
+    query = (
         db.query(TestCase)
         .options(
             selectinload(TestCase.custom_field_values),
             selectinload(TestCase.test_steps),
         )
-        .filter(TestCase.test_suite_id == test_suite_id)
+        .join(TestSuite)
+        .filter(TestSuite.project_id == project_id, TestCase.is_deleted.is_not(True))
+    )
+    if test_suite_id is not None:
+        query = query.filter(TestCase.test_suite_id == test_suite_id)
+    if unsectioned:
+        query = query.filter(TestCase.section_id.is_(None))
+    if section_id is not None and test_suite_id is not None:
+        validate_section_for_suite(db, section_id, test_suite_id)
+        children_by_parent: dict[Optional[int], list[int]] = {}
+        for child_id, parent_id in db.query(TestCaseSection.id, TestCaseSection.parent_section_id).filter(
+            TestCaseSection.test_suite_id == test_suite_id,
+        ):
+            children_by_parent.setdefault(parent_id, []).append(child_id)
+        section_ids = {section_id}
+        pending = [section_id]
+        while pending:
+            children = set(children_by_parent.get(pending.pop(), [])) - section_ids
+            section_ids.update(children)
+            pending.extend(children)
+        query = query.filter(TestCase.section_id.in_(section_ids))
+
+    test_cases = (
+        query
         .order_by(TestCase.id)
         .limit(MAX_ROWS_PER_EXPORT + 1)
         .all()

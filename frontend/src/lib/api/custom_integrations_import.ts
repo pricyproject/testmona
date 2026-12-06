@@ -252,9 +252,19 @@ const createIdempotencyKey = () => (
 
 // Import/Export API
 export const importExportAPI = {
-  exportTestCases: async (testSuiteId?: number, format = 'csv') => {
-    const params = testSuiteId ? `?test_suite_id=${testSuiteId}&format=${format}` : `?format=${format}`;
-    const response = await api.get(`/import-export/export/test-cases/${params}`, {
+  exportTestCases: async (testSuiteId?: number, format = 'csv', scope?: {
+    projectId: number;
+    sectionId?: number;
+    unsectioned?: boolean;
+  }) => {
+    const response = await api.get('/import-export/export/test-cases/', {
+      params: {
+        test_suite_id: testSuiteId,
+        format,
+        project_id: scope?.projectId,
+        section_id: scope?.sectionId,
+        unsectioned: scope?.unsectioned,
+      },
       timeout: 300000,
     });
     return response.data as ExportTestCasesResult;
