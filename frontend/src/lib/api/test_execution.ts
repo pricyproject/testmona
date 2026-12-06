@@ -90,8 +90,8 @@ export const testCasesAPI = {
       after,
     });
   },
-  delete: async (id: number) => {
-    const response = await api.delete(`/test-cases/${id}`);
+  delete: async (id: number, expectedSuiteId?: number) => {
+    const response = await api.delete(`/test-cases/${id}`, { params: { expected_test_suite_id: expectedSuiteId } });
     return response.data;
   },
   getCount: async (projectId?: number, testSuiteId?: number, sectionId?: number) => {

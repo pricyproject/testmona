@@ -669,13 +669,21 @@ def register_case_routes(app):
         return db_test_case
 
     @app.delete("/test-cases/{test_case_id}", response_model=schemas.MessageResponse,
-             dependencies=[Depends(require_any_project_feature("test_cases", "test_suites"))])
+             dependencies=[Depends(require_any_project_feature("test_cases", "test_suites"))],
+             responses={409: {"description": "Case has moved out of the expected suite"}})
     def delete_test_case(
-        test_case_id: int,
+        test_case_id: int = Path(..., ge=1),
+        expected_test_suite_id: Optional[int] = Query(None, ge=1, description="Only delete from this suite"),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
-    ):
-        db_test_case = crud.get_test_case(db, test_case_id=test_case_id)
+    ) -> dict[str, str]:
+        db_test_case = (
+            db.query(models.TestCase)
+            .filter(models.TestCase.id == test_case_id)
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
         if db_test_case is None or getattr(db_test_case, "is_deleted", False):
             raise HTTPException(status_code=404, detail="Test case not found")
 
@@ -685,6 +693,8 @@ def register_case_routes(app):
 
         if not rbac.has_permission(current_user, "delete", suite.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to delete this test case")
+        if expected_test_suite_id is not None and expected_test_suite_id != suite.id:
+            raise HTTPException(status_code=409, detail="Test case has moved to another suite")
 
         project_id = suite.project_id
         test_case_title = db_test_case.title
@@ -692,7 +702,10 @@ def register_case_routes(app):
         # Watches reference the case by loose id (no FK); clear them too.
         watch_service.clear_watches(db, watch_service.TEST_CASE, test_case_id)
 
-        crud.delete_test_case(db, test_case_id=test_case_id)
+        deleted_case = crud.delete_test_case(db, test_case_id=test_case_id, expected_suite_id=expected_test_suite_id)
+        if deleted_case is None:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Test case is no longer available in this suite")
 
         try:
             from ..services.audit_service import get_audit_service

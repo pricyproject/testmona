@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import re
 from .. import schemas
+from ..models import TestExecution
 from ..retry_utils import seq_conflict_retry
 from ..services.execution_timing import apply_test_result_execution_timing
 from ..services.user_lifecycle import (
@@ -58,6 +59,10 @@ from .deletion_helpers import delete_rows_with_dependents
 from .projects import *
 
 logger = logging.getLogger(__name__)
+
+
+class TestSuiteDeletionConflict(ValueError):
+    """Deleting a suite would remove execution history or linked defects."""
 
 
 def get_test_suite(db: Session, test_suite_id: int):
@@ -250,21 +255,30 @@ def update_test_suite(db: Session, test_suite_id: int, test_suite: TestSuiteUpda
     return db_test_suite
 
 
-def delete_test_suite(db: Session, test_suite_id: int):
-    db_test_suite = db.query(TestSuite).filter(TestSuite.id == test_suite_id).first()
+def delete_test_suite(db: Session, test_suite_id: int) -> TestSuite | None:
+    db_test_suite = db.query(TestSuite).filter(TestSuite.id == test_suite_id).with_for_update().first()
     if not db_test_suite:
         return None
     # The route's "must be empty" check ignores soft-deleted cases, but
     # TestCase.test_suite_id is NOT NULL, so those rows would still block the
-    # hard delete and surface as a 500. They are invisible everywhere else, so
-    # they are purged here along with their own dependents instead.
+    # hard delete. The purge is only safe if it cannot remove execution
+    # history or defects that live outside the suite.
     soft_deleted_case_ids = [
         row[0]
         for row in db.query(TestCase.id)
         .filter(TestCase.test_suite_id == test_suite_id, TestCase.is_deleted.is_(True))
+        .with_for_update()
         .all()
     ]
     if soft_deleted_case_ids:
+        for model in (TestResult, TestExecution, Defect):
+            dependency = db.query(model.id).filter(
+                model.test_case_id.in_(soft_deleted_case_ids)
+            ).with_for_update().first()
+            if dependency is not None:
+                raise TestSuiteDeletionConflict(
+                    "Deleted cases in this suite still have execution history or linked defects. Archive the suite instead."
+                )
         # Drop the rows from the session as well as the table: leaving them in
         # the identity map keeps the suite->test_cases relationship loaded, and
         # the flush below would then try to NULL their NOT NULL suite FK.
@@ -377,7 +391,20 @@ def update_test_case(db: Session, test_case_id: int, test_case: TestCaseUpdate):
     return db_test_case
 
 
-def delete_test_case(db: Session, test_case_id: int):
+def delete_test_case(
+    db: Session, test_case_id: int, *, expected_suite_id: int | None = None,
+) -> TestCase | None:
+    if expected_suite_id is not None:
+        deleted = db.query(TestCase).filter(
+            TestCase.id == test_case_id,
+            TestCase.test_suite_id == expected_suite_id,
+            TestCase.is_deleted.is_not(True),
+        ).update({TestCase.is_deleted: True}, synchronize_session=False)
+        if not deleted:
+            return None
+        safe_commit(db)
+        return db.get(TestCase, test_case_id)
+
     db_test_case = db.query(TestCase).filter(TestCase.id == test_case_id).first()
     if db_test_case:
         db_test_case.is_deleted = True

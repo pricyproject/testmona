@@ -823,7 +823,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
   const deselectAll = () => setSelectedTestCases([]);
 
   const handleConfirmBulkDelete = async () => {
-    if (!canDelete || isBulkActionLoading || !bulkDeleteTargets.length) return;
+    if (!canDelete || !testSuite || isBulkActionLoading || !bulkDeleteTargets.length) return;
     setIsBulkActionLoading(true);
     const visibleIds = new Set(filteredTestCases.map((testCase) => testCase.id));
     const targets = bulkDeleteTargets.filter((id) => visibleIds.has(id));
@@ -832,7 +832,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     const successIds: number[] = [];
     for (const tcId of targets) {
       try {
-        await testCasesAPI.delete(tcId);
+        await testCasesAPI.delete(tcId, testSuite.id);
         successIds.push(tcId);
       } catch {
         // Keep deleting the rest; the summary below reports the failures.

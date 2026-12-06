@@ -334,6 +334,9 @@ def register_suite_routes(app):
 
         try:
             deleted_suite = crud.delete_test_suite(db, test_suite_id=test_suite_id)
+        except crud.TestSuiteDeletionConflict as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except IntegrityError as exc:
             db.rollback()
             logger.warning("Test suite %s still has dependent records", test_suite_id, exc_info=True)
