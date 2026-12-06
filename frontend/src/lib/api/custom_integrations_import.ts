@@ -29,12 +29,12 @@ export const parseCustomFieldOptions = (
 };
 
 export const customFieldsAPI = {
-  getDefinitions: async (projectId?: number, entityType?: CustomFieldEntityType) => {
+  getDefinitions: async (projectId?: number, entityType?: CustomFieldEntityType, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (projectId) params.append('project_id', String(projectId));
     if (entityType) params.append('entity_type', entityType);
     const qs = params.toString();
-    const response = await api.get(`/custom-fields/definitions${qs ? `?${qs}` : ''}`);
+    const response = await api.get(`/custom-fields/definitions${qs ? `?${qs}` : ''}`, { signal });
     return response.data;
   },
   createDefinition: async (customField: any) => {

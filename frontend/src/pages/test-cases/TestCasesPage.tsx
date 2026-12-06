@@ -1,8 +1,8 @@
-import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
+import { lazy, Suspense, useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { aiManagerAPI, AIManagerStatus, api, getApiErrorMessage, testCasesAPI, testSuitesAPI, sectionsAPI, importExportAPI, userPreferencesAPI, requirementsAPI, testRunsAPI, sharedStepsAPI } from '@/lib/api';
+import { aiManagerAPI, api, getApiErrorMessage, testCasesAPI, testSuitesAPI, sectionsAPI, importExportAPI, userPreferencesAPI, requirementsAPI, testRunsAPI, sharedStepsAPI } from '@/lib/api';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -97,13 +97,12 @@ import { useDateFormat } from '@/hooks/useDateFormat';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import type { SectionTreeNode } from '@/components/SectionTree';
 import { normalizeRole, USER_ROLES } from '@/utils/roles';
-import { ContentEditor } from '@/components/ui/content-editor';
+import type { ContentEditorProps } from '@/components/ui/content-editor';
 import { ReferenceField } from '@/components/ui/reference-field';
 import { customFieldsAPI, parseCustomFieldOptions } from '@/lib/api';
 import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
 import { CustomFieldDefinition, Requirement, SharedStep, TestCase } from '@/types';
 import { Section } from '@/types/testCases';
-import { ImportPreview } from '@/components/ImportPreview';
 import { SortableTestCaseRow } from '@/components/TestCases/SortableTestCaseRow';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
 import { TestCaseSearchBar, SearchSuggestionGroup } from '@/components/TestCases/TestCaseSearchBar';
@@ -139,6 +138,18 @@ const getSuiteIdFromSelectionValue = (value: string): number | null => {
 type AIAssistantAction = 'suggest_steps' | 'improve_expected_result' | 'add_negative_cases' | 'convert_to_gherkin' | 'split_broad_case';
 type CaseSortField = 'id' | 'title' | 'created_at' | 'order_index';
 const EMPTY_TEST_CASES: TestCase[] = [];
+const EMPTY_CUSTOM_FIELDS: CustomFieldDefinition[] = [];
+const LazyContentEditor = lazy(() => import('@/components/ui/content-editor').then(({ ContentEditor }) => ({ default: ContentEditor })));
+const ImportPreview = lazy(() => import('@/components/ImportPreview').then(({ ImportPreview }) => ({ default: ImportPreview })));
+
+function ContentEditor(props: ContentEditorProps) {
+  const { t } = useTranslation();
+  return (
+    <Suspense fallback={<div role="status" className="animate-pulse rounded-md border bg-muted p-3" style={{ minHeight: props.minHeight }}>{t('loading')}</div>}>
+      <LazyContentEditor {...props} />
+    </Suspense>
+  );
+}
 
 function compareTestCases(left: TestCase, right: TestCase, field: CaseSortField): number {
   let order: number;
@@ -234,10 +245,6 @@ export function TestCases() {
   const [aiAssistantResult, setAiAssistantResult] = useState<any>(null);
   const [aiAssistantDialogOpen, setAiAssistantDialogOpen] = useState(false);
   const aiDraftRequest = useRef(0);
-  const [aiStatus, setAiStatus] = useState<AIManagerStatus | null>(null);
-  const [loadingAIStatus, setLoadingAIStatus] = useState(false);
-
-  const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
   const [customFieldValues, setCustomFieldValues] = useState<Record<number, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -272,8 +279,6 @@ export function TestCases() {
   const [dbPriorities, setDbPriorities] = useState<Array<{name: string, color: string, value: number}>>([]);
   const [dbTestTypes, setDbTestTypes] = useState<Array<{name: string, color: string}>>([]);
 
-  // Performance optimization: Preload custom fields on component mount
-  const [isCustomFieldsLoading, setIsCustomFieldsLoading] = useState(false);
   const [isModalOpening, setIsModalOpening] = useState(false);
 
   // Validation state for real-time validation
@@ -425,52 +430,21 @@ export function TestCases() {
     ...apiTestCases.map((testCase) => testCase.test_type?.toLowerCase()).filter(Boolean),
   ])).sort(), [apiTestCases, testTypeOptions]);
 
-  useEffect(() => {
-    let isMounted = true;
+  const aiStatusQuery = useQuery({
+    queryKey: ['testCasesPage', 'aiStatus'],
+    queryFn: () => aiManagerAPI.getStatus(),
+    enabled: isDialogOpen,
+  });
+  const aiStatus = aiStatusQuery.data;
 
-    const loadAIStatus = async () => {
-      setLoadingAIStatus(true);
-      try {
-        const status = await aiManagerAPI.getStatus();
-        if (isMounted) setAiStatus(status);
-      } catch (error) {
-        console.error('Failed to load AI status:', error);
-        if (isMounted) setAiStatus({ active_provider: 'openai', available: false, reason: 'active_provider_not_configured' });
-      } finally {
-        if (isMounted) setLoadingAIStatus(false);
-      }
-    };
-
-    loadAIStatus();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  // Performance optimization: Preload custom fields on component mount
-  useEffect(() => {
-    setIsCustomFieldsLoading(true);
-
-    const loadCustomFieldsOptimized = async () => {
-      if (!currentProjectId) {
-        setCustomFields([]);
-        setIsCustomFieldsLoading(false);
-        return;
-      }
-
-      try {
-        const fields = await customFieldsAPI.getDefinitions(currentProjectId, 'test_case');
-        setCustomFields(fields);
-      } catch (error) {
-        console.error('Failed to load custom field definitions:', error);
-        setCustomFields([]);
-      } finally {
-        setIsCustomFieldsLoading(false);
-      }
-    };
-
-    loadCustomFieldsOptimized();
-  }, [currentProjectId]);
+  const customFieldsQuery = useQuery<CustomFieldDefinition[]>({
+    queryKey: ['testCasesPage', 'customFields', currentProjectId],
+    queryFn: ({ signal }) => customFieldsAPI.getDefinitions(currentProjectId!, 'test_case', signal),
+    enabled: currentProjectId != null,
+  });
+  const customFields = customFieldsQuery.data ?? EMPTY_CUSTOM_FIELDS;
+  const isCustomFieldsLoading = customFieldsQuery.isLoading;
+  const customFieldsUnavailable = isCustomFieldsLoading || customFieldsQuery.isError;
 
   // Load user preferences
   useEffect(() => {
@@ -760,22 +734,6 @@ export function TestCases() {
     void loadSections();
     return () => hierarchyRequest.current?.abort();
   }, [currentProjectId]);
-
-  // Load custom fields for the current project
-  const loadCustomFields = async () => {
-    if (!currentProjectId) {
-      setCustomFields([]);
-      return;
-    }
-
-    try {
-      const fields = await customFieldsAPI.getDefinitions(currentProjectId, 'test_case');
-      setCustomFields(fields);
-    } catch (error) {
-      console.error('Failed to load custom fields:', error);
-      setCustomFields([]);
-    }
-  };
 
   // Generate section options for move dialog
   const generateSectionOptions = (sections: Section[], level: number = 0): React.ReactElement[] => {
@@ -1624,7 +1582,7 @@ export function TestCases() {
   };
 
   const handleCreateTestCase = async () => {
-    if (!canWrite || createInProgress.current || isCustomFieldsLoading || isEnumsLoading) return;
+    if (!canWrite || createInProgress.current || customFieldsUnavailable || isEnumsLoading) return;
     if (!currentProjectId) {
       toast({
         title: t('error'),
@@ -1928,7 +1886,6 @@ export function TestCases() {
     if (!canWrite || !currentTestSuiteId) return;
     setImportDestination({ suiteId: currentTestSuiteId, sectionId: selectedSection ? Number(selectedSection.id) : undefined });
     setIsImportDialogOpen(true);
-    void loadCustomFields();
   };
 
   const closeImportDialog = () => {
@@ -2762,15 +2719,16 @@ export function TestCases() {
                       <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                       {t('aiTestCaseAssistant')}
                     </div>
-                    {loadingAIStatus ? (
+                     {aiStatusQuery.isLoading ? (
                       <div className="mb-2 rounded-md border border-slate-200 bg-white/70 p-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-300">
                         <Loader2 className="inline h-3.5 w-3.5 animate-spin me-1" />
                         {t('loading')}
                       </div>
-                    ) : aiStatus && !aiStatus.available ? (
+                     ) : aiStatusQuery.isError || (aiStatus && !aiStatus.available) ? (
                       <div className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
                         <AlertTriangle className="inline h-3.5 w-3.5 me-1" />
-                        {t('aiEnabledTokenMissing')}
+                         {t(aiStatusQuery.isError ? 'failedToLoadData' : 'aiEnabledTokenMissing')}
+                         {aiStatusQuery.isError && <Button type="button" variant="link" size="sm" onClick={() => void aiStatusQuery.refetch()}>{t('retry')}</Button>}
                       </div>
                     ) : (
                       <p className="mb-2 text-xs text-slate-600 dark:text-slate-300">{t('aiDraftReviewRequired')}</p>
@@ -2783,7 +2741,7 @@ export function TestCases() {
                         ['convert_to_gherkin', t('convertToGherkin')],
                         ['split_broad_case', t('splitBroadCase')],
                       ] as [AIAssistantAction, string][]).map(([action, label]) => (
-                        <Button key={action} type="button" variant="outline" size="sm" onClick={() => runAIDraftAssistant(action)} disabled={aiAssistantLoading || !currentProjectId || loadingAIStatus || aiStatus?.available === false}>
+                         <Button key={action} type="button" variant="outline" size="sm" onClick={() => runAIDraftAssistant(action)} disabled={aiAssistantLoading || !currentProjectId || !aiStatus?.available || aiStatusQuery.isError}>
                           {aiAssistantLoading && aiAssistantAction === action ? <Loader2 className="h-4 w-4 animate-spin me-2" /> : <Wand2 className="h-4 w-4 me-2" />}
                           {label}
                         </Button>
@@ -2940,7 +2898,7 @@ export function TestCases() {
                 </section>
 
                 {/* Custom Fields with Optimized Loading */}
-                {customFields.length > 0 && (
+                 {(customFields.length > 0 || customFieldsUnavailable) && (
                   <section className="overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-md">
                     <header className="flex items-center gap-2.5 border-b bg-muted/40 px-4 py-3">
                       <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
@@ -2959,7 +2917,12 @@ export function TestCases() {
                           </div>
                         ))}
                       </div>
-                    ) : (
+                     ) : customFieldsQuery.isError ? (
+                       <div role="alert" className="flex flex-wrap items-center gap-2">
+                         <span>{t('failedToLoadCustomFields')}</span>
+                         <Button type="button" variant="outline" size="sm" onClick={() => void customFieldsQuery.refetch()}>{t('retry')}</Button>
+                       </div>
+                     ) : (
                       <div className="grid gap-4 sm:grid-cols-2">
                         {customFields.map((field) => {
                           const id = `field-${field.id}`;
@@ -3035,7 +2998,7 @@ export function TestCases() {
                 <Button variant="outline" onClick={handleCloseModal}>
                   {t('cancel')}
                 </Button>
-                <Button onClick={handleCreateTestCase} disabled={isCreating || isCustomFieldsLoading || isEnumsLoading} className="gap-2 transition-all duration-200">
+                 <Button onClick={handleCreateTestCase} disabled={isCreating || customFieldsUnavailable || isEnumsLoading} className="gap-2 transition-all duration-200">
                   {isCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
                   {isCreating ? t('creating') : t('createTestCase')}
                 </Button>
@@ -3943,31 +3906,40 @@ export function TestCases() {
           </div>
 
           <div className="max-h-[calc(92vh-5rem)] overflow-y-auto px-6 py-5">
-            {importFile && importDestination && (
-              <ImportPreview
-                file={importFile}
-                testSuiteId={importDestination.suiteId}
-                sectionId={importDestination.sectionId}
-                customFields={customFields}
-                sections={sections.filter((section) => section.test_suite_id === importDestination.suiteId)}
-                existingTestCases={casesBySuite.get(importDestination.suiteId)?.cases ?? EMPTY_TEST_CASES}
-                onConfirm={async (validatedData, options) => {
-                  importPending.current = true;
-                  try {
-                    const result = await importExportAPI.importMappedTestCasesChunked(importDestination.suiteId, validatedData, options);
-                    if (result.errors?.length) console.error('Import completed with errors:', result.errors);
-                    if (result.warnings?.length) console.warn('Import completed with warnings:', result.warnings);
-                    return result;
-                  } finally {
-                    if (!options.dryRun) {
-                      options.onProgress({ phase: 'refreshing', message: t('importPhaseRefreshing') });
-                      await Promise.all([loadTestCases(), loadSections()]);
+            {importFile && isCustomFieldsLoading && <p role="status">{t('loadingCustomFields')}</p>}
+            {importFile && customFieldsQuery.isError && (
+              <div role="alert" className="flex flex-wrap items-center gap-2">
+                <span>{t('failedToLoadCustomFields')}</span>
+                <Button variant="outline" size="sm" onClick={() => void customFieldsQuery.refetch()}>{t('retry')}</Button>
+              </div>
+            )}
+            {importFile && importDestination && !customFieldsUnavailable && (
+              <Suspense fallback={<p role="status">{t('loading')}</p>}>
+                <ImportPreview
+                  file={importFile}
+                  testSuiteId={importDestination.suiteId}
+                  sectionId={importDestination.sectionId}
+                  customFields={customFields}
+                  sections={sections.filter((section) => section.test_suite_id === importDestination.suiteId)}
+                  existingTestCases={casesBySuite.get(importDestination.suiteId)?.cases ?? EMPTY_TEST_CASES}
+                  onConfirm={async (validatedData, options) => {
+                    importPending.current = true;
+                    try {
+                      const result = await importExportAPI.importMappedTestCasesChunked(importDestination.suiteId, validatedData, options);
+                      if (result.errors?.length) console.error('Import completed with errors:', result.errors);
+                      if (result.warnings?.length) console.warn('Import completed with warnings:', result.warnings);
+                      return result;
+                    } finally {
+                      if (!options.dryRun) {
+                        options.onProgress({ phase: 'refreshing', message: t('importPhaseRefreshing') });
+                        await Promise.all([loadTestCases(), loadSections()]);
+                      }
+                      importPending.current = false;
                     }
-                    importPending.current = false;
-                  }
-                }}
-                onCancel={closeImportDialog}
-              />
+                  }}
+                  onCancel={closeImportDialog}
+                />
+              </Suspense>
             )}
             {!importFile && (
               <div className="mx-auto max-w-2xl py-1 duration-200 animate-in fade-in" dir={isRTL ? 'rtl' : 'ltr'}>
