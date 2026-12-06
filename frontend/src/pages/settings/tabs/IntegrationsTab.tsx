@@ -20,6 +20,8 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { useAppName } from '@/hooks/useAppName';
+import { getApiErrorMessage } from '@/lib/api';
+import { parsePositiveQueryNumber } from '@/lib/urlState';
 import { cn } from '@/lib/utils';
 import { SettingsSection, SettingsEmptyState } from '../components/SettingsPrimitives';
 import {
@@ -99,7 +101,7 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
         tone="blue"
         title={t('issueTrackerIntegrationsTitle')}
         action={
-          <Button onClick={openAdd} disabled={!data.selectedProjectId}>
+          <Button onClick={openAdd} disabled={!data.selectedProjectId || !canManageProject}>
             <Plus className="mr-2 h-4 w-4 rtl:ml-2 rtl:mr-0" />{t('addIntegration')}
           </Button>
         }
@@ -108,12 +110,12 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
         <div className="space-y-2">
           <Label htmlFor="integration-project">{t('selectProject')}</Label>
           <Select
-            value={data.selectedProjectId?.toString()}
-            onValueChange={(value) => data.setSelectedProjectId(parseInt(value, 10))}
-            disabled={data.loadingProjects}
+            value={data.selectedProjectId?.toString() ?? 'none'}
+            onValueChange={(value) => data.setSelectedProjectId(parsePositiveQueryNumber(value) ?? null)}
+            disabled={data.projectsQuery.isPending || data.projects.length === 0}
           >
             <SelectTrigger id="integration-project">
-              {data.loadingProjects ? (
+              {data.projectsQuery.isPending ? (
                 <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />{t('loadingProjects')}</span>
               ) : data.projects.length === 0 ? (
                 <span>{t('noProjectsAvailable')}</span>
@@ -122,6 +124,7 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
               )}
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="none">{t('noProjectSelected')}</SelectItem>
               {data.projects.map((project) => (
                 <SelectItem key={project.id} value={project.id.toString()}>{project.name}</SelectItem>
               ))}
@@ -129,10 +132,29 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
           </Select>
         </div>
 
-        {!data.selectedProjectId ? (
+        {data.projectsQuery.isError ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+            <span role="alert">{getApiErrorMessage(data.projectsQuery.error, t('failedToLoadProjects'))}</span>
+            <Button variant="outline" size="sm" onClick={() => void data.projectsQuery.refetch()} disabled={data.projectsQuery.isFetching}>
+              {t('retry')}
+            </Button>
+          </div>
+        ) : data.projectsQuery.isPending ? null : data.projects.length === 0 ? (
+          <SettingsEmptyState icon={FolderTree} title={t('noProjectsAvailable')} />
+        ) : !data.selectedProjectId ? (
           <SettingsEmptyState icon={FolderTree} title={t('selectProjectToViewIntegrations')} />
-        ) : data.loadingIntegrations ? (
-          <div className="flex items-center justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+        ) : data.integrationsQuery.isPending ? (
+          <div role="status" className="flex items-center justify-center gap-2 py-8 text-muted-foreground">
+            <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin" />
+            {t('loading')}
+          </div>
+        ) : data.integrationsQuery.isError ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+            <span role="alert">{getApiErrorMessage(data.integrationsQuery.error, t('failedToLoadIntegrations'))}</span>
+            <Button variant="outline" size="sm" onClick={() => void data.integrationsQuery.refetch()} disabled={data.integrationsQuery.isFetching}>
+              {t('retry')}
+            </Button>
+          </div>
         ) : data.integrations.length === 0 ? (
           <SettingsEmptyState icon={LinkIcon} title={t('noIntegrationsTitle')} description={t('noIntegrationsDesc')} />
         ) : (
@@ -156,17 +178,17 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
                     </p>
                   )}
                 </div>
-                <div className="flex shrink-0 gap-2">
-                  <Button size="sm" variant="outline" onClick={() => data.testConnection(integration.id)} disabled={data.testingId === integration.id}>
-                    {data.testingId === integration.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => openEdit(integration)}><Edit className="h-4 w-4" /></Button>
-                  {canManageProject && (
-                    <Button size="sm" variant="outline" onClick={() => setToDelete(integration)} className="text-destructive hover:text-destructive">
+                {canManageProject && (
+                  <div className="flex shrink-0 gap-2">
+                    <Button size="sm" variant="outline" aria-label={t('testConnection')} onClick={() => data.testConnection(integration.id)} disabled={data.testingId !== null}>
+                      {data.testingId === integration.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                    </Button>
+                    <Button size="sm" variant="outline" aria-label={t('editIntegration')} onClick={() => openEdit(integration)}><Edit className="h-4 w-4" /></Button>
+                    <Button size="sm" variant="outline" aria-label={t('confirmDeleteIntegration')} onClick={() => setToDelete(integration)} className="text-destructive hover:text-destructive">
                       <Trash2 className="h-4 w-4" />
                     </Button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

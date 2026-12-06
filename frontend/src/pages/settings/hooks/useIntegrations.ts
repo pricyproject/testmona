@@ -5,8 +5,11 @@
 //  - Per-integration "testing" state (the old single boolean disabled every
 //    test button at once).
 //  - Functional state updates; server is the source of truth after each write.
-import { useCallback, useEffect, useState } from 'react';
-import { api } from '@/lib/api';
+import { useCallback, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { getApiErrorMessage, projectsAPI } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
+import type { Project } from '@/stores/projectStore';
 import { defectManagementAPI, IssueTrackerIntegration } from '@/lib/defectManagementAPI';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useToast } from '@/hooks/use-toast';
@@ -37,61 +40,31 @@ export function useIntegrations(preferredProjectId?: number) {
   const { t } = useTranslation();
   const { toast } = useToast();
 
-  const [projects, setProjects] = useState<any[]>([]);
-  const [loadingProjects, setLoadingProjects] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(preferredProjectId ?? null);
-  const [integrations, setIntegrations] = useState<IssueTrackerIntegration[]>([]);
-  const [loadingIntegrations, setLoadingIntegrations] = useState(true);
+  const userId = useAuthStore((state) => state.user?.id);
+  const queryClient = useQueryClient();
+  const [projectChoice, setSelectedProjectId] = useState<number | null | undefined>(undefined);
   const [testingId, setTestingId] = useState<number | null>(null);
+  const projectsQuery = useQuery<Project[]>({
+    queryKey: ['integrationProjects', userId],
+    queryFn: () => projectsAPI.getAllPaged({ includeArchived: false }),
+  });
+  const requestedProjectId = projectChoice === undefined ? preferredProjectId : projectChoice;
+  const projects = projectsQuery.data ?? [];
+  const selectedProjectId = projects.find(({ id }) => id === requestedProjectId)?.id ?? null;
+  const integrationsQuery = useQuery({
+    queryKey: ['issueTrackerIntegrations', userId, selectedProjectId],
+    queryFn: ({ signal }) => defectManagementAPI.getIssueTrackerIntegrations(selectedProjectId!, signal),
+    enabled: selectedProjectId !== null,
+  });
 
   const success = useCallback((description: string) => toast({ title: t('success'), description }), [toast, t]);
   const error = useCallback(
     (err: unknown, fallback: string) => {
-      const detail = (err as any)?.response?.data?.detail;
-      const message = typeof detail === 'string' && detail
-        ? detail
-        : Array.isArray(detail) && detail[0]?.msg ? detail[0].msg : fallback;
-      toast({ title: t('error'), description: message, variant: 'destructive' });
+      console.error(fallback, err);
+      toast({ title: t('error'), description: getApiErrorMessage(err, fallback), variant: 'destructive' });
     },
     [toast, t],
   );
-
-  // Load projects once; auto-select the preferred (or first) project.
-  useEffect(() => {
-    let cancelled = false;
-    setLoadingProjects(true);
-    api.get('/projects')
-      .then(({ data }) => {
-        if (cancelled) return;
-        const list = Array.isArray(data) ? data : [];
-        setProjects(list);
-        setSelectedProjectId((current) => {
-          if (current && list.some((p: any) => p.id === current)) return current;
-          if (preferredProjectId && list.some((p: any) => p.id === preferredProjectId)) return preferredProjectId;
-          return list.length > 0 ? list[0].id : null;
-        });
-      })
-      .catch(() => { if (!cancelled) { setProjects([]); setSelectedProjectId(null); } })
-      .finally(() => { if (!cancelled) setLoadingProjects(false); });
-    return () => { cancelled = true; };
-  }, [preferredProjectId]);
-
-  const loadIntegrations = useCallback(async () => {
-    if (!selectedProjectId) { setLoadingIntegrations(false); return; }
-    setLoadingIntegrations(true);
-    try {
-      setIntegrations(await defectManagementAPI.getIssueTrackerIntegrations(selectedProjectId));
-    } catch (err) {
-      error(err, t('failedToLoadIntegrations'));
-    } finally {
-      setLoadingIntegrations(false);
-    }
-  }, [selectedProjectId, error, t]);
-
-  useEffect(() => {
-    if (selectedProjectId) loadIntegrations();
-    else setLoadingIntegrations(false);
-  }, [selectedProjectId, loadIntegrations]);
 
   const saveIntegration = useCallback(async (
     form: IntegrationForm,
@@ -106,24 +79,24 @@ export function useIntegrations(preferredProjectId?: number) {
         await defectManagementAPI.createIssueTrackerIntegration(selectedProjectId, form);
         success(t('integrationCreatedSuccessfully'));
       }
-      await loadIntegrations();
+      await queryClient.invalidateQueries({ queryKey: ['issueTrackerIntegrations', userId, selectedProjectId] });
       return true;
     } catch (err) {
       error(err, t('integrationSaveFailed'));
       return false;
     }
-  }, [selectedProjectId, success, error, t, loadIntegrations]);
+  }, [selectedProjectId, success, error, t, queryClient, userId]);
 
   const deleteIntegration = useCallback(async (integration: IssueTrackerIntegration): Promise<void> => {
     if (!selectedProjectId) return;
     try {
       await defectManagementAPI.deleteIssueTrackerIntegration(selectedProjectId, integration.id);
       success(t('integrationDeletedSuccessfully'));
-      await loadIntegrations();
+      await queryClient.invalidateQueries({ queryKey: ['issueTrackerIntegrations', userId, selectedProjectId] });
     } catch (err) {
       error(err, t('integrationDeleteFailed'));
     }
-  }, [selectedProjectId, success, error, t, loadIntegrations]);
+  }, [selectedProjectId, success, error, t, queryClient, userId]);
 
   const testConnection = useCallback(async (integrationId: number): Promise<void> => {
     if (!selectedProjectId) return;
@@ -144,13 +117,12 @@ export function useIntegrations(preferredProjectId?: number) {
 
   return {
     projects,
-    loadingProjects,
+    projectsQuery,
     selectedProjectId,
     setSelectedProjectId,
-    integrations,
-    loadingIntegrations,
+    integrations: integrationsQuery.data ?? [],
+    integrationsQuery,
     testingId,
-    reload: loadIntegrations,
     saveIntegration,
     deleteIntegration,
     testConnection,

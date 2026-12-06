@@ -209,8 +209,8 @@ export const defectManagementAPI = {
   },
 
   // Issue Tracker Integrations
-  getIssueTrackerIntegrations: async (projectId: number): Promise<IssueTrackerIntegration[]> => {
-    const response = await api.get(`/projects/${projectId}/issue-tracker-integrations`);
+  getIssueTrackerIntegrations: async (projectId: number, signal?: AbortSignal): Promise<IssueTrackerIntegration[]> => {
+    const response = await api.get(`/projects/${projectId}/issue-tracker-integrations`, { signal });
     return response.data;
   },
 
