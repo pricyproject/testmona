@@ -95,7 +95,11 @@ export function Navbar({
     if (parts[0] === 'projects') {
       crumbs.push({ label: t('projects'), href: parts.length > 1 ? '/projects' : undefined });
       if (parts.length >= 2) {
-        crumbs.push({ label: selectedProject?.name || `#${parts[1]}` });
+        const projectId = Number(parts[1]);
+        const project = selectedProject?.id === projectId
+          ? selectedProject
+          : projects.find(({ id }) => id === projectId);
+        crumbs.push({ label: project?.name || `#${parts[1]}` });
       }
       if (parts.length >= 3) {
         crumbs.push({ label: sectionLabel(parts[2]) });
@@ -114,14 +118,14 @@ export function Navbar({
   // carrying `/projects/1/test-cases/193` over to project 2 would open an
   // unrelated case - or 404. Land on the section root of the new project instead,
   // dropping any entity id, query string and hash from the old project.
-  const handleProjectSelected = (project: Project) => {
-    if (!project?.id) return;
+  const handleProjectSelected = (project: Project | null) => {
     const parts = location.pathname.split('/').filter(Boolean);
     if (parts[0] !== 'projects' || parts.length < 2) return;
-    if (parts[1] === String(project.id)) return;
-
-    const section = parts[2];
-    navigate(section ? `/projects/${project.id}/${section}` : `/projects/${project.id}`);
+    if (!project) {
+      navigate('/dashboard');
+    } else if (Number(parts[1]) !== project.id) {
+      navigate(`/projects/${project.id}/${parts[2] || 'test-cases'}`);
+    }
   };
 
   const handleLogout = () => {
@@ -283,14 +287,10 @@ export function Navbar({
 
         {/* Right: project selector + actions + user menu */}
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {projects.length > 0 && (
-            <>
-              <div className="hidden max-w-[180px] sm:block lg:max-w-[240px]">
-                <ProjectSelector onProjectSelected={handleProjectSelected} />
-              </div>
-              <div className="hidden h-6 w-px bg-gray-200 dark:bg-gray-700 sm:block" />
-            </>
-          )}
+          <div className="max-w-28 sm:max-w-[180px] lg:max-w-[240px]">
+            <ProjectSelector onProjectSelected={handleProjectSelected} />
+          </div>
+          <div className="hidden h-6 w-px bg-gray-200 dark:bg-gray-700 sm:block" />
 
           <Button
             variant="ghost"

@@ -1,13 +1,12 @@
-import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
-import axios from 'axios';
-import { useLocation } from 'react-router-dom';
+import { useEffect, useState, useRef, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { Check, ChevronsUpDown, FolderOpen, FolderPlus, RefreshCw, Search, X } from 'lucide-react';
 import { useProjectStore, type Project } from '@/stores/projectStore';
 import { projectsAPI } from '@/lib/api';
 import { useTranslation } from '@/hooks/useTranslation';
 
 interface ProjectSelectorProps {
-  onProjectSelected?: (project: Project) => void;
+  onProjectSelected: (project: Project | null) => void;
   showCreateButton?: boolean;
   onCreateClick?: () => void;
 }
@@ -48,105 +47,33 @@ export function ProjectSelector({
 }: ProjectSelectorProps) {
   const { selectedProject, projects, setSelectedProject, setProjects } = useProjectStore();
   const { t } = useTranslation();
-  const location = useLocation();
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [hasError, setHasError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const hasLoaded = useRef(false);
-  const refreshController = useRef<AbortController | null>(null);
-  const requestId = useRef(0);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  // The URL always wins over "first project" when seeding the initial selection,
-  // so a deep link (bookmark, notification, Work Inbox) opens the project it
-  // names instead of being bounced to whichever project happens to sort first.
-  // Read from the pathname, not useParams: this renders in the Layout chrome,
-  // outside the matched route, so route params aren't available here.
-  const urlProjectIdRef = useRef<number | null>(null);
-  const pathParts = location.pathname.split('/').filter(Boolean);
-  urlProjectIdRef.current = pathParts[0] === 'projects' && pathParts[1] ? Number(pathParts[1]) : null;
-
-  const inFlight = useRef(false);
-
-  const loadProjects = useCallback(async () => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setIsLoading(true);
-    setError(null);
-    try {
-      // Page through the list: a single request is capped server-side, so
-      // stopping at the first page would make later projects unreachable from
-      // the switcher entirely.
-      const all = await projectsAPI.getAllPaged();
-      setProjects(all);
-
-      // Seed a selection only when there is none; this is not a user-initiated
-      // switch, so `onProjectSelected` (which navigates) must not fire.
-      if (!useProjectStore.getState().selectedProject && all.length > 0) {
-        const fromUrl = urlProjectIdRef.current;
-        const initial = all.find((project) => project.id === fromUrl) || all[0];
-        setSelectedProject(initial);
-      }
-    } catch (loadError) {
-      console.error('Failed to load projects:', loadError);
-      setError(t('failedToLoadProjects'));
-      // Keep whatever list was persisted from the last successful load: wiping
-      // it here would hide the switcher entirely on a transient network error.
-      hasLoaded.current = false;
-      return;
-    } finally {
-      inFlight.current = false;
-      setIsLoading(false);
-    }
-    hasLoaded.current = true;
-  }, [setProjects, setSelectedProject, t]);
-
-  // Load projects from API on component mount
   useEffect(() => {
-    if (hasLoaded.current) return; // Prevent multiple calls
-    loadProjects();
-  }, [loadProjects]);
-
-  const handleProjectChange = async (projectId: number) => {
-    const project = projects.find((p) => p.id === projectId);
-    if (!project) return;
-
-    // Cancel any pending refresh request from previous selection
-    if (refreshController.current) {
-      refreshController.current.abort();
-    }
-
-    // Create new AbortController for this request
-    refreshController.current = new AbortController();
-    const currentRequestId = ++requestId.current;
-
-    // Set selected project immediately for UI responsiveness
-    setSelectedProject(project);
-    onProjectSelected?.(project);
-
-    // Refresh project data to get latest counts
-    try {
-      const updatedProject = await projectsAPI.getById(project.id, refreshController.current.signal);
-
-      // Ignore response if a newer selection has been made
-      if (currentRequestId !== requestId.current) {
-        return;
-      }
-
-      // Update the project in the store with fresh data. Read the list from the
-      // store rather than the render closure so a concurrent refresh isn't undone.
-      const current = useProjectStore.getState().projects;
-      setProjects(current.map((p) => (p.id === project.id ? updatedProject : p)));
-      setSelectedProject(updatedProject);
-    } catch (refreshError) {
-      // Aborted because a newer selection superseded this one - not a failure.
-      if (!axios.isCancel(refreshError)) {
-        console.error('Failed to refresh project data:', refreshError);
-        // Continue with the cached project data
-      }
-    }
-  };
+    let cancelled = false;
+    const existingProjects = useProjectStore.getState().projects;
+    projectsAPI.getAllPaged({ includeArchived: false })
+      .then((loadedProjects) => {
+        if (!cancelled && useProjectStore.getState().projects === existingProjects) {
+          setProjects(loadedProjects);
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error('Failed to load projects:', error);
+        setHasError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [loadAttempt, setProjects]);
 
   // Show the filter field only once the list is long enough to warrant it.
   const showSearch = projects.length > 7;
@@ -162,11 +89,11 @@ export function ProjectSelector({
     setQuery('');
   };
 
-  const selectProject = (project: Project) => {
+  const selectProject = (project: Project | null) => {
     closeMenu();
-    if (project.id !== selectedProject?.id) {
-      handleProjectChange(project.id);
-    }
+    triggerRef.current?.focus();
+    setSelectedProject(project);
+    onProjectSelected(project);
   };
 
   // Focus the search field as soon as the menu opens so power users can type
@@ -197,19 +124,19 @@ export function ProjectSelector({
   return (
     <div
       ref={containerRef}
-      className="relative w-full"
+      className="w-full sm:relative"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && open) {
           event.stopPropagation();
           closeMenu();
+          triggerRef.current?.focus();
         }
       }}
     >
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => setOpen((o) => !o)}
-        disabled={isLoading || projects.length === 0}
-        aria-haspopup="listbox"
+        onClick={() => open ? closeMenu() : setOpen(true)}
         aria-expanded={open}
         className="group flex h-9 w-full items-center gap-2 rounded-lg border border-gray-200 bg-white ps-2 pe-2.5 text-start transition-colors hover:border-gray-300 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-800/60 dark:hover:border-gray-600 dark:hover:bg-gray-800"
       >
@@ -221,30 +148,23 @@ export function ProjectSelector({
           </span>
         )}
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-gray-900 dark:text-white">
-          {selectedProject?.name || (isLoading ? t('loadingProjects') : t('selectProject'))}
+          {selectedProject?.name || t('allProjects')}
         </span>
         <ChevronsUpDown className="h-4 w-4 shrink-0 text-gray-400 transition-colors group-hover:text-gray-600 dark:group-hover:text-gray-300" />
       </button>
 
-      {error && (
-        <div className="mt-1 flex items-center gap-1.5">
-          <p className="min-w-0 flex-1 truncate text-xs text-red-500" title={error}>
-            {error}
-          </p>
-          <button
-            type="button"
-            onClick={() => loadProjects()}
-            disabled={isLoading}
-            className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-xs font-medium text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
-          >
-            <RefreshCw className={`h-3 w-3 ${isLoading ? 'animate-spin' : ''}`} />
-            {t('retry')}
-          </button>
-        </div>
-      )}
-
       {open && (
-        <div className="absolute start-0 top-full z-50 mt-2 w-[min(20rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl shadow-gray-900/10 dark:border-gray-700 dark:bg-gray-900">
+        <div className="absolute inset-x-3 top-full z-50 mt-2 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl shadow-gray-900/10 sm:start-auto sm:end-0 sm:w-80 dark:border-gray-700 dark:bg-gray-900">
+            <button
+              type="button"
+              aria-pressed={!selectedProject}
+              onClick={() => selectProject(null)}
+              className="flex w-full items-center gap-2.5 border-b border-gray-100 px-3.5 py-2.5 text-start text-sm font-medium hover:bg-gray-100 dark:border-gray-800 dark:hover:bg-gray-800"
+            >
+              <FolderOpen className="h-4 w-4 shrink-0" />
+              <span className="flex-1">{t('allProjects')}</span>
+              {!selectedProject && <Check className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />}
+            </button>
             {showSearch && (
               <div className="border-b border-gray-100 p-1.5 dark:border-gray-800">
                 <div className="relative">
@@ -271,20 +191,42 @@ export function ProjectSelector({
               </div>
             )}
 
-            <div className="max-h-[300px] overflow-y-auto p-1.5" role="listbox">
-              {filteredProjects.length === 0 ? (
+            <div className="max-h-[300px] overflow-y-auto p-1.5">
+              {isLoading && <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{t('loadingProjects')}</p>}
+              {hasError && (
+                <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+                  <span role="alert" className="text-destructive">{t('failedToLoadProjects')}</span>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                    onClick={() => {
+                      setHasError(false);
+                      setIsLoading(true);
+                      setLoadAttempt((attempt) => attempt + 1);
+                    }}
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    {t('retry')}
+                  </button>
+                </div>
+              )}
+              {filteredProjects.length === 0 && !isLoading && !hasError && (
                 <div className="px-3 py-8 text-center text-sm text-gray-500 dark:text-gray-400">
                   {t('noProjectsFound')}
+                  {!query.trim() && (
+                    <Link to="/projects" onClick={closeMenu} className="mt-2 block font-medium text-primary hover:underline">
+                      {t('goToProjects')}
+                    </Link>
+                  )}
                 </div>
-              ) : (
-                filteredProjects.map((project) => {
+              )}
+              {filteredProjects.map((project) => {
                   const isSelected = project.id === selectedProject?.id;
                   return (
                     <button
                       key={project.id}
                       type="button"
-                      role="option"
-                      aria-selected={isSelected}
+                      aria-pressed={isSelected}
                       onClick={() => selectProject(project)}
                       className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-start transition-colors ${isSelected ? 'bg-blue-50 dark:bg-blue-950/40' : 'hover:bg-gray-100 dark:hover:bg-gray-800'}`}
                     >
@@ -302,8 +244,7 @@ export function ProjectSelector({
                       {isSelected && <Check className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />}
                     </button>
                   );
-                })
-              )}
+                })}
             </div>
 
             {showCreateButton && (

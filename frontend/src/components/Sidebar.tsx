@@ -74,55 +74,38 @@ export function Sidebar({
 }: SidebarProps) {
   const location = useLocation();
   const { logout, user } = useAuthStore();
-  const { selectedProject, projects } = useProjectStore();
+  const selectedProject = useProjectStore((state) => state.selectedProject);
   const { t, isRTL } = useTranslation();
   const { appName, appLogoUrl } = useAppName(false);
 
-  // Build project-scoped navigation based on selected project and available projects
+  const accountNavigation: NavigationGroup = {
+    name: t('user'),
+    items: [
+      { name: t('profile'), href: '/profile', icon: User },
+      { name: t('apiTokens'), href: '/api-tokens', icon: KeyRound },
+      { name: t('settings'), href: '/settings', icon: Settings2 },
+      ...(isAdminUser(user) ? [{ name: t('administrator'), href: '/administrator', icon: ShieldCheck }] : []),
+    ],
+  };
+
   const buildNavigation = (): NavigationGroup[] => {
     const projectId = selectedProject?.id;
-    const hasProjectsInDb = projects && projects.length > 0;
-    
-    if (!hasProjectsInDb) {
-      // Show only essential navigation when no projects exist in database
-      return [
-        {
-          name: t('gettingStarted'),
-          items: [
-            { name: t('projects'), href: '/projects', icon: FolderOpen },
-          ]
-        },
-        {
-          name: t('user'),
-          items: [
-            { name: t('profile'), href: '/profile', icon: User },
-            { name: t('settings'), href: '/settings', icon: Settings2 },
-            ...(isAdminUser(user) ? [{ name: t('administrator'), href: '/administrator', icon: ShieldCheck }] : []),
-          ]
-        }
-      ];
-    }
-    
+    const mainItems: NavigationGroup['items'] = [
+      { name: t('projects'), href: '/projects', icon: FolderOpen },
+      { name: t('overview'), href: '/dashboard', icon: LayoutDashboard },
+    ];
+
     if (!projectId) {
-      // Show global navigation when projects exist but none is selected
       return [
         {
           name: t('global'),
           items: [
-            { name: t('projects'), href: '/projects', icon: FolderOpen },
+            ...mainItems,
             { name: t('docHub'), href: '/docs', icon: BookOpen },
-            { name: t('environments'), href: '/environments', icon: Settings },
             { name: t('activity'), href: '/activity-management', icon: BarChart3 },
           ]
         },
-        {
-          name: t('user'),
-          items: [
-            { name: t('profile'), href: '/profile', icon: User },
-            { name: t('settings'), href: '/settings', icon: Settings2 },
-            ...(isAdminUser(user) ? [{ name: t('administrator'), href: '/administrator', icon: ShieldCheck }] : []),
-          ]
-        }
+        accountNavigation,
       ];
     }
 
@@ -131,8 +114,7 @@ export function Sidebar({
       {
         name: t('main'),
         items: [
-          { name: t('projects'), href: '/projects', icon: FolderOpen },
-          { name: t('overview'), href: '/dashboard', icon: LayoutDashboard },
+          ...mainItems,
           { name: t('navAskAi'), href: `/projects/${projectId}/ask`, icon: Sparkles, feature: 'ask_ai' },
         ]
       },
@@ -181,14 +163,7 @@ export function Sidebar({
           { name: t('environments'), href: `/projects/${projectId}/environments`, icon: Settings, feature: 'environments' },
         ]
       },
-      {
-        name: t('user'),
-        items: [
-          { name: t('profile'), href: '/profile', icon: User },
-          { name: t('apiTokens'), href: '/api-tokens', icon: KeyRound },
-          { name: t('settings'), href: '/settings', icon: Settings2 },
-        ]
-      }
+      accountNavigation,
     ];
   };
 
