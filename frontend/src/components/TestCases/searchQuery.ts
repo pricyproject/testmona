@@ -40,14 +40,18 @@ const stripQuotes = (value: string) => {
     ((value.startsWith('"') && value.endsWith('"')) ||
       (value.startsWith("'") && value.endsWith("'")))
   ) {
-    return value.slice(1, -1);
+    return value.slice(1, -1).replace(/\\([\\'"])/g, '$1');
   }
   return value;
 };
 
 // Split on whitespace while keeping quoted spans (and quoted values after a colon) intact.
 const tokenize = (input: string): string[] =>
-  input.match(/[^\s:]+:(?:"[^"]*"|'[^']*'|\S*)|"[^"]*"|'[^']*'|\S+/g) ?? [];
+  input.match(/[^\s:]+:(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S*)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+/g) ?? [];
+
+export function quoteSearchValue(value: string): string {
+  return /[\s"'\\]/.test(value) ? `"${value.replace(/["\\]/g, '\\$&')}"` : value;
+}
 
 export function parseSearchQuery(query: string): ParsedQuery {
   const terms: string[] = [];

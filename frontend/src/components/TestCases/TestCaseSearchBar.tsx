@@ -3,6 +3,7 @@ import { Search, X, CornerDownLeft } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { useTranslation } from '@/hooks/useTranslation';
+import { quoteSearchValue } from './searchQuery';
 
 export interface SearchSuggestionGroup {
   key: string;
@@ -62,6 +63,7 @@ export function TestCaseSearchBar({
   // Global "/" shortcut to jump straight into search (skips when already typing).
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"]'))) return;
       if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target)) {
         event.preventDefault();
         inputRef.current?.focus();
@@ -90,7 +92,7 @@ export function TestCaseSearchBar({
         .filter((v) => !partial || v.value.includes(partial) || v.label.toLowerCase().includes(partial))
         .slice(0, 8)
         .map((v) => ({
-          insert: `${negate ? '-' : ''}${group.key}:${v.value.includes(' ') ? `"${v.value}"` : v.value} `,
+          insert: `${negate ? '-' : ''}${group.key}:${quoteSearchValue(v.value)} `,
           continues: false,
           primary: v.label,
           secondary: `${group.key}:`,
