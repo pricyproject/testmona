@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useMemo, useState, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,11 +20,11 @@ import {
   DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, DragEndEvent,
 } from '@dnd-kit/core';
 import {
-  arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy, useSortable,
+  arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ReportsData } from '@/hooks/useReportsData';
-import { SectionKey } from '@/components/reports/reportsUtils';
+import { DashboardWidgetDef, SectionKey } from '@/components/reports/reportsUtils';
 
 interface WidgetMeta {
   def: string;
@@ -46,10 +46,11 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
   const { t, isRTL } = useTranslation();
   const { formatDate, formatDateTime } = useDateFormat();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const {
     timeRange, setTimeRange, isEditMode, handleToggleEditMode, loadDashboardAnalytics,
     handleExportReport, dashboardAnalytics, analyticsTimeSeries, dashboardWidgets,
-    setDashboardWidgets, error, selectedProject,
+    setDashboardWidgets, error, selectedProject, layoutLoading, layoutSaving,
   } = ctx;
   const isLoading = ctx.sectionLoading('overview');
 
@@ -65,9 +66,9 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
     const points = Array.isArray(analyticsTimeSeries?.points) ? analyticsTimeSeries.points : [];
     return points.map((point: any) => ({
       date: point.date,
-      label: formatDate(point.date, { month: 'short', day: 'numeric' }),
-      passRate: Number(point.pass_rate || 0),
-      failureRate: Number(point.failure_rate || 0),
+      label: formatDate(point.date, { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+      passRate: Number(point.executed) > 0 ? Number(point.pass_rate || 0) : null,
+      failureRate: Number(point.executed) > 0 ? Number(point.failure_rate || 0) : null,
       executed: Number(point.executed || 0),
       passed: Number(point.passed || 0),
       defects: Number(point.defects_found || 0),
@@ -112,13 +113,12 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
-    if (active.id !== over?.id) {
-      setDashboardWidgets((items) => {
-        const oldIndex = items.findIndex((item) => item.id === active.id);
-        const newIndex = items.findIndex((item) => item.id === over?.id);
-        return arrayMove(items, oldIndex, newIndex);
-      });
-    }
+    if (!over || active.id === over.id) return;
+    setDashboardWidgets((items) => {
+      const oldIndex = items.findIndex((item) => item.id === active.id);
+      const newIndex = items.findIndex((item) => item.id === over.id);
+      return oldIndex >= 0 && newIndex >= 0 ? arrayMove(items, oldIndex, newIndex) : items;
+    });
   };
 
   // Per-widget metadata: definition (for tooltip), whether a rising value is good,
@@ -140,8 +140,8 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
     },
   };
 
-  const renderKPIWidget = (widget: any) => {
-    const kpiData = dashboardAnalytics?.kpi_data;
+  const renderKPIWidget = (widget: DashboardWidgetDef) => {
+    const kpiData = isLoading ? null : dashboardAnalytics?.kpi_data;
     if (!kpiData) {
       return (
         <Card className="h-full">
@@ -189,7 +189,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
       if (!m || isEditMode) return;
       if (m.drill.section) {
         // Navigate so the drilled-into section becomes a real, linkable URL.
-        navigate(`/projects/${selectedProject}/reports/${m.drill.section}`);
+        navigate({ pathname: `/projects/${selectedProject}/reports/${m.drill.section}`, search });
       } else if (m.drill.href) {
         navigate(m.drill.href);
       }
@@ -209,7 +209,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             handleDrill();
           }
         }}
-        aria-label={interactive ? `${t(widget.title as any)} — open related view` : undefined}
+        aria-label={interactive ? t(widget.title) : undefined}
       >
         <CardHeader className="pb-2">
           <div className="flex items-center justify-between gap-1">
@@ -254,35 +254,6 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
     );
   };
 
-  const SortableWidget = ({ widget }: { widget: any }) => {
-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: widget.id });
-    const style = {
-      transform: CSS.Transform.toString(transform),
-      transition,
-      opacity: isDragging ? 0.5 : 1,
-    };
-    return (
-      <div
-        ref={setNodeRef}
-        style={style}
-        className={`${widget.size === 'large' ? 'col-span-2' : ''} ${isEditMode ? 'cursor-move' : ''}`}
-      >
-        <div className="h-full relative group">
-          {isEditMode && (
-            <div
-              className="absolute top-2 left-2 z-10 p-1 bg-white dark:bg-gray-800 rounded-md shadow-xs border border-gray-200 dark:border-gray-700"
-              {...attributes}
-              {...listeners}
-            >
-              <GripVertical className="h-4 w-4 text-gray-500" />
-            </div>
-          )}
-          <div className={`${isEditMode ? 'opacity-75' : ''}`}>{renderKPIWidget(widget)}</div>
-        </div>
-      </div>
-    );
-  };
-
   const renderQualityTrendChart = () => {
     const seriesLabel = (key: string) =>
       t(TREND_SERIES.find((s) => s.key === key)!.labelKey as any);
@@ -311,35 +282,35 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               <CardTitle className="text-base">{t('reports_qualityTrendTitle')}</CardTitle>
               <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_qualityTrendSubtitle')}</p>
             </div>
-            {trendStats.hasSignal && (
+            {!isLoading && trendStats.hasSignal && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <Badge variant="secondary">{t('reports_trendExecuted', { count: trendStats.executed })}</Badge>
                 <Badge variant="outline">{t('reports_trendDefects', { count: trendStats.defects })}</Badge>
-                <Badge className="bg-emerald-50 text-emerald-700 hover:bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-300">
+                {trendStats.executed > 0 && <Badge className="bg-emerald-50 text-emerald-700 hover:bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-300">
                   {t('reports_trendAvgPass', { value: Math.round(trendStats.avgPassRate) })}
-                </Badge>
+                </Badge>}
               </div>
             )}
           </div>
         </CardHeader>
         <CardContent>
-          {isLoading && !trendPoints.length ? (
+          {isLoading ? (
             <div className="flex h-72 items-center justify-center">
               <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
             </div>
           ) : !trendPoints.length || !trendStats.hasSignal ? (
             <div className="flex h-72 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-4 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
               <Activity className="mb-2 h-8 w-8 text-gray-400" />
-              {t('reports_noTrendData')}
+              {!analyticsTimeSeries && error ? error : t('reports_noTrendData')}
             </div>
           ) : (
             <>
-              <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+              {trendStats.activeDays > 1 && <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
                 <span className={insightTone} aria-hidden>
                   <InsightIcon className="h-4 w-4" />
                 </span>
                 <span>{insightText}</span>
-              </div>
+              </div>}
               {/* Charts stay LTR internally; RTL users instead get a reversed time
                   axis so the direction of time reads correctly in every locale. */}
               <div className="mt-1 h-72" dir="ltr">
@@ -391,7 +362,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                       content={(props) => <TrendTooltip {...props} hidden={hiddenSeries} />}
                       cursor={{ stroke: '#94a3b8', strokeOpacity: 0.4, strokeDasharray: '4 4' }}
                     />
-                    <ReferenceLine
+                    {!hiddenSeries.passRate && trendStats.executed > 0 && <ReferenceLine
                       yAxisId="rate"
                       y={trendStats.avgPassRate}
                       stroke="#10b981"
@@ -403,7 +374,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                         fill: '#10b981',
                         fontSize: 10,
                       }}
-                    />
+                    />}
                     <Area
                       yAxisId="count"
                       type="monotone"
@@ -420,6 +391,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                       yAxisId="rate"
                       type="monotone"
                       dataKey="passRate"
+                      connectNulls
                       name={seriesLabel('passRate')}
                       hide={!!hiddenSeries.passRate}
                       stroke="#10b981"
@@ -431,6 +403,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                       yAxisId="rate"
                       type="monotone"
                       dataKey="failureRate"
+                      connectNulls
                       name={seriesLabel('failureRate')}
                       hide={!!hiddenSeries.failureRate}
                       stroke="#f43f5e"
@@ -483,11 +456,11 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               <SelectItem value="90d">{t('reports_timeLast90d')}</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant={isEditMode ? 'default' : 'outline-solid'} onClick={handleToggleEditMode}>
-            <Settings className="h-4 w-4 mr-2" />
+          <Button variant={isEditMode ? 'default' : 'outline-solid'} onClick={handleToggleEditMode} disabled={layoutLoading || layoutSaving}>
+            {layoutLoading || layoutSaving ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Settings className="h-4 w-4 me-2" />}
             {isEditMode ? t('reports_saveLayout') : t('reports_customize')}
           </Button>
-          <Button variant="outline" onClick={() => loadDashboardAnalytics()}>
+          <Button variant="outline" onClick={() => loadDashboardAnalytics()} disabled={isLoading}>
             <RefreshCw className="h-4 w-4 mr-2" />
             {t('reports_refresh')}
           </Button>
@@ -498,7 +471,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
           )}
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={handleExportReport}>
+          <Button variant="outline" onClick={handleExportReport} disabled={isLoading}>
             <Download className="h-4 w-4 mr-2" />
             {t('reports_exportDashboard')}
           </Button>
@@ -514,10 +487,12 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
       {isEditMode ? (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          <SortableContext items={dashboardWidgets.map((w) => w.id)} strategy={verticalListSortingStrategy}>
+          <SortableContext items={dashboardWidgets.map((w) => w.id)} strategy={rectSortingStrategy}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {dashboardWidgets.map((widget) => (
-                <SortableWidget key={widget.id} widget={widget} />
+                <SortableWidget key={widget.id} widget={widget} label={t('reports_reorderWidget', { name: t(widget.title) })}>
+                  {renderKPIWidget(widget)}
+                </SortableWidget>
               ))}
             </div>
           </SortableContext>
@@ -525,7 +500,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {dashboardWidgets.map((widget) => (
-            <div key={widget.id} className={`${widget.size === 'large' ? 'col-span-2' : ''}`}>
+            <div key={widget.id} className={widget.size === 'large' ? 'md:col-span-2' : undefined}>
               {renderKPIWidget(widget)}
             </div>
           ))}
@@ -534,7 +509,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
       {renderQualityTrendChart()}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      {!isLoading && dashboardAnalytics && <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -611,7 +586,30 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             </div>
           </CardContent>
         </Card>
-      </div>
+      </div>}
+    </div>
+  );
+}
+
+function SortableWidget({ widget, label, children }: { widget: DashboardWidgetDef; label: string; children: ReactNode }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: widget.id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.5 : 1 }}
+      className={cn('relative min-w-0', widget.size === 'large' && 'md:col-span-2')}
+    >
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        className="absolute bottom-2 end-2 z-10 cursor-grab touch-none rounded-md border bg-background p-1 shadow-xs"
+        {...attributes}
+        {...listeners}
+        aria-label={label}
+      >
+        <GripVertical className="h-4 w-4 text-gray-500" aria-hidden />
+      </button>
+      {children}
     </div>
   );
 }
@@ -624,8 +622,8 @@ function TrendTooltip({ active, payload, hidden }: any) {
   if (!active || !payload?.length) return null;
   const point = payload[0]?.payload || {};
   const rows = [
-    { key: 'passRate', label: t('reports_trendPassRate'), value: `${point.passRate ?? 0}%` },
-    { key: 'failureRate', label: t('reports_trendFailureRate'), value: `${point.failureRate ?? 0}%` },
+    { key: 'passRate', label: t('reports_trendPassRate'), value: point.passRate == null ? '—' : `${point.passRate}%` },
+    { key: 'failureRate', label: t('reports_trendFailureRate'), value: point.failureRate == null ? '—' : `${point.failureRate}%` },
     { key: 'executed', label: t('reports_trendExecutedLabel'), value: point.executed ?? 0 },
     { key: 'testCasesAdded', label: t('reports_trendAddedLabel'), value: point.testCasesAdded ?? 0 },
     { key: 'defects', label: t('reports_trendDefectsLabel'), value: point.defects ?? 0 },

@@ -3203,6 +3203,7 @@ export const fa = {
   reports_refresh: 'تازه‌سازی',
   reports_customize: 'سفارشی‌سازی',
   reports_saveLayout: 'ذخیرهٔ چیدمان',
+  reports_reorderWidget: 'تغییر ترتیب {name}',
   reports_exportDashboard: 'خروجی داشبورد',
   reports_updatedTime: 'به‌روزرسانی در {time}',
   reports_loadingAnalyticsData: 'در حال بارگیری داده‌های تحلیلی...',
@@ -3585,7 +3586,7 @@ export const fa = {
   // Reports - Toasts
   reports_toast_layoutSaved: 'چیدمان ذخیره شد',
   reports_toast_layoutSavedSynced: 'چیدمان شما ذخیره شده و در همهٔ دستگاه‌ها همراه شما خواهد بود.',
-  reports_toast_layoutSavedLocal: 'چیدمان شما در این دستگاه ذخیره شد. برای همگام‌سازی بین دستگاه‌ها وارد شوید.',
+  reports_toast_layoutSavedLocal: 'چیدمان شما در این دستگاه ذخیره شد.',
   reports_toast_layoutSavedLocallyOnly: 'فقط به‌صورت محلی ذخیره شد',
   reports_toast_layoutPartialSave: 'در این دستگاه ذخیره شد، ولی نسخهٔ سرور به‌روز نشد.',
   reports_toast_couldNotSaveLayout: 'ذخیرهٔ چیدمان ناموفق بود',

@@ -3229,6 +3229,7 @@ export const ar = {
   reports_refresh: 'تحديث',
   reports_customize: 'تخصيص',
   reports_saveLayout: 'حفظ التخطيط',
+  reports_reorderWidget: 'إعادة ترتيب {name}',
   reports_exportDashboard: 'تصدير اللوحة',
   reports_updatedTime: 'تم التحديث {time}',
   reports_loadingAnalyticsData: 'جاري تحميل بيانات التحليلات...',
@@ -3611,7 +3612,7 @@ export const ar = {
   // Reports - Toasts
   reports_toast_layoutSaved: 'تم حفظ التخطيط',
   reports_toast_layoutSavedSynced: 'تم حفظ تخطيطك وسيتبعك عبر الأجهزة.',
-  reports_toast_layoutSavedLocal: 'تم حفظ تخطيطك على هذا الجهاز. سجّل الدخول للمزامنة عبر الأجهزة.',
+  reports_toast_layoutSavedLocal: 'تم حفظ تخطيطك على هذا الجهاز.',
   reports_toast_layoutSavedLocallyOnly: 'تم الحفظ محليًا فقط',
   reports_toast_layoutPartialSave: 'تم الحفظ على هذا الجهاز، لكن لم يتم تحديث النسخة على الخادم.',
   reports_toast_couldNotSaveLayout: 'تعذر حفظ التخطيط',

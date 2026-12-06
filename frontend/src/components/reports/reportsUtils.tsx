@@ -55,29 +55,34 @@ export const DEFAULT_WIDGETS: DashboardWidgetDef[] = [
   { id: 'defectDensity', title: 'reports_widgetTitleDefectDensity', type: 'kpi', size: 'medium', position: { x: 1, y: 2 } },
 ];
 
-export const widgetLayoutKey = (projectId: number) => `reports.dashboardWidgets.v2.${projectId}`;
+const widgetLayoutKey = (projectId: number, userId?: number) =>
+  `reports.dashboardWidgets.v2.${projectId}${userId == null ? '' : `.${userId}`}`;
 
-export const loadWidgetLayout = (projectId: number): DashboardWidgetDef[] => {
+export const loadWidgetLayout = (projectId: number, userId?: number): {
+  widgets: DashboardWidgetDef[];
+  pendingSync: boolean;
+} => {
   try {
-    const raw = localStorage.getItem(widgetLayoutKey(projectId));
-    if (!raw) return DEFAULT_WIDGETS;
-    const savedIds = JSON.parse(raw);
-    if (!Array.isArray(savedIds)) return DEFAULT_WIDGETS;
-    const byId = new Map(DEFAULT_WIDGETS.map((w) => [w.id, w]));
-    const ordered = savedIds
-      .map((id: string) => byId.get(id))
-      .filter((w): w is DashboardWidgetDef => Boolean(w));
-    // Append widgets that were introduced after this layout was saved.
-    const missing = DEFAULT_WIDGETS.filter((w) => !savedIds.includes(w.id));
-    return ordered.length ? [...ordered, ...missing] : DEFAULT_WIDGETS;
+    const raw = localStorage.getItem(widgetLayoutKey(projectId, userId))
+      ?? localStorage.getItem(widgetLayoutKey(projectId));
+    const saved = raw ? JSON.parse(raw) : null;
+    return {
+      widgets: reconcileLayoutIds(Array.isArray(saved) ? saved : saved?.ids),
+      pendingSync: saved?.pendingSync === true,
+    };
   } catch {
-    return DEFAULT_WIDGETS;
+    return { widgets: DEFAULT_WIDGETS, pendingSync: false };
   }
 };
 
-export const saveWidgetLayout = (projectId: number, widgets: { id: string }[]): boolean => {
+export const saveWidgetLayout = (
+  projectId: number, userId: number | undefined, widgets: DashboardWidgetDef[], pendingSync: boolean,
+): boolean => {
   try {
-    localStorage.setItem(widgetLayoutKey(projectId), JSON.stringify(widgets.map((w) => w.id)));
+    localStorage.setItem(widgetLayoutKey(projectId, userId), JSON.stringify({
+      ids: widgets.map((widget) => widget.id),
+      pendingSync,
+    }));
     return true;
   } catch {
     return false;
@@ -92,10 +97,11 @@ export const LAYOUT_WIDGET_TYPE = '__layout__';
 export const reconcileLayoutIds = (savedIds: unknown): DashboardWidgetDef[] => {
   if (!Array.isArray(savedIds)) return DEFAULT_WIDGETS;
   const byId = new Map(DEFAULT_WIDGETS.map((w) => [w.id, w]));
-  const ordered = savedIds
-    .map((id) => byId.get(String(id)))
+  const ids = new Set(savedIds);
+  const ordered = [...ids]
+    .map((id) => byId.get(id))
     .filter((w): w is DashboardWidgetDef => Boolean(w));
-  const missing = DEFAULT_WIDGETS.filter((w) => !(savedIds as string[]).includes(w.id));
+  const missing = DEFAULT_WIDGETS.filter((w) => !ids.has(w.id));
   return ordered.length ? [...ordered, ...missing] : DEFAULT_WIDGETS;
 };
 

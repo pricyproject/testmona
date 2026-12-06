@@ -3380,6 +3380,7 @@ export const en = {
   reports_refresh: 'Refresh',
   reports_customize: 'Customize',
   reports_saveLayout: 'Save Layout',
+  reports_reorderWidget: 'Reorder {name}',
   reports_exportDashboard: 'Export Dashboard',
   reports_updatedTime: 'Updated {time}',
   reports_loadingAnalyticsData: 'Loading analytics data...',
@@ -3763,7 +3764,7 @@ export const en = {
   // Reports - Toasts
   reports_toast_layoutSaved: 'Layout saved',
   reports_toast_layoutSavedSynced: 'Your layout is saved and will follow you across devices.',
-  reports_toast_layoutSavedLocal: 'Your layout is saved on this device. Sign in to sync across devices.',
+  reports_toast_layoutSavedLocal: 'Your layout is saved on this device.',
   reports_toast_layoutSavedLocallyOnly: 'Saved locally only',
   reports_toast_layoutPartialSave: 'Saved on this device, but the server copy could not be updated.',
   reports_toast_couldNotSaveLayout: 'Could not save layout',

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useToast } from '@/hooks/use-toast';
-import { useAuthStore } from '@/stores/authStore';
+import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { analyticsAPI, auditAPI } from '@/lib/api';
 import {
   DashboardWidgetDef,
@@ -41,9 +41,13 @@ export interface TraceabilityFilters {
 export function useReportsData(selectedProject: number | null, activeSection: SectionKey) {
   const { t } = useTranslation();
   const { toast } = useToast();
-  const currentUser = useAuthStore((s) => s.user);
+  const { user: currentUser, canWrite } = useProjectPermissions(selectedProject);
+  const userId = currentUser?.id;
 
   const [layoutWidgetId, setLayoutWidgetId] = useState<number | null>(null);
+  const [layoutLoading, setLayoutLoading] = useState(Boolean(userId && canWrite));
+  const [layoutSaving, setLayoutSaving] = useState(false);
+  const layoutLookupSucceeded = useRef(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [timeRange, setTimeRange] = useState('7d');
   const [isEditMode, setIsEditMode] = useState(false);
@@ -92,9 +96,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   const [granularInsights, setGranularInsights] = useState<any>(null);
   const [shareableReports, setShareableReports] = useState<any[]>([]);
   const [dashboardWidgets, setDashboardWidgets] = useState<DashboardWidgetDef[]>(
-    () => {
-      return selectedProject == null ? DEFAULT_WIDGETS : loadWidgetLayout(selectedProject);
-    }
+    () => selectedProject == null ? DEFAULT_WIDGETS : loadWidgetLayout(selectedProject, userId).widgets,
   );
 
   const [traceabilityData, setTraceabilityData] = useState<any>(null);
@@ -118,22 +120,29 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   useEffect(() => {
     const id = selectedProject;
     if (id == null) return;
-    setDashboardWidgets(loadWidgetLayout(id));
+    const localLayout = loadWidgetLayout(id, userId);
+    setDashboardWidgets(localLayout.widgets);
     setLayoutWidgetId(null);
+    layoutLookupSucceeded.current = false;
 
-    if (!currentUser) return;
+    if (!userId || !canWrite) {
+      setLayoutLoading(false);
+      return;
+    }
+    setLayoutLoading(true);
     let cancelled = false;
     analyticsAPI
       .getDashboardWidgets(id)
       .then((widgets: any[]) => {
         if (cancelled) return;
+        layoutLookupSucceeded.current = true;
         const layoutWidget = (widgets || []).find(
           (w: any) => w?.widget_type === LAYOUT_WIDGET_TYPE,
         );
         if (layoutWidget) {
           setLayoutWidgetId(layoutWidget.id);
           const ids = layoutWidget.widget_config?.ids;
-          if (Array.isArray(ids)) {
+          if (Array.isArray(ids) && !localLayout.pendingSync) {
             setDashboardWidgets(reconcileLayoutIds(ids));
           }
         }
@@ -141,11 +150,14 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       .catch((err) => {
         // Failure is non-fatal — localStorage layout already applied.
         console.error('Failed to load dashboard layout from backend:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setLayoutLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedProject, currentUser?.id]);
+  }, [selectedProject, userId, canWrite]);
 
   const loadDashboardAnalytics = async (): Promise<boolean> => {
     if (!selectedProject) return false;
@@ -340,45 +352,61 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
 
   // Toggle dashboard edit mode; persist the widget layout when leaving edit mode.
   const handleToggleEditMode = async () => {
-    if (isEditMode && selectedProject) {
-      const local = saveWidgetLayout(selectedProject, dashboardWidgets);
-      let synced = local;
-      if (currentUser) {
-        try {
-          const ids = dashboardWidgets.map((w) => w.id);
-          if (layoutWidgetId) {
-            await analyticsAPI.updateDashboardWidget(layoutWidgetId, { widget_config: { ids } });
-          } else {
-            const created = await analyticsAPI.createDashboardWidget({
-              user_id: currentUser.id,
-              project_id: selectedProject,
-              widget_type: LAYOUT_WIDGET_TYPE,
-              widget_title: 'Dashboard Layout',
-              widget_config: { ids },
-              position_x: 0,
-              position_y: 0,
-              width: 1,
-              height: 1,
-              is_visible: true,
-            });
-            if (created?.id) setLayoutWidgetId(created.id);
-          }
-        } catch (err) {
-          console.error('Failed to sync layout to backend:', err);
-          synced = false;
-        }
-      }
-      toast({
-        title: synced ? t('reports_toast_layoutSaved') : t('reports_toast_layoutSavedLocallyOnly'),
-        description: synced
-          ? currentUser
-            ? t('reports_toast_layoutSavedSynced')
-            : t('reports_toast_layoutSavedLocal')
-          : t('reports_toast_layoutPartialSave'),
-        variant: synced ? 'default' : 'destructive',
-      });
+    if (layoutLoading || layoutSaving || selectedProject == null) return;
+    if (!isEditMode) {
+      setIsEditMode(true);
+      return;
     }
-    setIsEditMode((prev) => !prev);
+    setIsEditMode(false);
+    setLayoutSaving(true);
+    const shouldSync = Boolean(userId && canWrite);
+    const local = saveWidgetLayout(selectedProject, userId, dashboardWidgets, shouldSync);
+    let synced = false;
+    try {
+      if (userId && canWrite) {
+        const ids = dashboardWidgets.map((w) => w.id);
+        let widgetId = layoutWidgetId;
+        if (!layoutLookupSucceeded.current) {
+          const widgets = await analyticsAPI.getDashboardWidgets(selectedProject);
+          widgetId = widgets.find((widget: { widget_type: string }) => widget.widget_type === LAYOUT_WIDGET_TYPE)?.id ?? null;
+          layoutLookupSucceeded.current = true;
+          setLayoutWidgetId(widgetId);
+        }
+        if (widgetId) {
+          await analyticsAPI.updateDashboardWidget(widgetId, { widget_config: { ids } });
+        } else {
+          const created = await analyticsAPI.createDashboardWidget({
+            user_id: userId,
+            project_id: selectedProject,
+            widget_type: LAYOUT_WIDGET_TYPE,
+            widget_title: t('reports_customize'),
+            widget_config: { ids },
+            position_x: 0,
+            position_y: 0,
+            width: 1,
+            height: 1,
+            is_visible: true,
+          });
+          if (created?.id) setLayoutWidgetId(created.id);
+        }
+        synced = true;
+        saveWidgetLayout(selectedProject, userId, dashboardWidgets, false);
+      }
+    } catch (err) {
+      layoutLookupSucceeded.current = false;
+      console.error('Failed to sync layout to backend:', err);
+    } finally {
+      setLayoutSaving(false);
+    }
+    const saved = synced || local;
+    toast({
+      title: !saved ? t('reports_toast_couldNotSaveLayout')
+        : shouldSync && !synced ? t('reports_toast_layoutSavedLocallyOnly') : t('reports_toast_layoutSaved'),
+      description: synced ? t('reports_toast_layoutSavedSynced')
+        : !local ? t('reports_toast_browserStorageUnavailable')
+          : shouldSync ? t('reports_toast_layoutPartialSave') : t('reports_toast_layoutSavedLocal'),
+      variant: saved ? 'default' : 'destructive',
+    });
   };
 
   // Refresh the data for the active section and report the outcome honestly.
@@ -489,6 +517,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     timeRange,
     setTimeRange,
     isEditMode,
+    layoutLoading,
+    layoutSaving,
     setIsEditMode,
     error,
     errorByTab,

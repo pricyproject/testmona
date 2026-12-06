@@ -1943,6 +1943,8 @@ def register_analytics_dashboard_routes(app):
     ):
         if not rbac.has_permission(current_user, "write", widget.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if widget.user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Dashboard widgets can only be created for the current user")
         
         db_widget = create_dashboard_widget(db=db, widget=widget)
         
@@ -1988,8 +1990,10 @@ def register_analytics_dashboard_routes(app):
         if not db_widget:
             raise HTTPException(status_code=404, detail="Dashboard widget not found")
 
-        if not rbac.has_permission(current_user, "write", db_widget.project_id, db):
+        if db_widget.user_id != current_user.id or not rbac.has_permission(current_user, "write", db_widget.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if {"id", "user_id", "project_id", "created_at"} & widget.keys():
+            raise HTTPException(status_code=400, detail="Dashboard widget identity cannot be changed")
 
         db_widget = update_dashboard_widget(db, widget_id=widget_id, widget_data=widget)
         
