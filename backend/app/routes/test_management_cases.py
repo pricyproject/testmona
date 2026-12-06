@@ -1,5 +1,5 @@
 from fastapi import Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, contains_eager, joinedload, selectinload
 from typing import List, Optional
 from sqlalchemy import desc, case, func, cast, Date
 from datetime import datetime, timedelta, timezone
@@ -384,7 +384,7 @@ def register_case_routes(app):
             return []
 
         query = db.query(models.TestCase).options(
-            joinedload(models.TestCase.test_suite).joinedload(models.TestSuite.project),
+            contains_eager(models.TestCase.test_suite).joinedload(models.TestSuite.project),
             joinedload(models.TestCase.section),
             joinedload(models.TestCase.creator),
             selectinload(models.TestCase.custom_field_values),
@@ -509,7 +509,7 @@ def register_case_routes(app):
         if db_test_case is None or getattr(db_test_case, "is_deleted", False):
             raise HTTPException(status_code=404, detail="Test case not found")
 
-        test_suite = crud.get_test_suite(db, test_suite_id=db_test_case.test_suite_id)
+        test_suite = db_test_case.test_suite
         if not test_suite:
             raise HTTPException(status_code=404, detail="Test suite not found for this test case")
 

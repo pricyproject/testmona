@@ -17,13 +17,13 @@ logger = logging.getLogger(__name__)
 
 
 def register_section_step_routes(app):
-    @app.get("/projects/{project_id}/sections/hierarchy",
+    @app.get("/projects/{project_id}/sections/hierarchy", response_model=None,
              dependencies=[Depends(require_any_project_feature("test_cases", "test_suites"))])
     def get_project_section_hierarchy(
         project_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
-    ):
+    ) -> dict[str, object]:
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -32,46 +32,47 @@ def register_section_step_routes(app):
         test_suites = (
             db.query(models.TestSuite)
             .filter(models.TestSuite.project_id == project_id)
-            .order_by(models.TestSuite.name.asc())
+            .order_by(models.TestSuite.name.asc(), models.TestSuite.id.asc())
             .all()
         )
-        suite_ids = [s.id for s in test_suites]
-
-        sections_by_suite: dict[int, list[models.TestCaseSection]] = {sid: [] for sid in suite_ids}
-        all_sections: list[models.TestCaseSection] = []
-        if suite_ids:
-            all_sections = (
-                db.query(models.TestCaseSection)
-                .filter(models.TestCaseSection.test_suite_id.in_(suite_ids))
-                .order_by(
-                    models.TestCaseSection.order_index.asc().nullslast(),
-                    models.TestCaseSection.name.asc(),
-                )
-                .all()
+        all_sections = (
+            db.query(models.TestCaseSection)
+            .join(models.TestSuite)
+            .filter(models.TestSuite.project_id == project_id)
+            .order_by(
+                models.TestCaseSection.order_index.asc().nullslast(),
+                models.TestCaseSection.name.asc(),
+                models.TestCaseSection.id.asc(),
             )
-            for sec in all_sections:
-                sections_by_suite.setdefault(sec.test_suite_id, []).append(sec)
+            .all()
+        ) if test_suites else []
 
-        section_ids = [s.id for s in all_sections]
-        counts_by_section: dict[int, int] = {sid: 0 for sid in section_ids}
-        if section_ids:
-            tc_counts = (
+        counts_by_section: dict[int, int] = {}
+        if all_sections:
+            counts_by_section = dict(
                 db.query(models.TestCase.section_id, func.count(models.TestCase.id))
+                .join(models.TestCaseSection, models.TestCase.section_id == models.TestCaseSection.id)
+                .join(models.TestSuite, models.TestCaseSection.test_suite_id == models.TestSuite.id)
                 .filter(
-                    models.TestCase.section_id.in_(section_ids),
-                    ((models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False))),
+                    models.TestSuite.project_id == project_id,
+                    models.TestCase.test_suite_id == models.TestCaseSection.test_suite_id,
+                    models.TestCase.is_deleted.is_not(True),
                 )
                 .group_by(models.TestCase.section_id)
                 .all()
             )
-            for sid, cnt in tc_counts:
-                counts_by_section[sid] = int(cnt or 0)
 
-        children_by_parent: dict[Optional[int], list[models.TestCaseSection]] = {}
+        sections_by_id = {section.id: section for section in all_sections}
+        roots_by_suite: dict[int, list[models.TestCaseSection]] = {}
+        children_by_parent: dict[int, list[models.TestCaseSection]] = {}
         for sec in all_sections:
-            children_by_parent.setdefault(sec.parent_section_id, []).append(sec)
+            parent = sections_by_id.get(sec.parent_section_id)
+            if parent is None or parent.test_suite_id != sec.test_suite_id or parent.id == sec.id:
+                roots_by_suite.setdefault(sec.test_suite_id, []).append(sec)
+            else:
+                children_by_parent.setdefault(parent.id, []).append(sec)
 
-        def build_node(section: models.TestCaseSection) -> dict:
+        def build_node(section: models.TestCaseSection) -> dict[str, object]:
             return {
                 "id": section.id,
                 "name": section.name,
@@ -85,7 +86,6 @@ def register_section_step_routes(app):
 
         hierarchy = []
         for suite in test_suites:
-            roots = [s for s in sections_by_suite.get(suite.id, []) if s.parent_section_id is None]
             hierarchy.append({
                 "test_suite": {
                     "id": suite.id,
@@ -93,7 +93,7 @@ def register_section_step_routes(app):
                     "name": suite.name,
                     "description": suite.description,
                 },
-                "sections": [build_node(section) for section in roots],
+                "sections": [build_node(section) for section in roots_by_suite.get(suite.id, [])],
             })
 
         return {"project_id": project_id, "hierarchy": hierarchy}
