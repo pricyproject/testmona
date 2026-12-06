@@ -235,7 +235,7 @@ export const analyticsAPI = {
   },
   // Public viewer — works without authentication (the share token gates access).
   getSharedReport: async (shareToken: string) => {
-    const response = await api.get(`/analytics/shareable-reports/shared/${shareToken}`);
+    const response = await api.get(`/analytics/shareable-reports/shared/${encodeURIComponent(shareToken)}`);
     return response.data;
   },
   getTraceabilityMatrix: async (

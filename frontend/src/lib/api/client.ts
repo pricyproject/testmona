@@ -69,6 +69,11 @@ api.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
     const requestUrl = String(originalRequest?.url || "");
+    // The public report endpoint also uses 401 for a signed-in user who is
+    // outside the report's audience. Refreshing cannot grant report access.
+    if (error.response?.status === 401 && requestUrl.startsWith("/analytics/shareable-reports/shared/")) {
+      return Promise.reject(error);
+    }
     const isAuthEndpoint =
       requestUrl.includes("/refresh") ||
       requestUrl.includes("/token") ||

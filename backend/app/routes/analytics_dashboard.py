@@ -3,6 +3,7 @@ Analytics, dashboard, KPI data, test step results, and shareable reports routes.
 """
 
 from fastapi import Depends, HTTPException, Query, Request, Response
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from datetime import datetime, timedelta, UTC
@@ -223,9 +224,12 @@ REPORT_TYPE_SECTIONS = {
 }
 
 
-def _period_label(time_range, period_start=None, period_end=None):
+def _period_label(
+    time_range: str, period_start: datetime | None = None, period_end: datetime | None = None
+) -> str:
     if time_range == "custom" and period_start and period_end:
-        return f"{period_start.date().isoformat()} to {period_end.date().isoformat()}"
+        last_included_day = (period_end - timedelta(microseconds=1)).date()
+        return f"{period_start.date().isoformat()} to {last_included_day.isoformat()}"
     return {
         "24h": "Last 24 hours",
         "7d": "Last 7 days",
@@ -234,10 +238,12 @@ def _period_label(time_range, period_start=None, period_end=None):
     }.get(time_range, "Last 30 days")
 
 
-def _period_bounds(time_range, period_start=None, period_end=None):
-    end = period_end or datetime.now()
+def _period_bounds(
+    time_range: str, period_start: datetime | None = None, period_end: datetime | None = None
+) -> tuple[datetime, datetime]:
     if time_range == "custom" and period_start and period_end:
         return period_start, period_end
+    end = datetime.now()
     days = {
         "24h": 1,
         "7d": 7,
@@ -580,7 +586,10 @@ def _serialize_shareable_report(report, content=None):
 
 def _legacy_or_live_content(db, report):
     content = report.report_content or {}
-    if content.get("snapshot_mode") == "live" or ("kpis" not in content and "summary" not in content):
+    has_snapshot = "data_available" in content or any(
+        section in content for section in ("kpis", "summary", "recent_activity", "kpi_trends", "team_performance", "upcoming")
+    )
+    if content.get("snapshot_mode") == "live" or not has_snapshot:
         period = content.get("period") or {}
         period_start = _parse_optional_datetime(period.get("start"))
         period_end = _parse_optional_datetime(period.get("end"))
@@ -1501,10 +1510,12 @@ def register_analytics_dashboard_routes(app):
         title = request.title.strip()
         if request.expires_in_days is not None and not 1 <= request.expires_in_days <= 365:
             raise HTTPException(status_code=400, detail="expires_in_days must be between 1 and 365")
-        duplicate = db.query(models.ShareableReport).filter(
+        now = datetime.now()
+        duplicate = db.query(models.ShareableReport.id).filter(
             models.ShareableReport.project_id == request.project_id,
             models.ShareableReport.is_active == True,
-            models.ShareableReport.title.ilike(title),
+            func.lower(models.ShareableReport.title) == func.lower(title),
+            or_(models.ShareableReport.expires_at.is_(None), models.ShareableReport.expires_at > now),
         ).first()
         if duplicate:
             raise HTTPException(status_code=409, detail="An active shareable report with this title already exists")
@@ -1527,7 +1538,7 @@ def register_analytics_dashboard_routes(app):
         # Set expiration date
         expires_at = None
         if request.expires_in_days:
-            expires_at = datetime.now() + timedelta(days=request.expires_in_days)
+            expires_at = now + timedelta(days=request.expires_in_days)
         
         report_data = schemas.ShareableReportCreate(
             project_id=request.project_id,
@@ -1607,7 +1618,10 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         return _shareable_report_payload(db, report, include_token=True)
 
-    @app.get("/analytics/shareable-reports/{report_id}/download")
+    @app.get(
+        "/analytics/shareable-reports/{report_id}/download",
+        responses={400: {"description": "The requested export format is not enabled for this report"}},
+    )
     def download_shareable_report(
         report_id: int,
         format: str = Query("json", pattern="^(json|csv)$"),
@@ -1618,6 +1632,10 @@ def register_analytics_dashboard_routes(app):
         _validate_report_not_expired(report)
         if not rbac.has_permission(current_user, "read", report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+
+        export_formats = (report.report_content or {}).get("export_formats")
+        if export_formats and format not in export_formats:
+            raise HTTPException(status_code=400, detail="The requested export format is not enabled for this report")
 
         # Track downloads so view_count and last_viewed are meaningful, and audit
         # who pulled the report (compliance trail).

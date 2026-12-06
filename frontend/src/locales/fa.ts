@@ -3472,7 +3472,7 @@ export const fa = {
   reports_shareErrorRecipientsRequired: 'گزارش محدود حداقل یک گیرنده می‌خواهد.',
   reports_shareErrorInvalidEmail: 'ایمیل گیرنده نامعتبر است: {email}',
   reports_shareErrorCustomPeriodRequired: 'گزارش سفارشی به تاریخ شروع و پایان نیاز دارد.',
-  reports_shareErrorPeriodOrder: 'تاریخ شروع باید قبل از تاریخ پایان باشد.',
+  reports_shareErrorPeriodOrder: 'تاریخ شروع نمی‌تواند بعد از تاریخ پایان باشد.',
   reports_shareErrorSectionsRequired: 'حداقل یک بخش گزارش را انتخاب کنید.',
   reports_shareErrorExpiryRange: 'انقضا باید بین ۱ تا ۳۶۵ روز باشد.',
   reports_metricCoverage: 'پوشش',

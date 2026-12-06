@@ -3650,7 +3650,7 @@ export const en = {
   reports_shareErrorRecipientsRequired: 'Restricted reports require at least one recipient.',
   reports_shareErrorInvalidEmail: 'Invalid recipient email: {email}',
   reports_shareErrorCustomPeriodRequired: 'Custom reports require start and end dates.',
-  reports_shareErrorPeriodOrder: 'Start date must be before end date.',
+  reports_shareErrorPeriodOrder: 'The start date cannot be after the end date.',
   reports_shareErrorSectionsRequired: 'Select at least one report section.',
   reports_shareErrorExpiryRange: 'Expiry must be between 1 and 365 days.',
   reports_metricCoverage: 'Coverage',

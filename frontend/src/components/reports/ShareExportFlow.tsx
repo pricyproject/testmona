@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { DateField } from '@/components/ui/DateField';
@@ -22,14 +22,14 @@ import {
   ExternalLink,
   FileJson,
   Loader2,
-  Printer,
   RefreshCcw,
   Share2,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { analyticsAPI } from '@/lib/api';
+import { analyticsAPI, getApiErrorMessage } from '@/lib/api';
 import { ReportsData } from '@/hooks/useReportsData';
+import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 
 interface Props {
   ctx: ReportsData;
@@ -44,10 +44,14 @@ const reportTypeOptions = [
   'execution-summary',
   'defect-quality',
   'coverage-traceability',
+  'flaky-tests',
   'team-activity',
   'audit-compliance',
+  'milestone',
+  'sprint-qa',
   'customer-quality',
   'summary',
+  'executive',
   'technical',
 ];
 
@@ -58,10 +62,14 @@ const reportTypeSections: Record<string, string[]> = {
   'execution-summary': ['kpis', 'summary', 'recent_activity', 'trends'],
   'defect-quality': ['kpis', 'summary', 'recent_activity', 'trends'],
   'coverage-traceability': ['kpis', 'summary', 'trends'],
+  'flaky-tests': ['kpis', 'trends'],
   'team-activity': ['summary', 'recent_activity', 'team_performance'],
   'audit-compliance': ['summary', 'recent_activity'],
+  milestone: ['kpis', 'summary', 'recent_activity', 'upcoming'],
+  'sprint-qa': ['kpis', 'summary', 'recent_activity', 'trends'],
   'customer-quality': ['kpis', 'summary', 'recent_activity'],
   summary: ['kpis', 'summary'],
+  executive: ['kpis', 'summary', 'recent_activity', 'trends'],
   technical: sectionOptions,
 };
 
@@ -70,12 +78,12 @@ const defaultReport = {
   report_type: 'release-readiness',
   shared_with: '',
   access_level: 'public',
-  expires_in_days: 30,
+  expires_in_days: '30',
   time_range: '30d',
   period_start: '',
   period_end: '',
   snapshot_mode: 'snapshot',
-  include_sections: ['kpis', 'summary', 'recent_activity', 'trends'],
+  include_sections: reportTypeSections['release-readiness'],
   export_formats: ['json', 'csv'] as ReportFormat[],
 };
 
@@ -87,7 +95,10 @@ const extractMetadata = (report: any) => report?.report_content || {};
 
 const toDateTime = (value: string, endOfDay = false) => {
   if (!value) return undefined;
-  return `${value}T${endOfDay ? '23:59:59' : '00:00:00'}`;
+  if (!endOfDay) return `${value}T00:00:00`;
+  const end = new Date(`${value}T00:00:00Z`);
+  end.setUTCDate(end.getUTCDate() + 1);
+  return end.toISOString().slice(0, 19);
 };
 
 const activityValue = (activity: any, key: string, legacyKey?: string) =>
@@ -101,7 +112,10 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
   const { formatDate, formatDateTime } = useDateFormat();
   const { toast } = useToast();
   const { selectedProject, shareableReports, loadShareableReports, handleExportReport } = ctx;
+  const { canWrite } = useProjectPermissions(selectedProject);
+  const formId = useId();
   const isLoading = !!ctx.loadingByTab.shareable;
+  const listError = ctx.errorByTab.shareable;
 
   const [activeTab, setActiveTab] = useState('manage');
   const [creating, setCreating] = useState(false);
@@ -111,14 +125,18 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
   const [previewContent, setPreviewContent] = useState<any>(null);
   const [formError, setFormError] = useState('');
   const [revokeTarget, setRevokeTarget] = useState<any>(null);
+  const busy = creating || busyReportId !== null;
 
   useEffect(() => {
-    if (open) loadShareableReports();
+    if (open) void loadShareableReports();
+    else setRevokeTarget(null);
   }, [open]);
 
   const recipients = useMemo(
-    () => newReport.shared_with.split(',').map((entry) => entry.trim()).filter(Boolean),
-    [newReport.shared_with],
+    () => newReport.access_level === 'restricted'
+      ? [...new Set(newReport.shared_with.split(',').map((entry) => entry.trim().toLowerCase()).filter(Boolean))]
+      : [],
+    [newReport.access_level, newReport.shared_with],
   );
 
   const validateForm = () => {
@@ -132,17 +150,19 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
     if (invalidRecipient) return t('reports_shareErrorInvalidEmail', { email: invalidRecipient });
     if (newReport.time_range === 'custom') {
       if (!newReport.period_start || !newReport.period_end) return t('reports_shareErrorCustomPeriodRequired');
-      if (new Date(newReport.period_start) >= new Date(newReport.period_end)) return t('reports_shareErrorPeriodOrder');
+      if (newReport.period_start > newReport.period_end) return t('reports_shareErrorPeriodOrder');
     }
     if (newReport.include_sections.length === 0) return t('reports_shareErrorSectionsRequired');
-    if (newReport.expires_in_days < 1 || newReport.expires_in_days > 365) return t('reports_shareErrorExpiryRange');
+    const expiry = Number(newReport.expires_in_days);
+    if (!Number.isInteger(expiry) || expiry < 1 || expiry > 365) return t('reports_shareErrorExpiryRange');
     return '';
   };
 
   const handleCreateReport = async () => {
+    if (busy || !canWrite || !selectedProject) return;
     const validation = validateForm();
     setFormError(validation);
-    if (validation || !selectedProject) return;
+    if (validation) return;
     setCreating(true);
     try {
       const payload = {
@@ -151,7 +171,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
         report_type: newReport.report_type,
         shared_with: recipients,
         access_level: newReport.access_level,
-        expires_in_days: newReport.expires_in_days,
+        expires_in_days: Number(newReport.expires_in_days),
         time_range: newReport.time_range,
         period_start: newReport.time_range === 'custom' ? toDateTime(newReport.period_start) : undefined,
         period_end: newReport.time_range === 'custom' ? toDateTime(newReport.period_end, true) : undefined,
@@ -166,12 +186,8 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
       setPreviewContent(created?.report_content || null);
       await loadShareableReports();
       toast({ title: t('reports_toast_reportCreated'), description: t('reports_toast_reportCreatedDesc', { title: payload.title }) });
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      const description = Array.isArray(detail)
-        ? detail.map((item: any) => item?.msg || String(item)).join(' ')
-        : detail || t('reports_toast_couldNotCreateReportDesc');
-      toast({ title: t('reports_toast_couldNotCreateReport'), description, variant: 'destructive' });
+    } catch (err) {
+      setFormError(getApiErrorMessage(err, t('reports_toast_couldNotCreateReportDesc')));
     } finally {
       setCreating(false);
     }
@@ -192,8 +208,11 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
         ta.style.opacity = '0';
         document.body.appendChild(ta);
         ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
+        try {
+          if (!document.execCommand('copy')) throw new Error('Clipboard copy failed');
+        } finally {
+          ta.remove();
+        }
       }
       toast({ title: t('reports_toast_linkCopied'), description: t('reports_toast_linkCopiedDesc') });
     } catch {
@@ -202,6 +221,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
   };
 
   const handlePreview = async (report: any) => {
+    if (busy) return;
     setPreviewReport(report);
     setPreviewContent(null);
     setBusyReportId(report.id);
@@ -218,10 +238,11 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
   };
 
   const handleDownload = async (report: any, format: ReportFormat) => {
+    if (busy) return;
     setBusyReportId(report.id);
     try {
       const data = await analyticsAPI.downloadShareableReport(report.id, format);
-      const safeName = String(report.title || `report-${report.id}`).replace(/[^\w.-]+/g, '_');
+      const safeName = String(report.title || `report-${report.id}`).replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, '_');
       const blob = format === 'csv'
         ? data
         : new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -243,6 +264,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
   };
 
   const handleRegenerate = async (report: any) => {
+    if (busy || !canWrite) return;
     setBusyReportId(report.id);
     try {
       const updated = await analyticsAPI.regenerateShareableReport(report.id);
@@ -259,11 +281,11 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
 
   const handleRevoke = async () => {
     const report = revokeTarget;
-    if (!report) return;
-    setRevokeTarget(null);
+    if (!report || busy || !canWrite) return;
     setBusyReportId(report.id);
     try {
       await analyticsAPI.revokeShareableReport(report.id);
+      setRevokeTarget(null);
       if (previewReport?.id === report.id) {
         setPreviewReport(null);
         setPreviewContent(null);
@@ -290,10 +312,11 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
 
   return (
     <>
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(nextOpen) => { if (nextOpen || !busy) onOpenChange(nextOpen); }}>
       <DialogContent isRTL={isRTL} className="sm:max-w-6xl">
         <DialogHeader>
           <DialogTitle>{t('reports_shareExportTitle')}</DialogTitle>
+          <DialogDescription className="sr-only">{t('reports_exportCurrentViewDesc')}</DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.75fr)]">
@@ -304,17 +327,17 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                   <p className="font-medium">{t('reports_exportCurrentViewTitle')}</p>
                   <p className="text-sm text-gray-500">{t('reports_exportCurrentViewDesc')}</p>
                 </div>
-                <Button variant="outline" onClick={handleExportReport}>
-                  <FileJson className="h-4 w-4 mr-2" />
+                <Button variant="outline" onClick={handleExportReport} disabled={ctx.sectionLoading(ctx.activeSection)}>
+                  <FileJson className="h-4 w-4 me-2" />
                   {t('reportsExportReport')}
                 </Button>
               </div>
             </div>
 
-            <Tabs value={activeTab} onValueChange={setActiveTab}>
+            <Tabs dir={isRTL ? 'rtl' : 'ltr'} value={canWrite ? activeTab : 'manage'} onValueChange={setActiveTab}>
               <TabsList className="w-full justify-start overflow-x-auto">
                 <TabsTrigger value="manage">{t('reports_shareManageTab')}</TabsTrigger>
-                <TabsTrigger value="create">{t('reports_shareCreateTab')}</TabsTrigger>
+                {canWrite && <TabsTrigger value="create" disabled={busy}>{t('reports_shareCreateTab')}</TabsTrigger>}
               </TabsList>
 
               <TabsContent value="manage" className="max-h-[62vh] overflow-y-auto pr-1">
@@ -325,7 +348,16 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                   </div>
                 )}
 
-                {!isLoading && shareableReports.length === 0 && (
+                {!isLoading && listError && (
+                  <Alert variant="destructive">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertDescription>{listError}</AlertDescription>
+                    <Button variant="outline" size="sm" className="mt-2" onClick={() => void loadShareableReports()}>
+                      {t('retry')}
+                    </Button>
+                  </Alert>
+                )}
+                {!isLoading && !listError && shareableReports.length === 0 && (
                   <Card>
                     <CardContent className="flex flex-col items-center justify-center py-8">
                       <Share2 className="h-10 w-10 text-gray-400 mb-3" />
@@ -339,7 +371,8 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                     {shareableReports.map((report) => {
                       const metadata = extractMetadata(report);
                       const access = normalizeAccess(report.access_level);
-                      const busy = busyReportId === report.id;
+                      const expired = !!report.expires_at && new Date(report.expires_at).getTime() <= Date.now();
+                      const formats: ReportFormat[] = ['json', 'csv'];
                       return (
                         <Card key={report.id}>
                           <CardHeader className="pb-2">
@@ -374,34 +407,37 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                                 <p>{t('reports_expiresLabel')} {report.expires_at ? formatDate(report.expires_at) : t('reports_never')}</p>
                               </div>
                               <div className="flex flex-wrap gap-2">
-                                <Button variant="outline" size="sm" onClick={() => handlePreview(report)} disabled={busy}>
-                                  {busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Eye className="h-4 w-4 mr-2" />}
+                                {expired && <Badge variant="outline">{t('reports_shareExpired')}</Badge>}
+                                <Button variant="outline" size="sm" onClick={() => handlePreview(report)} disabled={busy || expired}>
+                                  {busyReportId === report.id ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Eye className="h-4 w-4 me-2" />}
                                   {t('reports_preview')}
                                 </Button>
-                                <Button variant="outline" size="sm" onClick={() => handleCopyLink(report)} disabled={!report.share_token}>
-                                  <Copy className="h-4 w-4 mr-2" />
+                                <Button variant="outline" size="sm" onClick={() => handleCopyLink(report)} disabled={busy || expired || !report.share_token}>
+                                  <Copy className="h-4 w-4 me-2" />
                                   {t('reports_copyLink')}
                                 </Button>
-                                <Button variant="outline" size="sm" onClick={() => window.open(reportUrl(report), '_blank', 'noopener,noreferrer')} disabled={!report.share_token}>
-                                  <ExternalLink className="h-4 w-4 mr-2" />
+                                <Button variant="outline" size="sm" onClick={() => window.open(reportUrl(report), '_blank', 'noopener,noreferrer')} disabled={busy || expired || !report.share_token}>
+                                  <ExternalLink className="h-4 w-4 me-2" />
                                   {t('reports_openSharedReport')}
                                 </Button>
-                                <Button variant="outline" size="sm" onClick={() => handleDownload(report, 'json')} disabled={busy}>
-                                  <Download className="h-4 w-4 mr-2" />
-                                  JSON
-                                </Button>
-                                <Button variant="outline" size="sm" onClick={() => handleDownload(report, 'csv')} disabled={busy}>
-                                  <Download className="h-4 w-4 mr-2" />
-                                  CSV
-                                </Button>
-                                <Button variant="outline" size="sm" onClick={() => handleRegenerate(report)} disabled={busy}>
-                                  <RefreshCcw className="h-4 w-4 mr-2" />
-                                  {t('reports_regenerate')}
-                                </Button>
-                                <Button variant="outline" size="sm" onClick={() => setRevokeTarget(report)} disabled={busy} className="text-red-600 hover:text-red-700">
-                                  <Trash2 className="h-4 w-4 mr-2" />
-                                  {t('reports_revoke')}
-                                </Button>
+                                {formats.filter((format) => !metadata.export_formats?.length || metadata.export_formats.includes(format)).map((format) => (
+                                  <Button key={format} variant="outline" size="sm" onClick={() => handleDownload(report, format)} disabled={busy || expired}>
+                                    <Download className="h-4 w-4 me-2" />
+                                    {format.toUpperCase()}
+                                  </Button>
+                                ))}
+                                {canWrite && (
+                                  <>
+                                    <Button variant="outline" size="sm" onClick={() => handleRegenerate(report)} disabled={busy || expired}>
+                                      <RefreshCcw className="h-4 w-4 me-2" />
+                                      {t('reports_regenerate')}
+                                    </Button>
+                                    <Button variant="outline" size="sm" onClick={() => setRevokeTarget(report)} disabled={busy} className="text-red-600 hover:text-red-700">
+                                      <Trash2 className="h-4 w-4 me-2" />
+                                      {t('reports_revoke')}
+                                    </Button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </CardContent>
@@ -423,8 +459,10 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="sm:col-span-2">
-                      <Label>{t('reportTitle')}</Label>
+                      <Label htmlFor={`${formId}-title`}>{t('reportTitle')}</Label>
                       <Input
+                        id={`${formId}-title`}
+                        disabled={creating}
                         value={newReport.title}
                         onChange={(e) => setNewReport({ ...newReport, title: e.target.value })}
                         placeholder={t('enterReportTitle')}
@@ -468,12 +506,12 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                     {newReport.time_range === 'custom' && (
                       <>
                         <div>
-                          <Label>{t('reports_periodStart')}</Label>
-                          <DateField value={newReport.period_start} onChange={(v) => setNewReport({ ...newReport, period_start: v })} />
+                          <Label htmlFor={`${formId}-start`}>{t('reports_periodStart')}</Label>
+                          <DateField id={`${formId}-start`} value={newReport.period_start} max={newReport.period_end || undefined} onChange={(v) => setNewReport({ ...newReport, period_start: v })} />
                         </div>
                         <div>
-                          <Label>{t('reports_periodEnd')}</Label>
-                          <DateField value={newReport.period_end} onChange={(v) => setNewReport({ ...newReport, period_end: v })} />
+                          <Label htmlFor={`${formId}-end`}>{t('reports_periodEnd')}</Label>
+                          <DateField id={`${formId}-end`} value={newReport.period_end} min={newReport.period_start || undefined} onChange={(v) => setNewReport({ ...newReport, period_end: v })} />
                         </div>
                       </>
                     )}
@@ -490,25 +528,27 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                     </div>
 
                     <div>
-                      <Label>{t('expiresInDays')}</Label>
+                      <Label htmlFor={`${formId}-expiry`}>{t('expiresInDays')}</Label>
                       <Input
+                        id={`${formId}-expiry`}
                         type="number"
                         value={newReport.expires_in_days}
-                        onChange={(e) => setNewReport({ ...newReport, expires_in_days: parseInt(String(e.target.value), 10) || 30 })}
+                        onChange={(e) => setNewReport({ ...newReport, expires_in_days: e.target.value })}
                         min="1"
                         max="365"
                       />
                     </div>
 
-                    <div className="sm:col-span-2">
-                      <Label>{t('sharedWith')}</Label>
+                    {newReport.access_level === 'restricted' && <div className="sm:col-span-2">
+                      <Label htmlFor={`${formId}-recipients`}>{t('sharedWith')}</Label>
                       <Input
+                        id={`${formId}-recipients`}
                         value={newReport.shared_with}
                         onChange={(e) => setNewReport({ ...newReport, shared_with: e.target.value })}
                         placeholder={t('sharedWithPlaceholder')}
                       />
                       <p className="mt-1 text-xs text-gray-500">{t('reports_sharedWithHelp')}</p>
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="rounded-lg border dark:border-gray-700 p-3">
@@ -541,8 +581,8 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                   </div>
 
                   <div className="flex justify-end gap-2">
-                    <Button variant="outline" onClick={() => setNewReport({ ...defaultReport })}>{t('reports_reset')}</Button>
-                    <Button onClick={handleCreateReport} disabled={creating}>
+                    <Button variant="outline" disabled={creating} onClick={() => { setNewReport({ ...defaultReport }); setFormError(''); }}>{t('reports_reset')}</Button>
+                    <Button onClick={handleCreateReport} disabled={busy || !selectedProject}>
                       {creating ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Share2 className="h-4 w-4 mr-2" />}
                       {creating ? t('creating') : t('createReport')}
                     </Button>
@@ -558,10 +598,10 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
                 <p className="font-medium">{t('reports_inlinePreviewTitle')}</p>
                 <p className="text-sm text-gray-500">{t('reports_inlinePreviewDesc')}</p>
               </div>
-              {previewReport?.share_token && (
-                <Button variant="outline" size="sm" onClick={() => window.open(reportUrl(previewReport), '_blank', 'noopener,noreferrer')}>
-                  <Printer className="h-4 w-4 mr-2" />
-                  {t('reports_printPdf')}
+              {previewReport?.share_token && previewContent && !previewContent.error && (
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => window.open(reportUrl(previewReport), '_blank', 'noopener,noreferrer')}>
+                  <ExternalLink className="h-4 w-4 me-2" />
+                  {t('reports_openSharedReport')}
                 </Button>
               )}
             </div>
@@ -574,7 +614,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
               <div className="flex min-h-[320px] items-center justify-center">
                 <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
               </div>
-            ) : previewContent?.error ? (
+            ) : previewContent?.error && previewContent.data_available !== false ? (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>{previewContent.error}</AlertDescription>
@@ -770,9 +810,9 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
     </Dialog>
 
       <Dialog
-        open={revokeTarget !== null}
+        open={open && revokeTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setRevokeTarget(null);
+          if (!open && !busy) setRevokeTarget(null);
         }}
       >
         <DialogContent isRTL={isRTL} className="sm:max-w-[400px]">
@@ -783,10 +823,10 @@ export function ShareExportFlow({ ctx, open, onOpenChange }: Props) {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRevokeTarget(null)}>
+            <Button variant="outline" disabled={busy} onClick={() => setRevokeTarget(null)}>
               {t('cancel')}
             </Button>
-            <Button variant="destructive" onClick={handleRevoke}>
+            <Button variant="destructive" disabled={busy} onClick={handleRevoke}>
               {t('reports_revoke')}
             </Button>
           </DialogFooter>

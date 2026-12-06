@@ -3498,7 +3498,7 @@ export const ar = {
   reports_shareErrorRecipientsRequired: 'تتطلب التقارير المقيدة مستلمًا واحدًا على الأقل.',
   reports_shareErrorInvalidEmail: 'بريد المستلم غير صالح: {email}',
   reports_shareErrorCustomPeriodRequired: 'تتطلب التقارير المخصصة تاريخ بداية ونهاية.',
-  reports_shareErrorPeriodOrder: 'يجب أن يكون تاريخ البداية قبل تاريخ النهاية.',
+  reports_shareErrorPeriodOrder: 'لا يمكن أن يكون تاريخ البداية بعد تاريخ النهاية.',
   reports_shareErrorSectionsRequired: 'حدد قسمًا واحدًا على الأقل.',
   reports_shareErrorExpiryRange: 'يجب أن تكون الصلاحية بين 1 و365 يومًا.',
   reports_metricCoverage: 'التغطية',
