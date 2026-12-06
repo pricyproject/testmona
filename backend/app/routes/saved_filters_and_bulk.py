@@ -6,7 +6,7 @@ import logging
 from typing import List, Optional
 
 from fastapi import Depends, HTTPException, Path, Query
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from .. import crud, models, rbac, schemas
@@ -251,18 +251,12 @@ def register_saved_filters_and_bulk_routes(app) -> None:
         payload: schemas.BulkTestCaseUpdate,
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
-    ):
+    ) -> schemas.BulkUpdateResult:
         if payload.status and payload.status not in _ALLOWED_TEST_CASE_STATUSES:
             raise HTTPException(
                 status_code=400,
                 detail=f"Unsupported status. Allowed: {sorted(_ALLOWED_TEST_CASE_STATUSES)}",
             )
-        if payload.test_type and payload.test_type not in _ALLOWED_TEST_CASE_TYPES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported test_type. Allowed: {sorted(_ALLOWED_TEST_CASE_TYPES)}",
-            )
-
         ids = list(dict.fromkeys(payload.ids))  # dedupe but preserve order
         if not ids:
             return schemas.BulkUpdateResult(updated=0)
@@ -272,10 +266,29 @@ def register_saved_filters_and_bulk_routes(app) -> None:
             db.query(models.TestCase)
             .options(joinedload(models.TestCase.test_suite))
             .filter(models.TestCase.id.in_(ids))
-            .filter(models.TestCase.is_deleted == False)  # noqa: E712
+            .filter(models.TestCase.is_deleted.is_not(True))
             .all()
         )
         case_by_id = {case.id: case for case in cases}
+        project_ids = {case.test_suite.project_id for case in cases if case.test_suite}
+        priority_projects: set[int] = set()
+        if payload.priority and payload.priority not in {priority.value for priority in models.Priority}:
+            priority_projects = {
+                project_id for (project_id,) in db.query(models.PriorityDefinition.project_id).filter(
+                    models.PriorityDefinition.project_id.in_(project_ids),
+                    models.PriorityDefinition.is_active.is_(True),
+                    func.lower(models.PriorityDefinition.name) == payload.priority,
+                )
+            }
+        type_projects: set[int] = set()
+        if payload.test_type and payload.test_type not in _ALLOWED_TEST_CASE_TYPES:
+            type_projects = {
+                project_id for (project_id,) in db.query(models.TestTypeDefinition.project_id).filter(
+                    models.TestTypeDefinition.project_id.in_(project_ids),
+                    models.TestTypeDefinition.is_active.is_(True),
+                    func.lower(models.TestTypeDefinition.name) == payload.test_type,
+                )
+            }
 
         # Validate section if provided. ``TestCaseSection`` has no direct
         # ``project_id`` — its project is derived through the parent test
@@ -311,7 +324,7 @@ def register_saved_filters_and_bulk_routes(app) -> None:
             if case is None:
                 skipped.append(case_id)
                 continue
-            project_id = case.project_id
+            project_id = case.test_suite.project_id if case.test_suite else None
             if project_id is None:
                 skipped.append(case_id)
                 continue
@@ -327,8 +340,20 @@ def register_saved_filters_and_bulk_routes(app) -> None:
                 skipped.append(case_id)
                 continue
 
+            if (
+                payload.priority
+                and payload.priority not in {priority.value for priority in models.Priority}
+                and project_id not in priority_projects
+            ) or (
+                payload.test_type
+                and payload.test_type not in _ALLOWED_TEST_CASE_TYPES
+                and project_id not in type_projects
+            ):
+                skipped.append(case_id)
+                continue
+
             if payload.priority is not None:
-                case.priority = getattr(payload.priority, "value", payload.priority)
+                case.priority = payload.priority
             if payload.status is not None:
                 case.status = payload.status
             if payload.test_type is not None:

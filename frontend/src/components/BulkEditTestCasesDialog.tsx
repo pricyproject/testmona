@@ -55,7 +55,7 @@ export function BulkEditTestCasesDialog({
   sectionOptions = [],
   onApplied,
 }: Props) {
-  const { t } = useTranslation();
+  const { t, isRTL } = useTranslation();
   const { toast } = useToast();
 
   const [section, setSection] = useState(UNCHANGED);
@@ -91,6 +91,7 @@ export function BulkEditTestCasesDialog({
   ];
 
   const handleApply = async () => {
+    if (isSubmitting || ids.length === 0) return;
     const payload: Parameters<typeof bulkAPI.testCases>[0] = { ids };
     if (allowSectionChange && section !== UNCHANGED) {
       const sectionId = Number(section);
@@ -124,7 +125,8 @@ export function BulkEditTestCasesDialog({
       const result = await bulkAPI.testCases(payload);
       onApplied(result);
       toast({
-        title: t('success'),
+        title: t(result.updated === 0 ? 'error' : result.skipped_ids.length ? 'partialSuccess' : 'success'),
+        variant: result.updated === 0 ? 'destructive' : undefined,
         description: t('bulkEditApplied', { count: String(result.updated) })
           + (result.skipped_ids.length > 0 ? ` · ${t('bulkSkippedCount', { count: String(result.skipped_ids.length) })}` : ''),
       });
@@ -141,15 +143,15 @@ export function BulkEditTestCasesDialog({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleApply();
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent onKeyDown={handleKeyDown}>
+    <Dialog open={open} onOpenChange={(next) => { if (!isSubmitting) onOpenChange(next); }}>
+      <DialogContent isRTL={isRTL} onKeyDown={handleKeyDown}>
         <DialogHeader>
           <DialogTitle>{t('bulkEditTitle', { count: String(ids.length) })}</DialogTitle>
           <DialogDescription>{t('bulkEditDescription')}</DialogDescription>

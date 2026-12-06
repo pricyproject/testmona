@@ -734,31 +734,22 @@ class SavedFilterView(SavedFilterBase):
 
 class BulkTestCaseUpdate(BaseModel):
     ids: List[int] = Field(min_length=1, max_length=2000)
-    priority: Optional[Priority] = None
+    priority: Optional[str] = Field(default=None, max_length=50)
     status: Optional[str] = Field(default=None, max_length=20)
-    test_type: Optional[str] = Field(default=None, max_length=20)
+    test_type: Optional[str] = Field(default=None, max_length=100)
     section_id: Optional[int] = None
     # Normalized tag names. ``tags`` replaces the whole set; add/remove patch it.
     tags: Optional[List[str]] = None
     add_tags: Optional[List[str]] = None
     remove_tags: Optional[List[str]] = None
 
-    @field_validator("status")
+    @field_validator("status", "priority", "test_type")
     @classmethod
-    def _status_lower(cls, value):
+    def _normalize_option(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return value
         v = value.strip().lower()
         return v or None
-
-    @field_validator("test_type")
-    @classmethod
-    def _type_lower(cls, value):
-        if value is None:
-            return value
-        v = value.strip().lower()
-        return v or None
-
 
 class BulkDefectUpdate(BaseModel):
     ids: List[int] = Field(min_length=1, max_length=2000)
