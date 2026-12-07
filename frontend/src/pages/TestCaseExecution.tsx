@@ -1,4 +1,5 @@
 import { AlertTriangle, ArrowLeft, Loader2 } from 'lucide-react';
+import { useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { useTestCaseExecution } from '@/hooks/useTestCaseExecution';
 import { ExecutionProvider } from '@/components/TestCases/execution/ExecutionContext';
@@ -13,23 +14,28 @@ import { ExecutionActionBar } from '@/components/TestCases/execution/ExecutionAc
 import { ExecutionDialogs } from '@/components/TestCases/execution/ExecutionDialogs';
 
 export function TestCaseExecution() {
+  const { projectId, testRunId, testCaseId } = useParams();
+  return <ExecutionPage key={`${projectId}/${testRunId}/${testCaseId}`} />;
+}
+
+function ExecutionPage() {
   const controller = useTestCaseExecution();
-  const { t, isRTL, isLoading, loadError, testCase, hasIterations, backToTestRuns } = controller;
+  const { t, isRTL, isLoading, loadError, hasIterations, backToTestRun, backToTestRuns, testRun } = controller;
 
   if (loadError) {
     return (
       <div className="space-y-4 py-12 text-center">
         <AlertTriangle className="mx-auto h-12 w-12 text-red-500" />
         <h2 className="text-2xl font-bold">{loadError}</h2>
-        <Button variant="outline" onClick={backToTestRuns}>
+        <Button variant="outline" onClick={testRun ? backToTestRun : backToTestRuns}>
           <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2 rotate-180' : 'mr-2'}`} />
-          {t('backToTestRuns')}
+          {t(testRun ? 'backToTestRun' : 'backToTestRuns')}
         </Button>
       </div>
     );
   }
 
-  if (isLoading && !testCase) {
+  if (isLoading) {
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400">
         <Loader2 className="h-8 w-8 animate-spin" />

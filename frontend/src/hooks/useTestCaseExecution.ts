@@ -17,7 +17,7 @@ import {
   type TestDataset,
 } from '@/lib/api';
 import { loadProjectParameters, paramsToMap, resolveParameters } from '@/utils/parameters';
-import { canWriteResults } from '@/utils/roles';
+import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import {
   type TestStep,
   type ExecutionPhase,
@@ -43,7 +43,7 @@ const isCompletedResultStatus = (status?: string | null) =>
   COMPLETED_STATUSES.has(String(status || '').toLowerCase().replace('-', '_'));
 
 interface FormSnapshot {
-  status: string;
+  status: ExecutionStatus;
   notes: string;
   logs: string;
   defectLink: string;
@@ -166,6 +166,14 @@ export function useTestCaseExecution() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const savingRef = useRef(false); // re-entry guard against double-submit
+  const mountedRef = useRef(false);
+  const timingWrites = useRef<Promise<void>>(Promise.resolve());
+  const [timingSaveFailed, setTimingSaveFailed] = useState(false);
+  const defectSubmitRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [users, setUsers] = useState<any[]>([]);
   const [allTestCases, setAllTestCases] = useState<any[]>([]);
@@ -205,7 +213,7 @@ export function useTestCaseExecution() {
     const totalPaused = result?.total_paused_time || 0;
     const startedAt = result?.execution_started_at || null;
 
-    setExecutionStart(startedAt || new Date().toISOString());
+    setExecutionStart(startedAt);
 
     // Backend doesn't recompute execution_time while "running" — project to now
     // so a freshly-loaded running timer doesn't snap forward on the next save.
@@ -237,23 +245,6 @@ export function useTestCaseExecution() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [executionStartedAt, isPaused, executionState]);
-
-  // When completed, load the backend's final execution time (incl. adjustments).
-  useEffect(() => {
-    if (executionState !== 'completed' || !testRunId || !testCaseId || runLoading || tcLoading) return;
-    (async () => {
-      try {
-        const results = await testResultsAPI.getAll(runGlobalId, tcGlobalId);
-        if (results.length > 0) {
-          const latest = results[results.length - 1];
-          rebaseTimer(latest.execution_time || 0);
-          setManualTimeAdjustment(latest.manual_time_adjustment || 0);
-        }
-      } catch (error) {
-        console.error('Failed to load final execution time:', error);
-      }
-    })();
-  }, [executionState, testRunId, testCaseId, rebaseTimer, runGlobalId, tcGlobalId, runLoading, tcLoading]);
 
   // Load test case + run + steps + history. The `cancelled` guard prevents a
   // slow response for a previous case from overwriting the current one when the
@@ -288,30 +279,70 @@ export function useTestCaseExecution() {
 
         const runProjectId = Number(runData.project_id);
         const testCaseProjectId = caseData.project_id == null ? null : Number(caseData.project_id);
-        const isTestCaseInRun = runCaseResults.some((r: any) =>
-          Number(r.test_run_id) === currentTestRunId && Number(r.test_case_id) === currentTestCaseId);
+        const result = runCaseResults.filter((row: { test_run_id: number; test_case_id: number }) =>
+          row.test_run_id === currentTestRunId && row.test_case_id === currentTestCaseId).pop();
 
-        if (
-          runProjectId !== currentProjectId ||
-          !isTestCaseInRun ||
-          (testCaseProjectId !== null && testCaseProjectId !== currentProjectId)
-        ) {
-          setTestCase(null);
-          setTestRun(null);
-          setTestSteps([]);
-          setExecutionHistory([]);
+        if (runProjectId === currentProjectId) setTestRun(runData);
+        if (runProjectId !== currentProjectId || !result ||
+          (testCaseProjectId !== null && testCaseProjectId !== currentProjectId)) {
           setLoadError(t('testCaseOrRunNotFoundInProject'));
           return;
         }
 
+        const loadedDataset = caseData.dataset_id ? await datasetsAPI.get(caseData.dataset_id) : null;
+        if (cancelled) return;
+        const loadedIterations: IterationStatusMap = {};
+        for (const iteration of result.iteration_results ?? []) {
+          if (Number.isInteger(iteration.row_index)) {
+            loadedIterations[iteration.row_index] = BACKEND_TO_STATUS[iteration.status] || 'pending';
+          }
+        }
+        setDataset(loadedDataset);
+        setIterationStatuses(loadedIterations);
+        savedIterationSnapshotRef.current = serializeIterationMap(loadedDataset?.rows.length ?? 0, loadedIterations);
+
+        const snapshot: FormSnapshot = {
+          status: BACKEND_TO_STATUS[result.status] || 'pending',
+          notes: result.actual_result ?? result.comments ?? '',
+          logs: result.logs || '',
+          defectLink: result.defect_link || '',
+          customLink: result.custom_link || '',
+          blockerReason: result.blocker_reason || '',
+          assignee: String(result.executed_by ?? runData.assigned_to ?? currentUser?.id ?? ''),
+        };
+        setExecutionStatus(snapshot.status);
+        setExecutionNotes(snapshot.notes);
+        setExecutionLogs(snapshot.logs);
+        setDefectLink(snapshot.defectLink);
+        setCustomLink(snapshot.customLink);
+        setBlockerReason(snapshot.blockerReason);
+        setAssignee(snapshot.assignee);
+        savedSnapshotRef.current = snapshotOf(snapshot);
+        setTestResultId(result.id);
+        setResultDefectLinks(result.defect_links ?? []);
+        setRetestNeeded(Boolean(result.retest_needed));
+        restoreTimingFromResult(result);
+        const phase: ExecutionPhase = result.execution_state ||
+          (isCompletedResultStatus(result.status) ? 'completed' : 'idle');
+        setExecutionState(phase);
+        setIsPaused(phase === 'paused');
+        setPausedAt(result.paused_at ?? null);
         setTestCase(caseData);
-        setTestRun(runData);
 
         if (caseData.is_multistep) {
           try {
-            const steps = await testCasesAPI.getSteps(currentTestCaseId);
+            const [steps, outcomes] = await Promise.all([
+              testCasesAPI.getSteps(currentTestCaseId),
+              testResultsAPI.getStepResults(result.id),
+            ]);
             if (cancelled) return;
+            const loadedStatuses: Record<number, ExecutionStatus> = {};
+            for (const outcome of outcomes) {
+              loadedStatuses[outcome.step_number] = BACKEND_STEP_TO_STATUS[outcome.step_status] || 'pending';
+            }
             setTestSteps(steps);
+            setStepStatuses(loadedStatuses);
+            savedStepSnapshotRef.current = serializeStepMap(steps, loadedStatuses);
             setTestStepsLoadError(false);
           } catch (stepsError) {
             if (cancelled) return;
@@ -325,11 +356,6 @@ export function useTestCaseExecution() {
         }
 
         try {
-          if (!currentTestCaseId || Number.isNaN(currentTestCaseId)) {
-            setExecutionHistory([]);
-            setHistoryLoadError(false);
-            return;
-          }
           const history = await testCasesAPI.getExecutionHistory(currentTestCaseId, 50);
           if (cancelled) return;
           setExecutionHistory(history);
@@ -351,7 +377,7 @@ export function useTestCaseExecution() {
     };
     loadTestData();
     return () => { cancelled = true; };
-  }, [projectId, testCaseId, testRunId, runGlobalId, tcGlobalId, runLoading, tcLoading]);
+  }, [projectId, testCaseId, testRunId, runGlobalId, tcGlobalId, runLoading, tcLoading, restoreTimingFromResult]);
 
   // Auto-focus the defect title when the dialog opens.
   useEffect(() => {
@@ -411,117 +437,6 @@ export function useTestCaseExecution() {
     return () => { cancelled = true; };
   }, [testRunId, runGlobalId, currentUser]);
 
-  // Load any existing execution result for this case in this run.
-  useEffect(() => {
-    let cancelled = false;
-    const loadExistingExecution = async () => {
-      if (!testRunId || !testCaseId) return;
-      if (runLoading || tcLoading) return; // wait for the seq -> global id resolution
-      setIsLoading(true);
-      try {
-        const results = await testResultsAPI.getAll(runGlobalId, tcGlobalId);
-        if (cancelled) return;
-        // Transient defect-context inputs aren't persisted on the result, so clear
-        // them on every case load — otherwise a failing-step pick from the previous
-        // case leaks into the next one after Save & Next.
-        setSelectedFailureStepNumber('');
-        setFailureStepActual('');
-        if (results.length > 0) {
-          const result = results[results.length - 1];
-          setExecutionStatus(BACKEND_TO_STATUS[result.status] || 'pending');
-          setExecutionNotes(result.actual_result || result.comments || '');
-          setExecutionLogs(result.logs || '');
-          setTestResultId(result.id ?? null);
-          setDefectLink(result.defect_link || '');
-          setCustomLink(result.custom_link || '');
-          setBlockerReason(result.blocker_reason || '');
-          setRetestNeeded(Boolean(result.retest_needed));
-          const loadedAssignee = result.executed_by?.toString()
-            || testRun?.assigned_to?.toString()
-            || currentUser?.id?.toString()
-            || '';
-          setAssignee(loadedAssignee);
-          savedSnapshotRef.current = snapshotOf({
-            status: BACKEND_TO_STATUS[result.status] || 'pending',
-            notes: result.actual_result || result.comments || '',
-            logs: result.logs || '',
-            defectLink: result.defect_link || '',
-            customLink: result.custom_link || '',
-            blockerReason: result.blocker_reason || '',
-            assignee: loadedAssignee,
-          });
-          restoreTimingFromResult(result);
-
-          const backendState = result.execution_state as ExecutionPhase | undefined;
-          if (backendState) {
-            setExecutionState(backendState);
-            setIsPaused(backendState === 'paused');
-            if (backendState === 'paused') setPausedAt(result.paused_at);
-          } else if (isCompletedResultStatus(result.status)) {
-            setExecutionState('completed');
-            setIsPaused(true);
-          } else {
-            setExecutionState('idle');
-            setIsPaused(false);
-          }
-        } else {
-          // No result yet for this case — reset everything so values from a
-          // previously-viewed case don't leak in after prev/next navigation.
-          setExecutionStatus('pending');
-          setExecutionNotes('');
-          setExecutionLogs('');
-          setDefectLink('');
-          setCustomLink('');
-          setBlockerReason('');
-          const defaultAssignee = testRun?.assigned_to?.toString() || currentUser?.id?.toString() || '';
-          setAssignee(defaultAssignee);
-          savedSnapshotRef.current = snapshotOf({
-            status: 'pending', notes: '', logs: '', defectLink: '', customLink: '', blockerReason: '', assignee: defaultAssignee,
-          });
-          setExecutionState('idle');
-          setIsPaused(false);
-          setPausedAt(null);
-          setTestResultId(null);
-          setRetestNeeded(false);
-          rebaseTimer(0);
-          setManualTimeAdjustment(0);
-          setTotalPausedTime(0);
-          setExecutionStart(null);
-        }
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    };
-    loadExistingExecution();
-    return () => { cancelled = true; };
-  }, [testRunId, testCaseId, runGlobalId, tcGlobalId, runLoading, tcLoading, testRun?.assigned_to, currentUser?.id, restoreTimingFromResult]);
-
-  // Load per-step outcomes for the current result (multistep cases only).
-  useEffect(() => {
-    if (!testResultId || testSteps.length === 0) {
-      setStepStatuses({});
-      savedStepSnapshotRef.current = serializeStepMap(testSteps, {});
-      return;
-    }
-    let cancelled = false;
-    testResultsAPI.getStepResults(testResultId)
-      .then((rows: any[]) => {
-        if (cancelled) return;
-        const next: Record<number, ExecutionStatus> = {};
-        for (const r of rows || []) {
-          if (typeof r?.step_number === 'number') next[r.step_number] = BACKEND_STEP_TO_STATUS[r.step_status] || 'pending';
-        }
-        setStepStatuses(next);
-        savedStepSnapshotRef.current = serializeStepMap(testSteps, next);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setStepStatuses({});
-        savedStepSnapshotRef.current = serializeStepMap(testSteps, {});
-      });
-    return () => { cancelled = true; };
-  }, [testResultId, testSteps]);
-
   // Load defects for this project / test case.
   useEffect(() => {
     let cancelled = false;
@@ -565,23 +480,6 @@ export function useTestCaseExecution() {
     }
   }, []);
 
-  useEffect(() => { loadResultDefectLinks(testResultId); }, [testResultId, loadResultDefectLinks]);
-
-  // --- Case-level parameterization ---
-  const datasetId = testCase?.dataset_id ?? null;
-  useEffect(() => {
-    if (!datasetId) {
-      setDataset(null);
-      setActiveIteration(0);
-      return;
-    }
-    let cancelled = false;
-    datasetsAPI.get(datasetId)
-      .then((ds) => { if (!cancelled) { setDataset(ds); setActiveIteration(0); } })
-      .catch(() => { if (!cancelled) setDataset(null); });
-    return () => { cancelled = true; };
-  }, [datasetId]);
-
   useEffect(() => {
     const numericProjectId = Number(projectId);
     if (!Number.isFinite(numericProjectId)) {
@@ -605,9 +503,9 @@ export function useTestCaseExecution() {
   const derivedIterationStatus = useMemo<ExecutionStatus | null>(() => {
     if (!hasIterations) return null;
     const statuses = dataset!.rows.map((_, i) => iterationStatuses[i] || 'pending');
+    if (statuses.some((s) => s === 'pending')) return 'pending';
     if (statuses.includes('failed')) return 'failed';
     if (statuses.includes('blocked')) return 'blocked';
-    if (statuses.some((s) => s === 'pending')) return 'pending';
     if (statuses.every((s) => s === 'skipped')) return 'skipped';
     return 'passed';
   }, [hasIterations, dataset, iterationStatuses]);
@@ -615,37 +513,6 @@ export function useTestCaseExecution() {
   useEffect(() => {
     if (hasIterations && derivedIterationStatus) setExecutionStatus(derivedIterationStatus);
   }, [hasIterations, derivedIterationStatus]);
-
-  // Restore prior per-iteration outcomes.
-  useEffect(() => {
-    if (!hasIterations) {
-      savedIterationSnapshotRef.current = null;
-      return;
-    }
-    const rowCount = dataset?.rows.length ?? 0;
-    if (!testResultId) {
-      setIterationStatuses({});
-      savedIterationSnapshotRef.current = serializeIterationMap(rowCount, {});
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        const result = await testResultsAPI.getById(testResultId);
-        if (cancelled) return;
-        const next: IterationStatusMap = {};
-        for (const it of result?.iteration_results || []) {
-          if (typeof it?.row_index === 'number') next[it.row_index] = BACKEND_TO_STATUS[it.status] || 'pending';
-        }
-        setIterationStatuses(next);
-        savedIterationSnapshotRef.current = serializeIterationMap(rowCount, next);
-      } catch {
-        /* prior iteration outcomes are best-effort */
-        if (!cancelled) savedIterationSnapshotRef.current = serializeIterationMap(rowCount, iterationStatuses);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [testResultId, hasIterations, dataset?.rows.length]);
 
   // Project defect-on-failure policy.
   useEffect(() => {
@@ -683,7 +550,7 @@ export function useTestCaseExecution() {
   const selectedFailureStep = testSteps.find((step) => String(step.step_number) === selectedFailureStepNumber);
 
   // Whether the current user may record results (viewers are read-only).
-  const canWrite = canWriteResults(currentUser);
+  const { canWrite } = useProjectPermissions(Number(projectId));
 
   // --- Unsaved-change detection ---
   const formDirty = savedSnapshotRef.current !== null
@@ -698,7 +565,7 @@ export function useTestCaseExecution() {
     && savedIterationSnapshotRef.current !== null
     && serializeIterationMap(dataset?.rows.length ?? 0, iterationStatuses) !== savedIterationSnapshotRef.current;
   // A timer started before the first save lives only in memory.
-  const timerUnsaved = !testResultId && (executionState === 'running' || elapsedSeconds > 0);
+  const timerUnsaved = timingSaveFailed;
   const isDirty = !isLoading && (formDirty || stepsDirty || iterationsDirty);
 
   // Warn before a full page unload (refresh / tab close) if there are edits or a
@@ -716,6 +583,7 @@ export function useTestCaseExecution() {
   const [showDiscardDialog, setShowDiscardDialog] = useState(false);
   const pendingNavRef = useRef<(() => void) | null>(null);
   const guardedNavigate = useCallback((action: () => void) => {
+    if (savingRef.current) return;
     if (!isDirty && !timerUnsaved) { action(); return; }
     pendingNavRef.current = action;
     setShowDiscardDialog(true);
@@ -808,8 +676,9 @@ export function useTestCaseExecution() {
       toast({ title: t('error'), description: t('failedToLoadTestCaseOrTestRun'), variant: 'destructive' });
       return false;
     }
-    if (!canWrite) return false;
-    if (executionStatus === 'pending') {
+    if (!canWrite || isLoading || loadError || !testResultId || savingRef.current) return false;
+    const status = derivedIterationStatus ?? executionStatus;
+    if (status === 'pending') {
       toast({
         title: t('validationError'),
         description: hasIterations ? t('completeIterationsBeforeSaving') : t('selectStatusBeforeSaving'),
@@ -818,7 +687,7 @@ export function useTestCaseExecution() {
       return false;
     }
 
-    const isFailedOrBlocked = executionStatus === 'failed' || executionStatus === 'blocked';
+    const isFailedOrBlocked = status === 'failed' || status === 'blocked';
     if (!isValidHttpUrl(defectLink) || !isValidHttpUrl(customLink)) {
       toast({ title: t('invalidUrl'), description: t('invalidUrlDescription'), variant: 'destructive' });
       return false;
@@ -846,7 +715,7 @@ export function useTestCaseExecution() {
     const executionData = {
       test_case_id: tcGlobalId,
       test_run_id: runGlobalId,
-      status: STATUS_TO_BACKEND[executionStatus] || 'skip',
+      status: STATUS_TO_BACKEND[status],
       actual_result: executionNotes,
       iteration_results: iterationResultsPayload,
       comments: executionNotes,
@@ -860,19 +729,18 @@ export function useTestCaseExecution() {
       logs: executionLogs,
       defect_link: defectLink.trim(),
       custom_link: customLink.trim(),
-      blocker_reason: executionStatus === 'blocked' ? (blockerReason || null) : null,
+      blocker_reason: status === 'blocked' ? (blockerReason || null) : null,
     };
 
     // Guard against double-submit (rapid clicks / Ctrl+S spam) creating
     // duplicate results.
-    if (savingRef.current) return false;
     savingRef.current = true;
     setIsSaving(true);
     try {
-      const existing = await testResultsAPI.getAll(runGlobalId, tcGlobalId);
-      const savedResult = existing.length > 0
-        ? await testResultsAPI.update(existing[existing.length - 1].id, executionData)
-        : await testResultsAPI.create(executionData);
+      await timingWrites.current;
+      const savedResult = await testResultsAPI.update(testResultId, executionData);
+      setTimingSaveFailed(false);
+      let stepSaveFailed = false;
 
       if (savedResult?.id) {
         setTestResultId(savedResult.id);
@@ -894,6 +762,7 @@ export function useTestCaseExecution() {
             savedStepSnapshotRef.current = serializeStepMap(testSteps, stepStatuses);
           } catch (stepError) {
             console.error('Failed to save step results:', stepError);
+            stepSaveFailed = true;
           }
         }
       }
@@ -903,7 +772,7 @@ export function useTestCaseExecution() {
       setIsPaused(true);
       setPausedAt(null);
       savedSnapshotRef.current = snapshotOf({
-        status: executionStatus, notes: executionNotes, logs: executionLogs,
+        status, notes: executionNotes, logs: executionLogs,
         defectLink, customLink, blockerReason, assignee,
       });
       if (hasIterations) {
@@ -911,6 +780,10 @@ export function useTestCaseExecution() {
       }
       await refreshHistory();
 
+      if (stepSaveFailed) {
+        toast({ title: t('error'), description: t('failedToSaveExecution'), variant: 'destructive' });
+        return false;
+      }
       toast({ title: t('executionSaved'), description: t('executionSavedDescription'), variant: 'success' });
       return true;
     } catch (error) {
@@ -927,6 +800,7 @@ export function useTestCaseExecution() {
     }
   }, [
     testRunId, testCaseId, runGlobalId, tcGlobalId, runLoading, tcLoading, canWrite,
+    isLoading, loadError, testResultId, derivedIterationStatus,
     executionStatus, defectLink, customLink, blockerReason, requireDefectOnFailure,
     resultDefectLinks.length, computeElapsed, manualTimeAdjustment, totalPausedTime,
     hasIterations, dataset, iterationStatuses, testSteps, stepStatuses,
@@ -1073,6 +947,7 @@ export function useTestCaseExecution() {
   };
 
   const handleCreateDefect = async () => {
+    if (!canWrite || defectSubmitRef.current) return;
     const currentProjectId = Number(projectId);
     const currentTestRunId = Number(testRunId);
     const currentTestCaseId = Number(testCaseId);
@@ -1096,6 +971,7 @@ export function useTestCaseExecution() {
       return;
     }
 
+    defectSubmitRef.current = true;
     try {
       setIsCreating(true);
       const defectData: any = {
@@ -1119,17 +995,20 @@ export function useTestCaseExecution() {
         setAvailableDefects((prev) => [createdDefect, ...prev]);
       }
       setNewDefect({ title: '', description: '', severity: 'medium', priority: 'high' });
+      setDefectTouchedFields({});
       setIsDefectDialogOpen(false);
       toast({ title: t('success'), description: t('defectReportedSuccessfully') });
     } catch (error) {
       console.error('Failed to create defect:', error);
       toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToCreateDefect')), variant: 'destructive' });
     } finally {
+      defectSubmitRef.current = false;
       setIsCreating(false);
     }
   };
 
   const handleDialogClose = (open: boolean) => {
+    if (defectSubmitRef.current) return;
     if (!open && hasUnsavedChanges) {
       setShowUnsavedDialog(true);
     } else {
@@ -1175,10 +1054,10 @@ export function useTestCaseExecution() {
   // routing through the guard would trip the (now stale) dirty check and pop the
   // discard dialog even though there's nothing left to discard.
   const handleSaveAndNext = async () => {
-    if (await handleSaveExecution() && nextCaseId != null) navigateToCase(nextCaseId);
+    if (await handleSaveExecution() && mountedRef.current && nextCaseId != null) navigateToCase(nextCaseId);
   };
   const handleSaveAndPrevious = async () => {
-    if (await handleSaveExecution() && prevCaseId != null) navigateToCase(prevCaseId);
+    if (await handleSaveExecution() && mountedRef.current && prevCaseId != null) navigateToCase(prevCaseId);
   };
 
   // --- Timer handlers ---
@@ -1186,15 +1065,21 @@ export function useTestCaseExecution() {
   // baseline and every control updates it instantly, then persists in the
   // background when a result row exists. This makes the timer usable before the
   // first save and keeps the display from ever "snapping" to a server value.
-  // Best-effort background persistence of timing fields.
-  const persistTiming = useCallback((patch: Record<string, unknown>) => {
+  const persistTiming = (patch: Record<string, unknown>) => {
     if (!testResultId) return;
-    testResultsAPI.update(testResultId, patch).catch((error) => {
-      console.error('Failed to persist timing:', error);
+    timingWrites.current = timingWrites.current.then(async () => {
+      try {
+        await testResultsAPI.update(testResultId, patch);
+      } catch (error) {
+        console.error('Failed to persist timing:', error);
+        setTimingSaveFailed(true);
+        toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToSaveExecution')), variant: 'destructive' });
+      }
     });
-  }, [testResultId]);
+  };
 
   const handleStartTimer = () => {
+    if (!canWrite || savingRef.current) return;
     const now = new Date().toISOString();
     setExecutionStart(now);
     rebaseTimer(elapsedSeconds); // continue from current value (usually 0)
@@ -1204,15 +1089,20 @@ export function useTestCaseExecution() {
   };
 
   const handlePauseExecution = () => {
+    if (!canWrite || savingRef.current) return;
     const currentlyPaused = executionState === 'paused';
     const elapsed = computeElapsed();
     rebaseTimer(elapsed); // freeze (pause) or restart wall clock from here (resume)
 
     if (currentlyPaused) {
+      const pausedMs = pausedAt ? new Date(pausedAt).getTime() : NaN;
+      const pausedSeconds = Number.isFinite(pausedMs) ? Math.max(0, (Date.now() - pausedMs) / 1000) : 0;
+      const total = totalPausedTime + pausedSeconds;
+      setTotalPausedTime(total);
       setIsPaused(false);
       setPausedAt(null);
       setExecutionState('running');
-      persistTiming({ execution_state: 'running', paused_at: null, execution_time: elapsed });
+      persistTiming({ execution_state: 'running', paused_at: null, total_paused_time: total, execution_time: elapsed });
     } else {
       const now = new Date().toISOString();
       setIsPaused(true);
@@ -1228,12 +1118,13 @@ export function useTestCaseExecution() {
   };
 
   const handleManualTimeEntry = () => {
-    const hours = parseFloat(manualTimeEntry) || 0;
-    if (hours <= 0 || hours > 24) {
+    if (!canWrite || savingRef.current) return;
+    const hours = Number(manualTimeEntry);
+    const addSeconds = Math.round(hours * 3600);
+    if (!Number.isFinite(hours) || addSeconds <= 0 || hours > 24) {
       toast({ title: t('invalidInput'), description: t('manualTimeRange'), variant: 'destructive' });
       return;
     }
-    const addSeconds = Math.round(hours * 3600);
     const newManual = manualTimeAdjustment + addSeconds;
     const newElapsed = computeElapsed() + addSeconds;
     setManualTimeAdjustment(newManual);
@@ -1247,7 +1138,21 @@ export function useTestCaseExecution() {
   const handleResetTimer = () => setShowResetTimerDialog(true);
 
   const handleConfirmResetTimer = async () => {
-    // Reset the visible timer immediately, then clear the server copy if present.
+    if (!canWrite || savingRef.current || !testResultId) return;
+    savingRef.current = true;
+    setIsSaving(true);
+    try {
+      await timingWrites.current;
+      await testResultsAPI.resetTime(testResultId);
+    } catch (error) {
+      console.error('Failed to reset test result time:', error);
+      toast({ title: t('error'), description: t('failedToResetTimer'), variant: 'destructive' });
+      return;
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
+
     rebaseTimer(0);
     setTotalPausedTime(0);
     setPausedAt(null);
@@ -1256,20 +1161,12 @@ export function useTestCaseExecution() {
     setExecutionState('idle');
     setIsPaused(false);
     setShowResetTimerDialog(false);
-    if (testResultId) {
-      try {
-        await testResultsAPI.resetTime(testResultId);
-      } catch (error) {
-        console.error('Failed to reset test result time:', error);
-        toast({ title: t('error'), description: t('failedToResetTimer'), variant: 'destructive' });
-        return;
-      }
-    }
+    setTimingSaveFailed(false);
     toast({ title: t('timerReset'), description: t('timerResetDescription'), variant: 'success' });
   };
 
   const handleDefectDialogKeyDown = (e: React.KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleCreateDefect();
     }
@@ -1277,12 +1174,12 @@ export function useTestCaseExecution() {
 
   // Page-level keyboard shortcuts: P/F/B record an outcome, Ctrl/⌘+S saves,
   // Alt+Arrows page through cases. Disabled while typing or with a dialog open.
-  const anyDialogOpen = isDefectDialogOpen || showManualTimeDialog || showResetTimerDialog || showUnsavedDialog;
+  const anyDialogOpen = isDefectDialogOpen || showManualTimeDialog || showResetTimerDialog || showUnsavedDialog || showDiscardDialog;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       // A dialog owns its own keys (e.g. defect dialog's Ctrl+Enter); don't let
       // page shortcuts — including Ctrl/⌘+S — fire behind it.
-      if (anyDialogOpen) return;
+      if (anyDialogOpen || isLoading || loadError || savingRef.current || e.isComposing) return;
 
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -1310,7 +1207,7 @@ export function useTestCaseExecution() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [anyDialogOpen, hasIterations, canWrite, handleSaveExecution, handleNextTestCase, handlePreviousTestCase]);
+  }, [anyDialogOpen, isLoading, loadError, hasIterations, canWrite, handleSaveExecution, handleNextTestCase, handlePreviousTestCase]);
 
   return {
     // routing / i18n
