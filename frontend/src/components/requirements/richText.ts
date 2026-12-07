@@ -3,14 +3,15 @@ import { htmlToMarkdown } from '@/components/ui/content-editor';
 export const decodeHtmlEntities = (value?: string | null): string => {
   if (!value) return '';
   if (typeof window === 'undefined') return value;
-  const parsed = new DOMParser().parseFromString(value, 'text/html');
-  return parsed.documentElement.textContent ?? '';
+  const decoder = document.createElement('textarea');
+  decoder.innerHTML = value;
+  return decoder.value;
 };
 
 export const decodeEntitiesDeep = (value?: string | null): string => {
-  if (!value) return '';
+  if (!value || isHtmlMarkup(value)) return value || '';
   let decoded = decodeHtmlEntities(value);
-  if (/&(lt|gt|amp|quot|#\d+);/i.test(decoded)) {
+  if (!isHtmlMarkup(decoded) && /&(lt|gt|amp|quot|#\d+);/i.test(decoded)) {
     decoded = decodeHtmlEntities(decoded);
   }
   return decoded;
@@ -22,8 +23,13 @@ export const htmlToReadableText = (value?: string | null): string => {
   const decoded = decodeEntitiesDeep(value);
   if (!decoded.trim()) return '';
   if (typeof window === 'undefined' || !isHtmlMarkup(decoded)) return decoded;
-  const parsed = new DOMParser().parseFromString(decoded, 'text/html');
-  return parsed.body.textContent?.replace(/\n{3,}/g, '\n\n').trim() || decoded;
+  const template = document.createElement('template');
+  template.innerHTML = decoded;
+  template.content.querySelectorAll('script, style').forEach((element) => element.remove());
+  template.content.querySelectorAll('br, p, div, li, h1, h2, h3, h4, h5, h6, pre, tr').forEach((element) => {
+    element.after('\n');
+  });
+  return template.content.textContent?.replace(/\n{3,}/g, '\n\n').trim() ?? '';
 };
 
 export const richTextToMarkdownForEdit = (value?: string | null): string => {

@@ -1898,6 +1898,7 @@ export const ar = {
     unlinkSelected: 'إلغاء ربط المحدد',
     selectedLinkedTestCases: 'تم تحديد {count} حالات اختبار مرتبطة',
     linkHistory: 'سجل الربط',
+    linkHistoryLoadFailed: 'تعذّر تحميل سجل الربط.',
     showLinkHistory: 'إظهار السجل',
     hideLinkHistory: 'إخفاء السجل',
     noLinkHistory: 'لا يوجد سجل ربط بعد.',

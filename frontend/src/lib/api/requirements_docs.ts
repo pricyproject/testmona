@@ -1,5 +1,6 @@
 import { Project, TestSuite, TestCase, TestRun, TestResult, User, TestRunStatistics, CustomFieldDefinition, CustomFieldValue, TestCaseWithCustomFields, JiraIntegration, JiraIssue, Notification, AuditTrail, AuditTrailList, AuditTrailFilters, ActivitySummary, EntityHistory, Requirement, RequirementCreate, RequirementUpdate, RequirementCoverageList, RequirementVersion, RequirementComment, RequirementFolder, Milestone, MilestoneCreate, MilestoneUpdate, MilestoneStats, SharedStep, SharedStepCreate, SharedStepUpdate, DocSpace, DocSpaceCreate, DocSpaceUpdate, DocFolder, Doc, DocListItem, DocCreate, DocUpdate, DocVersion, DocRequirementLink, DocConvertRequest, DocConvertPreview, DocConvertResult, DocConvertEnhanceRequest, DocConvertEnhanceResult, DocShareInfo, DocShareScope, DocShareGrantCreate, DocShareAuditEntry, DocPublicView, DocStats, DocStatsOverview, DocRelatedLink, DocSuggestion, DocFacets, DocListPage, DocFeedback, DocFeedbackSummary, DocReviewView, DocFeedbackType, DocDuplicateCandidate, DocMergeResult, DocImpactRequest, DocImpactAnalysis, ReleaseNotesGenerateRequest, ReleaseNotesPreview, ReleaseNote, ReleaseNoteListItem, ReleaseNoteCreate, ReleaseNoteUpdate, ReleaseNoteStatus, WatchStatus, WatchEntityType } from "@/types";
 import { api, resolveProjectSeq, seqAPI, getApiErrorMessage } from "./client";
+import type { RequirementLinkedTestCase, RequirementLinkedTestCaseHistoryItem, RequirementRelationshipSummary, RequirementTraceabilitySummary } from "@/types";
 
 // Watch / change-notification subscriptions, shared by docs, requirements, and
 // work items. The backend exposes `/{collection}/{id}/watch` per entity kind.
@@ -30,7 +31,7 @@ export const watchAPI = {
 import type { AISourceType } from "./system_ai";
 
 export const requirementsAPI = {
-  getAll: async (projectId?: number, skip = 0, limit = 100, filters: { milestoneId?: number } = {}) => {
+  getAll: async (projectId?: number, skip = 0, limit = 100, filters: { milestoneId?: number } = {}): Promise<Requirement[]> => {
     const params = new URLSearchParams({ skip: skip.toString(), limit: limit.toString() });
     if (projectId) params.append('project_id', projectId.toString());
     if (filters.milestoneId) params.append('milestone_id', filters.milestoneId.toString());
@@ -41,7 +42,7 @@ export const requirementsAPI = {
     const response = await api.get(`/requirements/${id}`);
     return response.data;
   },
-  getBySeq: async (projectId: number, seq: number) => {
+  getBySeq: async (projectId: number, seq: number): Promise<Requirement> => {
     const id = await resolveProjectSeq(projectId, 'requirements', seq);
     const response = await api.get(`/requirements/${id}`);
     return response.data;
@@ -133,7 +134,8 @@ export const requirementsAPI = {
       section_id?: number;
       skip?: number;
       limit?: number;
-    } = {}
+    } = {},
+    signal?: AbortSignal,
   ) => {
     const params = new URLSearchParams({
       skip: String(filters.skip ?? 0),
@@ -144,7 +146,12 @@ export const requirementsAPI = {
         params.append(key, String(value));
       }
     });
-    const response = await api.get(`/requirements/${id}/test-cases?${params}`);
+    const response = await api.get<{
+      items: RequirementLinkedTestCase[];
+      total: number;
+      skip: number;
+      summary: RequirementTraceabilitySummary;
+    }>(`/requirements/${id}/test-cases?${params}`, { signal });
     return response.data;
   },
   bulkUpdateTestCases: async (id: number, payload: { test_case_ids: number[]; action: 'link' | 'unlink' }) => {
@@ -179,8 +186,10 @@ export const requirementsAPI = {
     const response = await api.post(`/requirements/${id}/ai/test-cases/duplicate-check`, payload);
     return response.data;
   },
-  getTestCaseHistory: async (id: number, offset = 0, limit = 20) => {
-    const response = await api.get(`/requirements/${id}/test-cases/history?offset=${offset}&limit=${limit}`);
+  getTestCaseHistory: async (id: number, offset = 0, limit = 20, signal?: AbortSignal) => {
+    const response = await api.get<{ items: RequirementLinkedTestCaseHistoryItem[]; total: number; offset: number }>(
+      `/requirements/${id}/test-cases/history?offset=${offset}&limit=${limit}`, { signal },
+    );
     return response.data;
   },
   searchTestPlans: async (
@@ -210,7 +219,7 @@ export const requirementsAPI = {
     const response = await api.post(`/requirements/${id}/test-plans/bulk`, payload);
     return response.data;
   },
-  getRelationships: async (id: number) => {
+  getRelationships: async (id: number): Promise<RequirementRelationshipSummary> => {
     const response = await api.get(`/requirements/${id}/relationships`);
     return response.data;
   },

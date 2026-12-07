@@ -45,6 +45,7 @@ interface Requirement360PanelProps {
   canWrite: boolean;
   loading?: boolean;
   error?: string | null;
+  onRetry: () => void;
   onChanged: () => void;
   onViewLinkedTestCases: () => void;
 }
@@ -169,6 +170,7 @@ export function Requirement360Panel({
   canWrite,
   loading = false,
   error = null,
+  onRetry,
   onChanged,
   onViewLinkedTestCases,
 }: Requirement360PanelProps) {
@@ -401,9 +403,10 @@ export function Requirement360Panel({
       </div>
 
       {error && (
-        <p className="mb-4 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">
+        <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">
           {error}
-        </p>
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>{t('retry')}</Button>
+        </div>
       )}
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">

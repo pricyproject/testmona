@@ -1929,6 +1929,7 @@ export const fa = {
     unlinkSelected: 'حذف لینک موارد انتخاب‌شده',
     selectedLinkedTestCases: '{count} تست‌کیس مرتبط انتخاب شده است',
     linkHistory: 'تاریخچه لینک',
+    linkHistoryLoadFailed: 'بارگذاری تاریخچه پیوندها ناموفق بود.',
     showLinkHistory: 'نمایش تاریخچه',
     hideLinkHistory: 'پنهان کردن تاریخچه',
     noLinkHistory: 'هنوز تاریخچه لینکی وجود ندارد.',

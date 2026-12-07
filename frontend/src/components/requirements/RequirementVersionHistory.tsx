@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { diffWords } from 'diff';
+import { diffWordsWithSpace } from 'diff';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { History, RotateCcw, GitCompare, ChevronDown, Plus, Pencil, Clock, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -17,13 +18,14 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
-import { requirementsAPI } from '@/lib/api';
-import type { RequirementVersion } from '@/types';
+import { getApiErrorMessage, requirementsAPI } from '@/lib/api';
+import type { Requirement, RequirementVersion } from '@/types';
+import { decodeHtmlEntities, htmlToReadableText } from './richText';
 
 interface Props {
   requirementId: number;
   canEdit: boolean;
-  onRestored?: () => void;
+  onRestored?: (requirement: Requirement) => void;
   /** Open in compare/diff mode (used when arriving from a watch notification). */
   defaultCompare?: boolean;
 }
@@ -31,13 +33,6 @@ interface Props {
 // Bidi-isolate + auto-direct user content so it never renders reversed under
 // an RTL interface.
 const PLAINTEXT_DIR: CSSProperties = { unicodeBidi: 'plaintext', textAlign: 'start' };
-
-const stripHtml = (value?: string | null): string => {
-  if (!value) return '';
-  if (typeof window === 'undefined') return value.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-  const doc = new DOMParser().parseFromString(value, 'text/html');
-  return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
-};
 
 const actionMeta: Record<string, { icon: typeof Plus; tone: string }> = {
   created: { icon: Plus, tone: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' },
@@ -49,61 +44,38 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
   const { t, isRTL } = useTranslation();
   const { formatRelative } = useDateFormat();
   const { toast } = useToast();
-  const [versions, setVersions] = useState<RequirementVersion[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const queryKey = ['requirement-detail', requirementId, 'versions'];
+  const versionsQuery = useQuery({ queryKey, queryFn: () => requirementsAPI.listVersions(requirementId) });
+  const versions = versionsQuery.data ?? [];
+  const loading = versionsQuery.isLoading;
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [compareMode, setCompareMode] = useState(defaultCompare);
   const [restoreTarget, setRestoreTarget] = useState<RequirementVersion | null>(null);
   const [restoring, setRestoring] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await requirementsAPI.listVersions(requirementId);
-      setVersions(data);
-    } catch {
-      toast({ title: t('error'), description: t('versionsLoadFailed'), variant: 'destructive' });
-    } finally {
-      setLoading(false);
-    }
-  }, [requirementId, t, toast]);
-
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setCompareMode(defaultCompare); }, [defaultCompare]);
 
   const handleRestore = async () => {
-    if (!restoreTarget) return;
+    if (!restoreTarget || restoring || !canEdit) return;
     try {
       setRestoring(true);
-      await requirementsAPI.restoreVersion(requirementId, restoreTarget.id);
+      const updated = await requirementsAPI.restoreVersion(requirementId, restoreTarget.id);
       toast({ title: t('success'), description: t('versionRestored', { n: restoreTarget.version_number }) });
       setRestoreTarget(null);
-      await load();
-      onRestored?.();
-    } catch {
-      toast({ title: t('error'), description: t('versionRestoreFailed'), variant: 'destructive' });
+      onRestored?.(updated);
+      void queryClient.invalidateQueries({ queryKey });
+    } catch (error) {
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('versionRestoreFailed')), variant: 'destructive' });
     } finally {
       setRestoring(false);
     }
   };
 
-  // In compare mode, diff each version's description against the chronologically
-  // previous version so the timeline reads like a changelog.
-  const previousByIndex = useMemo(() => {
-    const map = new Map<number, RequirementVersion>();
-    versions.forEach((v, i) => {
-      const prev = versions[i + 1]; // list is newest-first
-      if (prev) map.set(v.id, prev);
-    });
-    return map;
-  }, [versions]);
-
   const renderDiff = (from: string, to: string) => {
-    const parts = diffWords(stripHtml(from), stripHtml(to));
-    if (parts.every((p) => !p.added && !p.removed)) {
-      return <p className="text-xs italic text-muted-foreground">{t('noTextChanges')}</p>;
-    }
+    const parts = diffWordsWithSpace(from, to);
     return (
-      <p className="text-sm leading-relaxed" dir="auto" style={PLAINTEXT_DIR}>
+      <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed" dir="auto" style={PLAINTEXT_DIR}>
         {parts.map((part, i) => (
           <span
             key={i}
@@ -135,6 +107,7 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
           size="sm"
           variant={compareMode ? 'default' : 'outline'}
           onClick={() => setCompareMode((v) => !v)}
+          aria-pressed={compareMode}
           disabled={versions.length < 2}
           className="w-full shrink-0 sm:w-auto"
         >
@@ -143,12 +116,18 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
         </Button>
       </div>
 
+      {versionsQuery.isError && (
+        <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 text-sm text-destructive">
+          {t('versionsLoadFailed')}
+          <Button type="button" variant="outline" size="sm" onClick={() => void versionsQuery.refetch()}>{t('retry')}</Button>
+        </div>
+      )}
       {loading ? (
         <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" /> {t('loading')}
         </div>
       ) : versions.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">{t('noVersionsYet')}</p>
+        !versionsQuery.isError && <p className="py-8 text-center text-sm text-muted-foreground">{t('noVersionsYet')}</p>
       ) : (
         <ol className="relative space-y-3">
           <span className="absolute bottom-2 top-2 hidden w-px bg-slate-200 dark:bg-slate-700 sm:block" style={{ insetInlineStart: '11px' }} aria-hidden />
@@ -157,7 +136,16 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
             const Icon = meta.icon;
             const isExpanded = expandedId === version.id;
             const isLatest = index === 0;
-            const prev = previousByIndex.get(version.id);
+            const prev = compareMode ? versions[index + 1] : undefined;
+            const changes = prev ? ([
+              ['title', decodeHtmlEntities(prev.title), decodeHtmlEntities(version.title)],
+              ['description', htmlToReadableText(prev.description), htmlToReadableText(version.description)],
+              ['acceptanceCriteria', htmlToReadableText(prev.acceptance_criteria), htmlToReadableText(version.acceptance_criteria)],
+              ['status', prev.status ? t(prev.status) : '', version.status ? t(version.status) : ''],
+              ['priority', prev.priority ? t(prev.priority) : '', version.priority ? t(version.priority) : ''],
+              ['tags', decodeHtmlEntities(prev.tags ?? ''), decodeHtmlEntities(version.tags ?? '')],
+              ['estEffort', String(prev.estimated_effort ?? ''), String(version.estimated_effort ?? '')],
+            ] as const).filter(([, from, to]) => from !== to) : [];
             return (
               <li key={version.id} className="relative sm:ps-8">
                 <span className={`absolute top-1.5 hidden h-6 w-6 items-center justify-center rounded-full ring-4 ring-white dark:ring-slate-900 sm:flex ${meta.tone}`} style={{ insetInlineStart: 0 }}>
@@ -201,7 +189,12 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
                       <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                         {t('changesFromVersion', { n: prev.version_number })}
                       </p>
-                      {renderDiff(prev.description || '', version.description || '')}
+                      {changes.length ? changes.map(([label, from, to]) => (
+                        <div key={label} className="mt-2">
+                          <p className="text-xs font-semibold text-muted-foreground">{t(label)}</p>
+                          {renderDiff(from, to)}
+                        </div>
+                      )) : <p className="text-xs italic text-muted-foreground">{t('noTextChanges')}</p>}
                     </div>
                   )}
 
@@ -215,18 +208,18 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
                       </div>
                       <div>
                         <p className="text-xs font-semibold text-muted-foreground">{t('title')}</p>
-                        <p dir="auto" style={PLAINTEXT_DIR}>{version.title}</p>
+                         <p dir="auto" style={PLAINTEXT_DIR}>{decodeHtmlEntities(version.title)}</p>
                       </div>
                       {version.description && (
                         <div>
                           <p className="text-xs font-semibold text-muted-foreground">{t('description')}</p>
-                          <p className="whitespace-pre-wrap text-muted-foreground" dir="auto" style={PLAINTEXT_DIR}>{stripHtml(version.description).slice(0, 1200)}</p>
+                           <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground" dir="auto" style={PLAINTEXT_DIR}>{htmlToReadableText(version.description)}</p>
                         </div>
                       )}
                       {version.acceptance_criteria && (
                         <div>
                           <p className="text-xs font-semibold text-muted-foreground">{t('acceptanceCriteria')}</p>
-                          <p className="whitespace-pre-wrap text-muted-foreground" dir="auto" style={PLAINTEXT_DIR}>{stripHtml(version.acceptance_criteria).slice(0, 1200)}</p>
+                           <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground" dir="auto" style={PLAINTEXT_DIR}>{htmlToReadableText(version.acceptance_criteria)}</p>
                         </div>
                       )}
                     </div>
@@ -238,8 +231,8 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
         </ol>
       )}
 
-      <AlertDialog open={restoreTarget !== null} onOpenChange={(open) => !open && setRestoreTarget(null)}>
-        <AlertDialogContent>
+      <AlertDialog open={restoreTarget !== null} onOpenChange={(open) => !open && !restoring && setRestoreTarget(null)}>
+        <AlertDialogContent dir={isRTL ? 'rtl' : 'ltr'}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('restoreVersionTitle', { n: restoreTarget?.version_number ?? '' })}</AlertDialogTitle>
             <AlertDialogDescription>{t('restoreVersionDesc')}</AlertDialogDescription>

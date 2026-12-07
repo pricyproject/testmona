@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 
 import { AlertTriangle, ArrowLeft, ArrowRight, Calendar, CheckCircle2, Clock, CopyCheck, ExternalLink, Eye, EyeOff, FileText, History, ListChecks, Loader2, MoreVertical, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Play, Plus, Settings2, ShieldAlert, Tag, Wand2, X } from 'lucide-react';
@@ -37,9 +39,9 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { entityKey, entitySeq } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
-import { aiManagerAPI, AIManagerStatus, requirementsAPI, sectionsAPI, testSuitesAPI } from '@/lib/api';
+import { aiManagerAPI, AIManagerStatus, getApiErrorMessage, requirementsAPI, sectionsAPI, testSuitesAPI } from '@/lib/api';
 import { sanitizeHtml } from '@/lib/sanitize';
-import { Requirement, RequirementLinkedTestCase, RequirementLinkedTestCaseHistoryItem, RequirementRelationshipSummary, RequirementTraceabilitySummary, TestCaseSection, TestSuite } from '@/types';
+import { Requirement, RequirementTraceabilitySummary, TestCaseSection, TestSuite } from '@/types';
 
 const hasRenderableContent = (decodedHtml: string): boolean => {
   if (!decodedHtml.trim()) return false;
@@ -98,6 +100,16 @@ const GHERKIN_TEMPLATE = [
 ].join('\n');
 const RIGHT_SIDEBAR_VISIBLE_STORAGE_KEY = 'requirementDetail.showRightSidebar';
 const TOON_PAYLOAD_STORAGE_KEY = 'requirementDetail.useToonPayload';
+
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">
+      <span>{message}</span>
+      <Button type="button" variant="outline" size="sm" onClick={onRetry}>{t('retry')}</Button>
+    </div>
+  );
+}
 
 const GHERKIN_BACKGROUND_TEMPLATE = ['  Background:', '    Given '].join('\n');
 const GHERKIN_SCENARIO_OUTLINE_TEMPLATE = [
@@ -181,7 +193,7 @@ type DuplicateCheckResult = {
 };
 
 const extractSourceDocument = (rawDescription?: string | null): SourceDoc | null => {
-  const decoded = decodeHtmlEntities(rawDescription);
+  const decoded = decodeEntitiesDeep(rawDescription);
   if (typeof window !== 'undefined' && /data-requirement-source=/i.test(decoded)) {
     const parser = new DOMParser();
     const documentValue = parser.parseFromString(decoded, 'text/html');
@@ -213,6 +225,21 @@ const extractSourceDocument = (rawDescription?: string | null): SourceDoc | null
 };
 
 export function RequirementDetail() {
+  const { projectId, requirementId } = useParams();
+  return <RequirementDetailPage key={`${projectId}/${requirementId}`} />;
+}
+
+function useRequirementCasePages(id: number, filters: Parameters<typeof requirementsAPI.searchTestCases>[1], enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ['requirement-detail', id, 'cases', filters],
+    enabled: Boolean(id) && enabled,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => requirementsAPI.searchTestCases(id, { ...filters, skip: pageParam, limit: 10 }, signal),
+    getNextPageParam: ({ skip, total, items }) => items.length && skip + items.length < total ? skip + items.length : undefined,
+  });
+}
+
+function RequirementDetailPage() {
   const { projectId, requirementId } = useParams<{ projectId: string; requirementId: string }>();
   const { canWrite } = useProjectPermissions(projectId != null ? Number(projectId) : null);
   const [searchParams] = useSearchParams();
@@ -225,28 +252,14 @@ export function RequirementDetail() {
   const formatDate = (value?: string | null): string =>
     value ? fmtDate(value, { year: 'numeric', month: 'short', day: 'numeric' }) || t('notAvailable') : t('notAvailable');
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [requirement, setRequirement] = useState<Requirement | null>(null);
-  const [requirementRefreshKey, setRequirementRefreshKey] = useState(0);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [testSuites, setTestSuites] = useState<TestSuite[]>([]);
   const [sections, setSections] = useState<TestCaseSection[]>([]);
-  const [linkedTestCases, setLinkedTestCases] = useState<RequirementLinkedTestCase[]>([]);
-  const [linkedTestCasesTotal, setLinkedTestCasesTotal] = useState(0);
-  const [availableTestCases, setAvailableTestCases] = useState<RequirementLinkedTestCase[]>([]);
-  const [availableTestCasesTotal, setAvailableTestCasesTotal] = useState(0);
-  const [linkedTestCasesLoading, setLinkedTestCasesLoading] = useState(false);
-  const [availableTestCasesLoading, setAvailableTestCasesLoading] = useState(false);
-  const [availableTestCasesError, setAvailableTestCasesError] = useState('');
-  const [loadingMoreAvailable, setLoadingMoreAvailable] = useState(false);
-  const [linkedTestCasesError, setLinkedTestCasesError] = useState('');
-  const [relationshipError, setRelationshipError] = useState('');
-  const [traceabilitySummary, setTraceabilitySummary] = useState<RequirementTraceabilitySummary>(emptyTraceabilitySummary);
-  const [linkHistory, setLinkHistory] = useState<RequirementLinkedTestCaseHistoryItem[]>([]);
-  const [linkHistoryTotal, setLinkHistoryTotal] = useState(0);
-  const [relationships, setRelationships] = useState<RequirementRelationshipSummary | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
   const [showLinkHistory, setShowLinkHistory] = useState(false);
-  const [visibleLinkedTestCasesCount, setVisibleLinkedTestCasesCount] = useState(10);
   const [selectedAvailableTestCaseIds, setSelectedAvailableTestCaseIds] = useState<number[]>([]);
   const [testCaseSearchInput, setTestCaseSearchInput] = useState('');
   const [testCaseSearchQuery, setTestCaseSearchQuery] = useState('');
@@ -255,7 +268,6 @@ export function RequirementDetail() {
   const [linkedStatusFilter, setLinkedStatusFilter] = useState('all');
   const [linkedPriorityFilter, setLinkedPriorityFilter] = useState('all');
   const [bulkUpdating, setBulkUpdating] = useState(false);
-  const [refreshLinkedKey, setRefreshLinkedKey] = useState(0);
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [linkScopeSuiteId, setLinkScopeSuiteId] = useState('');
   const [linkScopeSectionId, setLinkScopeSectionId] = useState('');
@@ -318,6 +330,43 @@ export function RequirementDetail() {
     tags: '',
     estimated_effort: '',
   });
+  const initialEditForm = useRef(editForm);
+  const requirementDbId = requirement?.id ?? 0;
+  const linkedFiltersActive = Boolean(linkedSearchQuery.trim()) || linkedStatusFilter !== 'all' || linkedPriorityFilter !== 'all';
+  const allLinkedQuery = useRequirementCasePages(requirementDbId, { linked: true }, true);
+  const filteredLinkedQuery = useRequirementCasePages(requirementDbId, {
+    linked: true,
+    search: linkedSearchQuery.trim() || undefined,
+    status: linkedStatusFilter === 'all' ? undefined : linkedStatusFilter,
+    priority: linkedPriorityFilter === 'all' ? undefined : linkedPriorityFilter,
+  }, showLinkedTestCases && linkedFiltersActive);
+  const linkedQuery = linkedFiltersActive ? filteredLinkedQuery : allLinkedQuery;
+  const linkedTestCases = linkedQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const linkedTestCasesTotal = linkedQuery.data?.pages[0]?.total ?? 0;
+  const availableQuery = useRequirementCasePages(requirementDbId, {
+    linked: false,
+    search: testCaseSearchQuery.trim() || undefined,
+    suite_id: linkScopeSuiteId ? Number(linkScopeSuiteId) : undefined,
+    section_id: linkScopeSectionId ? Number(linkScopeSectionId) : undefined,
+  }, linkDialogOpen && (testCaseSearchQuery.trim().length >= 2 || Boolean(linkScopeSuiteId || linkScopeSectionId)));
+  const availableTestCases = availableQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const availableTestCasesTotal = availableQuery.data?.pages[0]?.total ?? 0;
+  const relationshipsQuery = useQuery({
+    queryKey: ['requirement-detail', requirementDbId, 'relationships'],
+    enabled: Boolean(requirementDbId),
+    queryFn: () => requirementsAPI.getRelationships(requirementDbId),
+  });
+  const relationships = relationshipsQuery.data ?? null;
+  const traceabilitySummary = allLinkedQuery.data?.pages[0]?.summary ?? relationships?.test_cases ?? emptyTraceabilitySummary;
+  const linkHistoryQuery = useInfiniteQuery({
+    queryKey: ['requirement-detail', requirementDbId, 'link-history'],
+    enabled: Boolean(requirementDbId) && showLinkedTestCases && showLinkHistory,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => requirementsAPI.getTestCaseHistory(requirementDbId, pageParam, 20, signal),
+    getNextPageParam: ({ offset, total, items }) => items.length && offset + items.length < total ? offset + items.length : undefined,
+  });
+  const linkHistory = linkHistoryQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const linkHistoryTotal = linkHistoryQuery.data?.pages[0]?.total ?? 0;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -332,45 +381,32 @@ export function RequirementDetail() {
     let isMounted = true;
 
     const loadRequirement = async () => {
-      if (!projectId || !requirementId) return;
       setLoading(true);
+      setLoadFailed(false);
       try {
+        if (!projectId || !requirementId) return;
         const numericId = Number(requirementId);
         let data: Requirement | null = null;
 
-        if (Number.isInteger(numericId) && numericId > 0) {
+        if (/^\d+$/.test(requirementId) && Number.isSafeInteger(numericId) && numericId > 0) {
           // URL carries the per-project sequence (REQ-001 -> /requirements/1);
           // getBySeq resolves it within the project, falling back to a global id.
           data = await requirementsAPI.getBySeq(Number(projectId), numericId);
         } else {
-          const requirements = await requirementsAPI.getAll(Number(projectId), 0, 1000);
-          data = requirements.find((item: Requirement) => item.requirement_id.toLowerCase() === decodeURIComponent(requirementId).toLowerCase()) || null;
+          const pageSize = 100;
+          for (let offset = 0; isMounted; offset += pageSize) {
+            const requirements = await requirementsAPI.getAll(Number(projectId), offset, pageSize);
+            data = requirements.find((item) => item.requirement_id.toLowerCase() === requirementId.toLowerCase()) ?? null;
+            if (data || requirements.length < pageSize) break;
+          }
         }
 
         if (!isMounted) return;
-        if (data && Number(data.project_id) === Number(projectId)) {
-          setRequirement(data);
-          setVisibleLinkedTestCasesCount(10);
-          setSelectedAvailableTestCaseIds([]);
-          setTestCaseSearchQuery('');
-          setLinkedSearchInput('');
-          setLinkedSearchQuery('');
-          setLinkedStatusFilter('all');
-          setLinkedPriorityFilter('all');
-          setShowLinkHistory(false);
-          setRelationships(null);
-          setRelationshipError('');
-        } else {
-          setRequirement(null);
-        }
-      } catch (error: any) {
+        setRequirement(data && Number(data.project_id) === Number(projectId) ? data : null);
+      } catch (error) {
+        if (!isMounted || (isAxiosError(error) && error.response?.status === 404)) return;
         console.error('Failed to load requirement:', error);
-        if (isMounted) setRequirement(null);
-        toast({
-          title: t('error'),
-          description: error.response?.data?.detail || t('failedToLoadRequirements'),
-          variant: 'destructive',
-        });
+        setLoadFailed(true);
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -380,7 +416,7 @@ export function RequirementDetail() {
     return () => {
       isMounted = false;
     };
-  }, [projectId, requirementId, requirementRefreshKey, t, toast]);
+  }, [projectId, requirementId, loadAttempt]);
 
   useEffect(() => {
     let isMounted = true;
@@ -465,49 +501,6 @@ export function RequirementDetail() {
     return () => window.clearTimeout(timer);
   }, [compareDeepLink, requirement?.id]);
 
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadLinkedTestCases = async () => {
-      if (!requirement?.id) {
-        setLinkedTestCases([]);
-        setLinkedTestCasesTotal(0);
-        setTraceabilitySummary(emptyTraceabilitySummary);
-        return;
-      }
-
-      setLinkedTestCasesLoading(true);
-      setLinkedTestCasesError('');
-      try {
-        const data = await requirementsAPI.searchTestCases(requirement.id, {
-          linked: true,
-          search: linkedSearchQuery.trim() || undefined,
-          status: linkedStatusFilter === 'all' ? undefined : linkedStatusFilter,
-          priority: linkedPriorityFilter === 'all' ? undefined : linkedPriorityFilter,
-          skip: 0,
-          limit: visibleLinkedTestCasesCount,
-        });
-        if (!isMounted) return;
-        setLinkedTestCases(data.items || []);
-        setLinkedTestCasesTotal(data.total || 0);
-        setTraceabilitySummary(data.summary || emptyTraceabilitySummary);
-      } catch (error) {
-        console.error('Failed to load linked test cases:', error);
-        if (!isMounted) return;
-        setLinkedTestCases([]);
-        setLinkedTestCasesTotal(0);
-        setLinkedTestCasesError(t('failedToLoadLinkedTestCases'));
-      } finally {
-        if (isMounted) setLinkedTestCasesLoading(false);
-      }
-    };
-
-    loadLinkedTestCases();
-    return () => {
-      isMounted = false;
-    };
-  }, [requirement?.id, linkedSearchQuery, linkedStatusFilter, linkedPriorityFilter, visibleLinkedTestCasesCount, refreshLinkedKey, t]);
-
   // Debounce the raw search boxes into the committed queries that drive the
   // fetches, so typing doesn't fire one request per keystroke.
   useEffect(() => {
@@ -515,132 +508,9 @@ export function RequirementDetail() {
     return () => window.clearTimeout(handle);
   }, [testCaseSearchInput]);
   useEffect(() => {
-    const handle = window.setTimeout(() => {
-      setLinkedSearchQuery(linkedSearchInput);
-      setVisibleLinkedTestCasesCount(10);
-    }, 300);
+    const handle = window.setTimeout(() => setLinkedSearchQuery(linkedSearchInput), 300);
     return () => window.clearTimeout(handle);
   }, [linkedSearchInput]);
-
-  const availableSearchRequestId = useRef(0);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadAvailableTestCases = async () => {
-      if (!requirement?.id) {
-        setAvailableTestCases([]);
-        setAvailableTestCasesTotal(0);
-        return;
-      }
-
-      const searchValue = testCaseSearchQuery.trim();
-      const scopeActive = linkScopeSuiteId !== '' || linkScopeSectionId !== '';
-      if (searchValue.length < 2 && !scopeActive) {
-        setAvailableTestCases([]);
-        setAvailableTestCasesTotal(0);
-        setSelectedAvailableTestCaseIds([]);
-        return;
-      }
-
-      // Guard against out-of-order responses overwriting newer results.
-      const requestId = ++availableSearchRequestId.current;
-      setAvailableTestCasesLoading(true);
-      setAvailableTestCasesError('');
-      try {
-        const data = await requirementsAPI.searchTestCases(requirement.id, {
-          linked: false,
-          search: searchValue || undefined,
-          suite_id: linkScopeSuiteId ? Number(linkScopeSuiteId) : undefined,
-          section_id: linkScopeSectionId ? Number(linkScopeSectionId) : undefined,
-          skip: 0,
-          limit: 10,
-        });
-        if (!isMounted || requestId !== availableSearchRequestId.current) return;
-        setAvailableTestCases(data.items || []);
-        setAvailableTestCasesTotal(data.total || 0);
-      } catch (error) {
-        console.error('Failed to load available test cases:', error);
-        if (isMounted && requestId === availableSearchRequestId.current) {
-          setAvailableTestCases([]);
-          setAvailableTestCasesTotal(0);
-          setAvailableTestCasesError(t('failedToLoadTestCasesForSelectionError'));
-        }
-      } finally {
-        if (isMounted && requestId === availableSearchRequestId.current) setAvailableTestCasesLoading(false);
-      }
-    };
-
-    loadAvailableTestCases();
-    return () => {
-      isMounted = false;
-    };
-  }, [requirement?.id, testCaseSearchQuery, linkScopeSuiteId, linkScopeSectionId, refreshLinkedKey, t]);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadRequirementRelationships = async () => {
-      if (!requirement?.id) {
-        setRelationships(null);
-        setRelationshipError('');
-        return;
-      }
-
-      try {
-        const data = await requirementsAPI.getRelationships(requirement.id);
-        if (isMounted) {
-          setRelationships(data);
-          setRelationshipError('');
-        }
-      } catch (error) {
-        console.error('Failed to load requirement relationships:', error);
-        if (isMounted) {
-          setRelationships(null);
-          setRelationshipError(t('failedToLoadRequirementRelationships'));
-        }
-      }
-    };
-
-    loadRequirementRelationships();
-    return () => {
-      isMounted = false;
-    };
-  }, [requirement?.id, refreshLinkedKey, t]);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadLinkHistory = async () => {
-      if (!requirement?.id || !showLinkHistory) {
-        setLinkHistory([]);
-        setLinkHistoryTotal(0);
-        return;
-      }
-
-      setHistoryLoading(true);
-      try {
-        const data = await requirementsAPI.getTestCaseHistory(requirement.id, 0, 20);
-        if (isMounted) {
-          setLinkHistory(data.items || []);
-          setLinkHistoryTotal(data.total || 0);
-        }
-      } catch (error) {
-        console.error('Failed to load requirement test case history:', error);
-        if (isMounted) {
-          setLinkHistory([]);
-          setLinkHistoryTotal(0);
-        }
-      } finally {
-        if (isMounted) setHistoryLoading(false);
-      }
-    };
-
-    loadLinkHistory();
-    return () => {
-      isMounted = false;
-    };
-  }, [requirement?.id, refreshLinkedKey, showLinkHistory]);
 
   useEffect(() => {
     setActiveAIDraftIndex((current) => Math.min(current, Math.max(aiDrafts.length - 1, 0)));
@@ -663,7 +533,6 @@ export function RequirementDetail() {
   const hasRightSidebarCards = showMetadata || tags.length > 0;
   const shouldShowRightSidebar = showRightSidebar && hasRightSidebarCards;
   const visibleLinkedTestCases = linkedTestCases;
-  const hasMoreLinkedTestCases = linkedTestCasesTotal > visibleLinkedTestCases.length;
   const newTestCaseSections = useMemo(() => {
     if (!newTestCaseForm.test_suite_id) return [];
     return sections.filter((section) => String(section.test_suite_id) === newTestCaseForm.test_suite_id);
@@ -727,7 +596,9 @@ export function RequirementDetail() {
     ? (isRTL ? PanelLeftClose : PanelRightClose)
     : (isRTL ? PanelLeftOpen : PanelRightOpen);
 
-  const refreshRequirementLinks = () => setRefreshLinkedKey((current) => current + 1);
+  const refreshRequirementLinks = () => {
+    void queryClient.invalidateQueries({ queryKey: ['requirement-detail', requirementDbId] });
+  };
 
   const editEffortNumber = editForm.estimated_effort.trim() ? Number(editForm.estimated_effort) : undefined;
   const editEffortInvalid = editEffortNumber !== undefined && (!Number.isFinite(editEffortNumber) || editEffortNumber < 0);
@@ -739,8 +610,8 @@ export function RequirementDetail() {
     const decodedAcceptanceHtml = decodeEntitiesDeep(requirement.acceptance_criteria);
     const readableAcceptance = htmlToReadableText(requirement.acceptance_criteria);
     const shouldEditAsGherkin = isGherkinText(readableAcceptance);
-    setEditForm({
-      title: requirement.title,
+    const form = {
+      title: decodeHtmlEntities(requirement.title),
       description: isHtmlMarkup(decodedDescription) ? htmlToMarkdown(decodedDescription) : decodedDescription,
       acceptance_criteria: shouldEditAsGherkin
         ? readableAcceptance
@@ -749,11 +620,13 @@ export function RequirementDetail() {
           : decodedAcceptanceHtml,
       status: requirement.status,
       priority: requirement.priority,
-      tags: requirement.tags || '',
+      tags: decodeHtmlEntities(requirement.tags || ''),
       estimated_effort: requirement.estimated_effort !== undefined && requirement.estimated_effort !== null
         ? String(requirement.estimated_effort)
         : '',
-    });
+    };
+    initialEditForm.current = form;
+    setEditForm(form);
     setEditGherkin(shouldEditAsGherkin);
     setEditDialogOpen(true);
   };
@@ -768,7 +641,7 @@ export function RequirementDetail() {
   };
 
   const handleUpdateRequirement = async () => {
-    if (!canWrite) return;
+    if (!canWrite || savingRequirement) return;
     if (!requirement) return;
     if (!editForm.title.trim()) {
       toast({ title: t('error'), description: t('fieldRequired', { field: t('title') }), variant: 'destructive' });
@@ -781,23 +654,32 @@ export function RequirementDetail() {
 
     setSavingRequirement(true);
     try {
-      const updated = await requirementsAPI.update(requirement.id, {
-        title: editForm.title.trim(),
-        description: markdownToHtml(editForm.description),
-        acceptance_criteria: editGherkin ? editForm.acceptance_criteria : markdownToHtml(editForm.acceptance_criteria),
-        status: editForm.status,
-        priority: editForm.priority,
-        tags: editForm.tags.trim(),
-        estimated_effort: editEffortNumber,
-      });
+      const initial = initialEditForm.current;
+      const changes = {
+        title: editForm.title !== initial.title ? editForm.title.trim() : undefined,
+        description: editForm.description !== initial.description ? markdownToHtml(editForm.description) : undefined,
+        acceptance_criteria: editForm.acceptance_criteria !== initial.acceptance_criteria
+          ? (editGherkin ? editForm.acceptance_criteria : markdownToHtml(editForm.acceptance_criteria))
+          : undefined,
+        status: editForm.status !== initial.status ? editForm.status : undefined,
+        priority: editForm.priority !== initial.priority ? editForm.priority : undefined,
+        tags: editForm.tags !== initial.tags ? editForm.tags.trim() : undefined,
+        estimated_effort: editForm.estimated_effort !== initial.estimated_effort ? (editEffortNumber ?? null) : undefined,
+      };
+      if (!Object.values(changes).some((value) => value !== undefined)) {
+        setEditDialogOpen(false);
+        return;
+      }
+      const updated = await requirementsAPI.update(requirement.id, changes);
       setRequirement(updated);
+      void queryClient.invalidateQueries({ queryKey: ['requirement-detail', requirement.id, 'versions'] });
       setEditDialogOpen(false);
       toast({ title: t('success'), description: t('requirementUpdated') });
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to update requirement:', error);
       toast({
         title: t('error'),
-        description: error.response?.data?.detail || t('failedToUpdateRequirement'),
+        description: getApiErrorMessage(error, t('failedToUpdateRequirement')),
         variant: 'destructive',
       });
     } finally {
@@ -806,7 +688,7 @@ export function RequirementDetail() {
   };
 
   const handleBulkLink = async (testCaseIds: number[]): Promise<boolean> => {
-    if (!canWrite) return false;
+    if (!canWrite || bulkUpdating) return false;
     if (!requirement || testCaseIds.length === 0) return false;
     setBulkUpdating(true);
     try {
@@ -831,13 +713,13 @@ export function RequirementDetail() {
   };
 
   const handleBulkUnlink = async (testCaseIds: number[]) => {
-    if (!canWrite) return;
+    if (!canWrite || bulkUpdating) return;
     if (!requirement || testCaseIds.length === 0) return;
     setBulkUpdating(true);
     try {
-      await requirementsAPI.bulkUpdateTestCases(requirement.id, { test_case_ids: testCaseIds, action: 'unlink' });
+      const result = await requirementsAPI.bulkUpdateTestCases(requirement.id, { test_case_ids: testCaseIds, action: 'unlink' });
       refreshRequirementLinks();
-      toast({ title: t('success'), description: t('testCasesUnlinkedFromRequirement', { count: testCaseIds.length }) });
+      toast({ title: t('success'), description: t('testCasesUnlinkedFromRequirement', { count: result.unlinked_count }) });
     } catch (error: any) {
       console.error('Failed to unlink test cases:', error);
       toast({
@@ -854,33 +736,6 @@ export function RequirementDetail() {
     setSelectedAvailableTestCaseIds((current) => (
       current.includes(testCaseId) ? current.filter((id) => id !== testCaseId) : [...current, testCaseId]
     ));
-  };
-
-  const loadMoreAvailableTestCases = async () => {
-    if (!requirement?.id || loadingMoreAvailable || availableTestCasesLoading) return;
-    const requestId = ++availableSearchRequestId.current;
-    setLoadingMoreAvailable(true);
-    try {
-      const data = await requirementsAPI.searchTestCases(requirement.id, {
-        linked: false,
-        search: testCaseSearchQuery.trim() || undefined,
-        suite_id: linkScopeSuiteId ? Number(linkScopeSuiteId) : undefined,
-        section_id: linkScopeSectionId ? Number(linkScopeSectionId) : undefined,
-        skip: availableTestCases.length,
-        limit: 10,
-      });
-      if (requestId !== availableSearchRequestId.current) return;
-      const seen = new Set(availableTestCases.map((testCase) => testCase.id));
-      setAvailableTestCases((current) => [
-        ...current,
-        ...(data.items || []).filter((testCase: RequirementLinkedTestCase) => !seen.has(testCase.id)),
-      ]);
-      setAvailableTestCasesTotal(data.total || 0);
-    } catch (error) {
-      console.error('Failed to load more available test cases:', error);
-    } finally {
-      if (requestId === availableSearchRequestId.current) setLoadingMoreAvailable(false);
-    }
   };
 
   const resetCreateForm = () => {
@@ -1217,16 +1072,19 @@ export function RequirementDetail() {
     );
   }
 
-  if (!requirement) {
+  if (!requirement || loadFailed) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center px-4" dir={isRTL ? 'rtl' : 'ltr'}>
         <Card className="max-w-lg text-center">
           <CardHeader>
-            <CardTitle>{t('requirementNotFound')}</CardTitle>
+            <CardTitle>{t(loadFailed ? 'failedToLoadRequirements' : 'requirementNotFound')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <p className="text-sm text-slate-500">{t('requirementNotFoundDesc')}</p>
-            <Button onClick={() => navigate(backPath)}>{t('backToRequirements')}</Button>
+            {!loadFailed && <p className="text-sm text-slate-500">{t('requirementNotFoundDesc')}</p>}
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button onClick={() => navigate(backPath)}>{t('backToRequirements')}</Button>
+              {loadFailed && <Button variant="outline" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>{t('retry')}</Button>}
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -1251,7 +1109,7 @@ export function RequirementDetail() {
                 {hasGherkin && <Badge className="bg-indigo-600 text-white hover:bg-indigo-600">{t('gherkinSyntax')}</Badge>}
               </div>
               <h1 className="max-w-3xl wrap-break-word text-2xl font-semibold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
-                {requirement.title}
+                {decodeHtmlEntities(requirement.title)}
               </h1>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
@@ -1398,7 +1256,7 @@ export function RequirementDetail() {
                   {t('acceptanceCriteria')}
                 </h2>
                 {hasGherkin ? (
-                  <GherkinViewer value={acceptanceText} emptyLabel={t('noAcceptanceCriteriaProvided')} featureFallback={requirement?.title} />
+                  <GherkinViewer value={acceptanceText} emptyLabel={t('noAcceptanceCriteriaProvided')} featureFallback={decodeHtmlEntities(requirement.title)} />
                 ) : hasAcceptanceCriteria ? (
                   <RichTextContent html={acceptanceHtml} />
                 ) : (
@@ -1411,13 +1269,20 @@ export function RequirementDetail() {
               projectId={Number(projectId)}
               requirementId={requirement.id}
               relationships={relationships}
-              linkedTestCases={linkedTestCases}
+              linkedTestCases={allLinkedQuery.data?.pages[0]?.items ?? []}
               linkedTestCasesTotal={traceabilitySummary.linked_count}
               canWrite={canWrite}
-              loading={!relationships && !relationshipError}
-              error={relationshipError || null}
+              loading={relationshipsQuery.isLoading}
+              error={relationshipsQuery.isError ? t('failedToLoadRequirementRelationships') : null}
+              onRetry={() => void relationshipsQuery.refetch()}
               onChanged={refreshRequirementLinks}
-              onViewLinkedTestCases={() => setShowLinkedTestCases(true)}
+              onViewLinkedTestCases={() => {
+                setLinkedSearchInput('');
+                setLinkedSearchQuery('');
+                setLinkedStatusFilter('all');
+                setLinkedPriorityFilter('all');
+                setShowLinkedTestCases(true);
+              }}
             />
 
             {showLinkedTestCases && (
@@ -1449,10 +1314,12 @@ export function RequirementDetail() {
                         setLinkedSearchInput(event.target.value);
                       }}
                       placeholder={t('searchLinkedTestCases')}
+                      aria-label={t('searchLinkedTestCases')}
+                      maxLength={100}
                     />
                     <div className="grid grid-cols-2 gap-2">
-                      <Select value={linkedStatusFilter} onValueChange={(value) => { setLinkedStatusFilter(value); setVisibleLinkedTestCasesCount(10); }}>
-                        <SelectTrigger>
+                      <Select value={linkedStatusFilter} onValueChange={setLinkedStatusFilter}>
+                        <SelectTrigger aria-label={t('status')}>
                           <SelectValue placeholder={t('status')} />
                         </SelectTrigger>
                         <SelectContent>
@@ -1460,8 +1327,8 @@ export function RequirementDetail() {
                           {TEST_CASE_STATUSES.map((status) => <SelectItem key={status} value={status}>{t(status)}</SelectItem>)}
                         </SelectContent>
                       </Select>
-                      <Select value={linkedPriorityFilter} onValueChange={(value) => { setLinkedPriorityFilter(value); setVisibleLinkedTestCasesCount(10); }}>
-                        <SelectTrigger>
+                      <Select value={linkedPriorityFilter} onValueChange={setLinkedPriorityFilter}>
+                        <SelectTrigger aria-label={t('priority')}>
                           <SelectValue placeholder={t('priority')} />
                         </SelectTrigger>
                         <SelectContent>
@@ -1481,7 +1348,6 @@ export function RequirementDetail() {
                         setTestCaseSearchInput('');
                         setTestCaseSearchQuery('');
                         setSelectedAvailableTestCaseIds([]);
-                        setAvailableTestCasesError('');
                         setLinkScopeSuiteId('');
                         setLinkScopeSectionId('');
                         setLinkDialogOpen(true);
@@ -1494,17 +1360,15 @@ export function RequirementDetail() {
                   </div>
                 </div>
 
-                {linkedTestCasesLoading ? (
+                {linkedQuery.isLoading || linkedSearchInput.trim() !== linkedSearchQuery.trim() ? (
                   <div className="space-y-2">
                     <div className="h-16 animate-pulse rounded-md bg-slate-100 dark:bg-slate-800" />
                     <div className="h-16 animate-pulse rounded-md bg-slate-100 dark:bg-slate-800" />
                   </div>
-                ) : linkedTestCasesError ? (
-                  <p className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">
-                    {linkedTestCasesError}
-                  </p>
+                ) : linkedQuery.isError && !linkedQuery.data ? (
+                  <LoadError message={t('failedToLoadLinkedTestCases')} onRetry={() => void linkedQuery.refetch()} />
                 ) : linkedTestCases.length === 0 ? (
-                  <EmptyState label={t('noLinkedTestCasesForRequirement')} />
+                  <EmptyState label={t(linkedFiltersActive ? 'noTestCasesMatchSearch' : 'noLinkedTestCasesForRequirement')} />
                 ) : (
                   <div className="space-y-3">
                     <div className="overflow-hidden rounded-md border border-slate-200 dark:border-slate-800">
@@ -1581,16 +1445,20 @@ export function RequirementDetail() {
                         </div>
                       ))}
                     </div>
-                    {hasMoreLinkedTestCases && (
+                    {linkedQuery.isError && (
+                      <LoadError message={t('failedToLoadLinkedTestCases')} onRetry={() => void linkedQuery.refetch()} />
+                    )}
+                    {linkedQuery.hasNextPage && (
                       <div className="flex justify-center pt-1">
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           className="w-full sm:w-auto"
-                          onClick={() => setVisibleLinkedTestCasesCount((current) => current + 10)}
+                          onClick={() => void linkedQuery.fetchNextPage()}
+                          disabled={linkedQuery.isFetching}
                         >
-                          {t('loadMore')}
+                          {t(linkedQuery.isFetchingNextPage ? 'loading' : 'loadMore')}
                         </Button>
                       </div>
                     )}
@@ -1617,9 +1485,12 @@ export function RequirementDetail() {
                   </div>
                   {showLinkHistory && (
                     <div className="border-t border-slate-200 p-4 dark:border-slate-800">
-                      {historyLoading ? (
+                      {linkHistoryQuery.isError && (
+                        <LoadError message={t('linkHistoryLoadFailed')} onRetry={() => void linkHistoryQuery.refetch()} />
+                      )}
+                      {linkHistoryQuery.isLoading ? (
                         <div className="h-12 animate-pulse rounded-md bg-slate-100 dark:bg-slate-800" />
-                      ) : linkHistory.length === 0 ? (
+                      ) : linkHistory.length === 0 && !linkHistoryQuery.isError ? (
                         <p className="text-sm text-slate-500">{t('noLinkHistory')}</p>
                       ) : (
                         <div className="space-y-2">
@@ -1640,6 +1511,11 @@ export function RequirementDetail() {
                           ))}
                         </div>
                       )}
+                      {linkHistoryQuery.hasNextPage && (
+                        <Button type="button" variant="outline" size="sm" className="mt-3" disabled={linkHistoryQuery.isFetching} onClick={() => void linkHistoryQuery.fetchNextPage()}>
+                          {t(linkHistoryQuery.isFetchingNextPage ? 'loading' : 'loadMore')}
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1651,7 +1527,7 @@ export function RequirementDetail() {
                 requirementId={requirement.id}
                 canEdit={canWrite}
                 defaultCompare={compareDeepLink}
-                onRestored={() => setRequirementRefreshKey((key) => key + 1)}
+                onRestored={setRequirement}
               />
             )}
 
@@ -2147,21 +2023,19 @@ export function RequirementDetail() {
                   disabled={bulkUpdating}
                   className={isRTL ? 'pl-9' : 'pr-9'}
                 />
-                {availableTestCasesLoading && (
+                {availableQuery.isLoading && (
                   <Loader2 className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400 ${isRTL ? 'left-3' : 'right-3'}`} />
                 )}
               </div>
               {testCaseSearchInput.trim().length < 2 && linkScopeSuiteId === '' && linkScopeSectionId === '' ? (
                 <EmptyState label={t('typeToSearchTestCases')} />
-              ) : (availableTestCasesLoading || testCaseSearchInput.trim() !== testCaseSearchQuery.trim()) ? (
+              ) : (availableQuery.isLoading || testCaseSearchInput.trim() !== testCaseSearchQuery.trim()) ? (
                 <div className="space-y-2">
                   <div className="h-14 animate-pulse rounded-md bg-slate-100 dark:bg-slate-800" />
                   <div className="h-14 animate-pulse rounded-md bg-slate-100 dark:bg-slate-800" />
                 </div>
-              ) : availableTestCasesError ? (
-                <p className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">
-                  {availableTestCasesError}
-                </p>
+              ) : availableQuery.isError && !availableQuery.data ? (
+                <LoadError message={t('failedToLoadTestCasesForSelectionError')} onRetry={() => void availableQuery.refetch()} />
               ) : availableTestCases.length === 0 ? (
                 <EmptyState label={t('noTestCasesMatchSearch')} />
               ) : (
@@ -2169,6 +2043,7 @@ export function RequirementDetail() {
                   {availableTestCases.map((testCase) => (
                     <label key={testCase.id} className="flex min-w-0 cursor-pointer items-start gap-3 border-b border-slate-100 p-3 text-sm last:border-b-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-950/50">
                       <Checkbox
+                        disabled={bulkUpdating}
                         checked={selectedAvailableTestCaseIds.includes(testCase.id)}
                         onCheckedChange={() => toggleAvailableSelection(testCase.id)}
                       />
@@ -2180,7 +2055,10 @@ export function RequirementDetail() {
                   ))}
                 </div>
               )}
-              {availableTestCasesTotal > availableTestCases.length && (
+              {availableQuery.isError && availableQuery.data && (
+                <LoadError message={t('failedToLoadTestCasesForSelectionError')} onRetry={() => void availableQuery.refetch()} />
+              )}
+              {availableQuery.hasNextPage && testCaseSearchInput.trim() === testCaseSearchQuery.trim() && (
                 <div className="flex flex-col items-center gap-1 pt-1">
                   <p className="text-xs text-slate-500">{t('showingTopTestCaseMatches', { shown: availableTestCases.length, total: availableTestCasesTotal })}</p>
                   <Button
@@ -2188,11 +2066,10 @@ export function RequirementDetail() {
                     variant="outline"
                     size="sm"
                     className="w-full sm:w-auto"
-                    onClick={loadMoreAvailableTestCases}
-                    disabled={loadingMoreAvailable || availableTestCasesLoading || bulkUpdating}
+                    onClick={() => void availableQuery.fetchNextPage()}
+                    disabled={availableQuery.isFetching || bulkUpdating}
                   >
-                    {loadingMoreAvailable && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
-                    {t('loadMore')}
+                    {t(availableQuery.isFetchingNextPage ? 'loading' : 'loadMore')}
                   </Button>
                 </div>
               )}

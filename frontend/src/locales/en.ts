@@ -1693,6 +1693,7 @@ export const en = {
   unlinkSelected: 'Unlink selected',
   selectedLinkedTestCases: '{count} linked test cases selected',
   linkHistory: 'Link history',
+  linkHistoryLoadFailed: 'Failed to load link history.',
   showLinkHistory: 'Show history',
   hideLinkHistory: 'Hide history',
   noLinkHistory: 'No link history yet.',
