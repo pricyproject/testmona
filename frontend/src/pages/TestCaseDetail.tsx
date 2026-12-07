@@ -16,9 +16,20 @@ import {
   Play,
   Share2,
   Tag,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { TagBadge } from '@/components/TestCases/TagBadge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -27,7 +38,7 @@ import { WatchButton } from '@/components/WatchButton';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useToast } from '@/hooks/use-toast';
-import { api, customFieldsAPI, datasetsAPI, sectionsAPI, testCasesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { api, customFieldsAPI, datasetsAPI, getApiErrorMessage, sectionsAPI, testCasesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { entityKey, entitySeq } from '@/lib/utils';
@@ -126,7 +137,9 @@ export function TestCaseDetail() {
   }, [testCase]);
 
   const effectiveProjectId = projectId || testSuite?.project_id?.toString() || testCase?.project_id?.toString();
-  const { canWrite } = useProjectPermissions(effectiveProjectId ? Number(effectiveProjectId) : null);
+  const { canWrite, canDelete } = useProjectPermissions(effectiveProjectId ? Number(effectiveProjectId) : null);
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const casePath = testCase && (
     effectiveProjectId && testCase.project_seq
       ? `/projects/${effectiveProjectId}/test-cases/${testCase.project_seq}`
@@ -417,6 +430,34 @@ export function TestCaseDetail() {
     if (casePath) navigate(`${casePath}/edit`);
   };
 
+  const handleDelete = () => {
+    if (!canDelete || isDeleting || !testCase) return;
+    setIsDeleteDialogOpen(true);
+  };
+
+  const confirmDelete = async () => {
+    if (!canDelete || isDeleting || !testCase) return;
+    setIsDeleting(true);
+    try {
+      await testCasesAPI.delete(testCase.id);
+      setIsDeleteDialogOpen(false);
+      toast({
+        title: t('success'),
+        description: t('testCaseDeletedSuccessfully'),
+      });
+      navigateBack();
+    } catch (error) {
+      console.error('Failed to delete test case:', error);
+      toast({
+        title: t('error'),
+        description: getApiErrorMessage(error, t('failedToDeleteTestCase')),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const handleShare = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -549,6 +590,16 @@ export function TestCaseDetail() {
                   <Button variant="outline" onClick={handleEdit} className="h-10 justify-center">
                     <Edit className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
                     {t('edit')}
+                  </Button>
+                )}
+                {canDelete && (
+                  <Button
+                    variant="outline"
+                    onClick={handleDelete}
+                    className="h-10 justify-center text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/30"
+                  >
+                    <Trash2 className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
+                    {t('delete')}
                   </Button>
                 )}
                 <Button variant="outline" onClick={handleShare} className="h-10 justify-center">
@@ -1035,6 +1086,30 @@ export function TestCaseDetail() {
           )}
         </div>
       </div>
+
+      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+        <AlertDialogContent isRTL={isRTL}>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-red-600">
+              <AlertTriangle className="h-5 w-5" />
+              {t('deleteTestCaseConfirmTitle')}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('deleteTestCaseConfirmDesc', { title: testCase.title })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeleting}>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(event) => { event.preventDefault(); void confirmDelete(); }}
+              disabled={isDeleting}
+              className="bg-red-600 hover:bg-red-700"
+            >
+              {isDeleting ? t('deleting') : t('delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
