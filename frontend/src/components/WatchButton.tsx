@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Bell, BellOff, BellRing, Loader2 } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { BellOff, BellRing, Loader2, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
-import { usePermissions } from '@/hooks/usePermissions';
-import { watchAPI } from '@/lib/api';
+import { getApiErrorMessage, watchAPI } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
 import type { WatchEntityType } from '@/types';
 
 interface Props {
@@ -21,86 +21,62 @@ interface Props {
  * entity itself.
  */
 export function WatchButton({ entityType, entityId, size = 'sm' }: Props) {
-  const { t, isRTL } = useTranslation();
+  const { t } = useTranslation();
   const { toast } = useToast();
-  const { canWrite } = usePermissions();
-  const [watching, setWatching] = useState(false);
-  const [count, setCount] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const status = await watchAPI.get(entityType, entityId);
-      setWatching(status.watching);
-      setCount(status.watcher_count);
-    } catch {
-      // Non-fatal: leave the control in its default (not-watching) state.
-    } finally {
-      setLoading(false);
-    }
-  }, [entityType, entityId]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  const toggle = async () => {
-    if (saving) return;
-    setSaving(true);
-    const next = !watching;
-    try {
-      const status = next
-        ? await watchAPI.watch(entityType, entityId)
-        : await watchAPI.unwatch(entityType, entityId);
-      setWatching(status.watching);
-      setCount(status.watcher_count);
+  const userId = useAuthStore((state) => state.user?.id);
+  const queryClient = useQueryClient();
+  const queryKey = ['entity-watch', userId, entityType, entityId] as const;
+  const watchQuery = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => watchAPI.get(entityType, entityId, signal),
+    enabled: userId != null,
+  });
+  const updateWatch = useMutation({
+    mutationFn: async ({ key, watching }: { key: typeof queryKey; watching: boolean }) => {
+      await queryClient.cancelQueries({ queryKey: key, exact: true });
+      const [, , type, id] = key;
+      return watching ? watchAPI.watch(type, id) : watchAPI.unwatch(type, id);
+    },
+    onSuccess: (status, { key }) => {
+      queryClient.setQueryData(key, status);
       toast({
         title: status.watching ? t('watchEnabledTitle') : t('watchDisabledTitle'),
         description: status.watching ? t('watchEnabledDesc') : t('watchDisabledDesc'),
       });
-    } catch {
-      toast({ title: t('error'), description: t('watchUpdateFailed'), variant: 'destructive' });
-    } finally {
-      setSaving(false);
-    }
-  };
+    },
+    onError: (error, { key }) => {
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('watchUpdateFailed')), variant: 'destructive' });
+      void queryClient.invalidateQueries({ queryKey: key, exact: true });
+    },
+  });
+  if (userId == null) return null;
 
-  // Viewers are read-only server-side (watch POST 403s), so don't render the toggle for them.
-  if (!canWrite) return null;
-
-  const Icon = saving ? Loader2 : watching ? BellRing : Bell;
-  const iconCls = `h-4 w-4 ${saving ? 'animate-spin' : ''} ${size === 'sm' ? (isRTL ? 'ml-2' : 'mr-2') : ''}`;
-
-  if (size === 'icon') {
-    return (
-      <Button
-        type="button"
-        variant={watching ? 'default' : 'outline'}
-        size="icon"
-        onClick={toggle}
-        disabled={loading || saving}
-        title={watching ? t('watching') : t('watch')}
-        aria-pressed={watching}
-      >
-        {watching && !saving ? <BellRing className="h-4 w-4" /> : saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellOff className="h-4 w-4" />}
-      </Button>
-    );
-  }
+  const watching = watchQuery.data?.watching;
+  const count = watchQuery.data?.watcher_count ?? 0;
+  const busy = watchQuery.isFetching || updateWatch.isPending;
+  const failed = watchQuery.isError;
+  const Icon = busy ? Loader2 : failed ? RotateCw : watching ? BellRing : BellOff;
+  const label = t(failed ? 'retry' : watching ? 'watching' : 'watch');
 
   return (
     <Button
       type="button"
       variant={watching ? 'default' : 'outline'}
-      size="sm"
-      onClick={toggle}
-      disabled={loading || saving}
-      title={watching ? t('watchDisabledDesc') : t('watchEnabledDesc')}
-      aria-pressed={watching}
+      size={size}
+      onClick={() => {
+        if (busy) return;
+        if (failed) void watchQuery.refetch();
+        else if (watching !== undefined) updateWatch.mutate({ key: queryKey, watching: !watching });
+      }}
+      disabled={busy || (!watchQuery.data && !failed)}
+      title={t(failed ? 'watchStatusLoadFailed' : watching ? 'watchDisabledDesc' : 'watchEnabledDesc')}
+      aria-label={size === 'icon' ? label : undefined}
+      aria-pressed={failed ? undefined : watching}
     >
-      <Icon className={iconCls} />
-      {watching ? t('watching') : t('watch')}
-      {count > 0 && (
-        <span className="ms-2 rounded-full bg-black/10 px-1.5 text-xs dark:bg-white/15">{count}</span>
+      <Icon className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
+      {size === 'sm' && label}
+      {size === 'sm' && !failed && count > 0 && (
+        <span className="rounded-full bg-black/10 px-1.5 text-xs dark:bg-white/15">{count}</span>
       )}
     </Button>
   );

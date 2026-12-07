@@ -1754,6 +1754,7 @@ export const ar = {
     watchDisabledTitle: 'تم إيقاف المراقبة',
     watchDisabledDesc: 'لن يتم إشعارك بالتغييرات بعد الآن.',
     watchUpdateFailed: 'تعذر تحديث حالة المراقبة.',
+    watchStatusLoadFailed: 'تعذر تحميل حالة المراقبة. أعد المحاولة.',
     versionAction_created: 'تم الإنشاء',
     versionAction_updated: 'تم التحديث',
     versionAction_restored: 'تمت الاستعادة',

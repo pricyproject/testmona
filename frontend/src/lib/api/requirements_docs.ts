@@ -15,8 +15,8 @@ const watchBasePath = (entityType: WatchEntityType, id: number): string =>
   `/${watchCollection[entityType]}/${id}/watch`;
 
 export const watchAPI = {
-  get: async (entityType: WatchEntityType, id: number): Promise<WatchStatus> => {
-    const response = await api.get(watchBasePath(entityType, id));
+  get: async (entityType: WatchEntityType, id: number, signal?: AbortSignal): Promise<WatchStatus> => {
+    const response = await api.get(watchBasePath(entityType, id), { signal });
     return response.data;
   },
   watch: async (entityType: WatchEntityType, id: number): Promise<WatchStatus> => {

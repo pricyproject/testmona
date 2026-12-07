@@ -1549,6 +1549,7 @@ export const en = {
   watchDisabledTitle: 'Stopped watching',
   watchDisabledDesc: "You'll no longer be notified about changes.",
   watchUpdateFailed: 'Could not update your watch.',
+  watchStatusLoadFailed: 'Could not load watch status. Retry.',
   versionAction_created: 'Created',
   versionAction_updated: 'Updated',
   versionAction_restored: 'Restored',

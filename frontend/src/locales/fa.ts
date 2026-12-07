@@ -1785,6 +1785,7 @@ export const fa = {
     watchDisabledTitle: 'پیگیری غیرفعال شد',
     watchDisabledDesc: 'دیگر از تغییرات مطلع نخواهید شد.',
     watchUpdateFailed: 'به‌روزرسانی وضعیت پیگیری ممکن نبود.',
+    watchStatusLoadFailed: 'بارگذاری وضعیت پیگیری ممکن نبود. دوباره تلاش کنید.',
     versionAction_created: 'ایجاد شد',
     versionAction_updated: 'به‌روزرسانی شد',
     versionAction_restored: 'بازگردانده شد',
