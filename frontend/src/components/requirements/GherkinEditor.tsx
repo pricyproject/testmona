@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -150,6 +150,8 @@ export function GherkinEditor({
   const { t, isRTL } = useTranslation();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLPreElement>(null);
+  const tabIndents = useRef(false);
+  const keyboardHintId = useId();
   const [viewMode, setViewModeState] = useState<ViewMode>(readStoredView);
   const [dirMode, setDirMode] = useState<DirMode>(readStoredDir);
 
@@ -246,13 +248,20 @@ export function GherkinEditor({
   );
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (disabled) return;
+    if (disabled || event.nativeEvent.isComposing) return;
+    if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'm') {
+      event.preventDefault();
+      tabIndents.current = !tabIndents.current;
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     const textarea = event.currentTarget;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const current = textarea.value;
 
     if (event.key === 'Tab') {
+      if (!tabIndents.current) return;
       event.preventDefault();
       const lineStart = current.lastIndexOf('\n', start - 1) + 1;
       const multiline = start !== end && current.slice(start, end).includes('\n');
@@ -290,7 +299,7 @@ export function GherkinEditor({
       const lineStart = current.lastIndexOf('\n', start - 1) + 1;
       const lineSoFar = current.slice(lineStart, start);
       const indent = lineSoFar.match(/^ */)?.[0] ?? '';
-      const opensBlock = /^(Feature|Rule|Background|Scenario Outline|Scenario|Example|Examples):/i.test(lineSoFar.trim());
+      const opensBlock = /^(Feature|Rule|Background|Scenario(?: Outline| Template)?|Example|Examples|Scenarios):/i.test(lineSoFar.trim());
       const insert = `\n${indent}${opensBlock ? '  ' : ''}`;
       surgicalEdit(start, end, insert, start + insert.length);
     }
@@ -376,9 +385,11 @@ export function GherkinEditor({
         ref={textareaRef}
         id={id}
         aria-label={ariaLabel}
+        aria-describedby={keyboardHintId}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={handleKeyDown}
+        onBlur={() => { tabIndents.current = false; }}
         onScroll={syncScroll}
         placeholder=""
         disabled={disabled}
@@ -392,6 +403,7 @@ export function GherkinEditor({
         )}
         style={bidiStyle}
       />
+      <p id={keyboardHintId} className="sr-only">{t('gherkinEditorKeyboardNavigation')}</p>
     </div>
   );
 

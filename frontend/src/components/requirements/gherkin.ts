@@ -19,10 +19,11 @@ export type ParsedGherkin = {
   blocks: GherkinBlock[];
 };
 
-const KEYWORDS = ['Given', 'When', 'Then', 'And', 'But'];
+const STEP_LINE = /^(Given|When|Then|And|But|\*)[ \t]+(.*)$/i;
+const GHERKIN_HEADER = /^[ \t]*(Feature|Rule|Background|Scenario Outline|Scenario Template|Scenario|Example):/im;
 
 export const isGherkinText = (value?: string | null): boolean =>
-  Boolean(value && /^\s*(Feature|Rule|Background|Scenario|Scenario Outline|Given|When|Then|And|But):?\b/im.test(value));
+  Boolean(value && (GHERKIN_HEADER.test(value) || (value.match(/^[ \t]*(?:Given|When|Then)[ \t]+\S.*$/gim)?.length ?? 0) >= 2));
 
 export const parseGherkin = (value: string): ParsedGherkin => {
   const parsed: ParsedGherkin = {
@@ -36,10 +37,15 @@ export const parseGherkin = (value: string): ParsedGherkin => {
   let currentBlock: GherkinBlock | null = null;
   let currentStep: GherkinStep | null = null;
   let inExamples = false;
-  let inDocString = false;
+  let docStringFence: string | undefined;
 
   value.split(/\r?\n/).forEach((rawLine) => {
     const line = rawLine.trim();
+    if (docStringFence) {
+      currentStep?.argument.push(rawLine);
+      if (line === docStringFence) docStringFence = undefined;
+      return;
+    }
     if (!line || line.startsWith('#')) return;
 
     if (line.startsWith('@')) {
@@ -70,11 +76,11 @@ export const parseGherkin = (value: string): ParsedGherkin => {
       return;
     }
 
-    const blockMatch = line.match(/^(Background|Scenario Outline|Scenario|Example):\s*(.*)$/i);
+    const blockMatch = line.match(/^(Background|Scenario Outline|Scenario Template|Scenario|Example):\s*(.*)$/i);
     if (blockMatch) {
       const blockType = blockMatch[1].toLowerCase() === 'background'
         ? 'Background'
-        : blockMatch[1].toLowerCase() === 'scenario outline'
+        : /^scenario (outline|template)$/i.test(blockMatch[1])
           ? 'Scenario Outline'
           : 'Scenario';
       currentBlock = {
@@ -92,28 +98,34 @@ export const parseGherkin = (value: string): ParsedGherkin => {
     }
 
     // Accept named Examples too (e.g. `Examples: happy path`).
-    if (/^Examples:/i.test(line)) {
+    if (/^(Examples|Scenarios):/i.test(line)) {
       inExamples = true;
       currentStep = null;
       return;
     }
 
-    if (line.startsWith('"""') || line.startsWith('```')) {
-      inDocString = !inDocString;
-      if (currentStep) currentStep.argument.push(line);
+    const fence = /^(?:"""|```)/.exec(line)?.[0];
+    if (fence && currentStep) {
+      docStringFence = fence;
+      currentStep.argument.push(rawLine);
       return;
     }
 
-    if ((inDocString || line.startsWith('|')) && currentStep) {
+    if (line.startsWith('|') && currentStep) {
       currentStep.argument.push(line);
       return;
     }
 
-    const stepKeyword = KEYWORDS.find((keyword) => line.toLowerCase().startsWith(`${keyword.toLowerCase()} `));
-    if (stepKeyword && currentBlock) {
+    const stepMatch = STEP_LINE.exec(line);
+    if (stepMatch && !inExamples) {
+      if (!currentBlock) {
+        currentBlock = { type: 'Scenario', title: '', tags: pendingTags, steps: [], examples: [] };
+        parsed.blocks.push(currentBlock);
+        pendingTags = [];
+      }
       currentStep = {
-        keyword: stepKeyword,
-        text: line.slice(stepKeyword.length).trim(),
+        keyword: stepMatch[1],
+        text: stepMatch[2].trim(),
         argument: [],
       };
       currentBlock.steps.push(currentStep);

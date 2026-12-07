@@ -27,7 +27,7 @@ export function GherkinViewer({ value, emptyLabel, featureFallback }: GherkinVie
   if (!parsed.feature && parsed.blocks.length === 0) {
     return (
       <div className="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
-        {emptyLabel}
+        {value.trim() ? <pre dir="auto" className="whitespace-pre-wrap wrap-anywhere">{value}</pre> : emptyLabel}
       </div>
     );
   }
@@ -53,7 +53,9 @@ export function GherkinViewer({ value, emptyLabel, featureFallback }: GherkinVie
             <Badge variant={block.type === 'Background' ? 'secondary' : 'outline-solid'}>{block.type}</Badge>
             {block.tags.map((tag) => <Badge key={tag} variant="secondary">{tag}</Badge>)}
           </div>
-          <h4 dir="auto" className="mt-3 wrap-break-word text-base font-semibold text-slate-950 dark:text-white">{block.title}</h4>
+          {block.title && (
+            <h4 dir="auto" className="mt-3 wrap-break-word text-base font-semibold text-slate-950 dark:text-white">{block.title}</h4>
+          )}
 
           <ol className="mt-3 space-y-1.5">
             {block.steps.map((step, stepIndex) => (

@@ -38,6 +38,8 @@ import { Requirement360Panel } from '@/components/requirements/Requirement360Pan
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { entityKey, entitySeq } from '@/lib/utils';
+import { isFeatureEnabled } from '@/lib/projectFeatures';
+import { useProjectStore } from '@/stores/projectStore';
 import { useToast } from '@/hooks/use-toast';
 import { aiManagerAPI, getApiErrorMessage, requirementsAPI, sectionsAPI, testSuitesAPI } from '@/lib/api';
 import { sanitizeHtml } from '@/lib/sanitize';
@@ -139,6 +141,7 @@ type SourceDoc = {
   sourceUrl: string;
   body: string;
   intro: string;
+  markup?: string;
 };
 
 type AIDraftStep = {
@@ -211,23 +214,32 @@ type DuplicateCheckResult = {
   thresholds: { duplicate: number; similar: number };
 };
 
-const extractSourceDocument = (rawDescription?: string | null): SourceDoc | null => {
-  const decoded = decodeEntitiesDeep(rawDescription);
-  if (typeof window !== 'undefined' && /data-requirement-source=/i.test(decoded)) {
-    const parser = new DOMParser();
-    const documentValue = parser.parseFromString(decoded, 'text/html');
-    const sourceElement = documentValue.querySelector<HTMLElement>('[data-requirement-source="true"]');
+const getSourceUrl = (value: string | null): string => {
+  try {
+    const url = new URL(value ?? '');
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
+  } catch {
+    return '';
+  }
+};
+
+const extractSourceDocument = (decoded: string): SourceDoc | null => {
+  if (typeof document !== 'undefined' && /data-requirement-source=/i.test(decoded)) {
+    const template = document.createElement('template');
+    template.innerHTML = decoded;
+    const sourceElement = template.content.querySelector<HTMLElement>('[data-requirement-source="true"]');
     if (sourceElement) {
-      const heading = sourceElement.querySelector('h1,h2,h3')?.textContent?.trim() || 'Source document';
-      const sourceUrl = sourceElement.getAttribute('data-requirement-source-url') || '';
+      const heading = sourceElement.querySelector('h1,h2,h3')?.textContent?.trim() || '';
+      const sourceUrl = getSourceUrl(sourceElement.getAttribute('data-requirement-source-url'));
       const body = sourceElement.querySelector('pre')?.textContent?.trim() || '';
+      const markup = sourceElement.outerHTML;
+      if (sourceElement.previousElementSibling?.tagName === 'HR') sourceElement.previousElementSibling.remove();
       sourceElement.remove();
-      const intro = documentValue.body.textContent?.replace(/\n{3,}/g, '\n\n').trim() || '';
-      return { heading, sourceUrl, body, intro };
+      return { heading, sourceUrl, body, intro: template.innerHTML.trim(), markup };
     }
   }
 
-  const description = htmlToReadableText(rawDescription);
+  const description = htmlToReadableText(decoded);
   const lines = description.split(/\r?\n/);
   const sourceIndex = lines.findIndex((line) => /^Source:\s*https?:\/\//i.test(line.trim()));
   if (sourceIndex === -1) return null;
@@ -235,11 +247,10 @@ const extractSourceDocument = (rawDescription?: string | null): SourceDoc | null
   const headingIndex = [...lines.slice(0, sourceIndex).keys()]
     .reverse()
     .find((index) => lines[index].trim() && !/^Key:\s*/i.test(lines[index].trim()) && lines[index].trim() !== '---');
-  const heading = headingIndex !== undefined ? lines[headingIndex].trim() : 'Source document';
-  const sourceUrl = lines[sourceIndex].replace(/^Source:\s*/i, '').trim();
-  const bodyStart = lines.findIndex((line, index) => index > sourceIndex && line.trim() === '');
-  const body = lines.slice(bodyStart === -1 ? sourceIndex + 1 : bodyStart + 1).join('\n').trim();
-  const intro = lines.slice(0, headingIndex ?? 0).join('\n').replace(/---\s*$/g, '').trim();
+  const heading = headingIndex !== undefined ? lines[headingIndex].trim() : '';
+  const sourceUrl = getSourceUrl(lines[sourceIndex].replace(/^Source:\s*/i, '').trim());
+  const body = lines.slice(sourceIndex + 1).join('\n').trim();
+  const intro = lines.slice(0, headingIndex ?? sourceIndex).join('\n').replace(/---\s*$/g, '').trim();
   return { heading, sourceUrl, body, intro };
 };
 
@@ -350,6 +361,11 @@ function RequirementDetailPage() {
   const initialEditForm = useRef(editForm);
   const requirementDbId = requirement?.id ?? 0;
   const numericProjectId = Number(projectId);
+  const projectFeatures = useProjectStore((state) => (
+    state.selectedProject?.id === numericProjectId
+      ? state.selectedProject.features
+      : state.projects.find((project) => project.id === numericProjectId)?.features
+  ));
   const wantCaseOptions = Boolean(requirementDbId) && canWrite && (aiDialogOpen || createDialogOpen || linkDialogOpen);
   const suitesQuery = useQuery({
     queryKey: ['requirement-case-suites', numericProjectId],
@@ -487,11 +503,11 @@ function RequirementDetailPage() {
   const descriptionHtml = useMemo(() => decodeEntitiesDeep(requirement?.description), [requirement?.description]);
   const acceptanceHtml = useMemo(() => decodeEntitiesDeep(requirement?.acceptance_criteria), [requirement?.acceptance_criteria]);
   const acceptanceText = useMemo(() => htmlToReadableText(requirement?.acceptance_criteria), [requirement?.acceptance_criteria]);
-  const sourceDocument = useMemo(() => extractSourceDocument(requirement?.description), [requirement?.description]);
-  const tags = useMemo(() => requirement?.tags?.split(',').map((tag) => tag.trim()).filter(Boolean) || [], [requirement?.tags]);
+  const sourceDocument = useMemo(() => extractSourceDocument(descriptionHtml), [descriptionHtml]);
+  const tags = useMemo(() => [...new Set(decodeHtmlEntities(requirement?.tags).split(',').map((tag) => tag.trim()).filter(Boolean))], [requirement?.tags]);
   const hasGherkin = isGherkinText(acceptanceText);
   const hasDescription = useMemo(
-    () => (sourceDocument ? Boolean(sourceDocument.intro) : hasRenderableContent(descriptionHtml)),
+    () => hasRenderableContent(sourceDocument?.intro ?? descriptionHtml),
     [sourceDocument, descriptionHtml],
   );
   const hasAcceptanceCriteria = useMemo(
@@ -581,7 +597,7 @@ function RequirementDetailPage() {
 
   const openEditDialog = () => {
     if (!requirement) return;
-    const decodedDescription = decodeEntitiesDeep(requirement.description);
+    const decodedDescription = sourceDocument?.markup ? sourceDocument.intro : descriptionHtml;
     const decodedAcceptanceHtml = decodeEntitiesDeep(requirement.acceptance_criteria);
     const readableAcceptance = htmlToReadableText(requirement.acceptance_criteria);
     const shouldEditAsGherkin = isGherkinText(readableAcceptance);
@@ -630,9 +646,13 @@ function RequirementDetailPage() {
     setSavingRequirement(true);
     try {
       const initial = initialEditForm.current;
+      const descriptionChanged = editForm.description !== initial.description;
+      const updatedDescription = descriptionChanged ? markdownToHtml(editForm.description) : undefined;
       const changes = {
         title: editForm.title !== initial.title ? editForm.title.trim() : undefined,
-        description: editForm.description !== initial.description ? markdownToHtml(editForm.description) : undefined,
+        description: descriptionChanged && sourceDocument?.markup
+          ? [updatedDescription, sourceDocument.markup].filter(Boolean).join('<hr />')
+          : updatedDescription,
         acceptance_criteria: editForm.acceptance_criteria !== initial.acceptance_criteria
           ? (editGherkin ? editForm.acceptance_criteria : markdownToHtml(editForm.acceptance_criteria))
           : undefined,
@@ -1083,8 +1103,8 @@ function RequirementDetailPage() {
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" className="font-mono">{requirement.requirement_id}</Badge>
-                <Badge className={`capitalize ${getStatusBadge(requirement.status)}`}>{requirement.status}</Badge>
-                <Badge className={`capitalize ${getPriorityBadge(requirement.priority)}`}>{requirement.priority}</Badge>
+                <Badge className={`capitalize ${getStatusBadge(requirement.status)}`}>{t(requirement.status)}</Badge>
+                <Badge className={`capitalize ${getPriorityBadge(requirement.priority)}`}>{t(requirement.priority)}</Badge>
                 {hasGherkin && <Badge className="bg-indigo-600 text-white hover:bg-indigo-600">{t('gherkinSyntax')}</Badge>}
               </div>
               <h1 className="max-w-3xl wrap-break-word text-2xl font-semibold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
@@ -1117,14 +1137,14 @@ function RequirementDetailPage() {
                 {t('edit')}
               </Button>
               )}
-              <DropdownMenu>
+              <DropdownMenu dir={isRTL ? 'rtl' : 'ltr'}>
                 <DropdownMenuTrigger asChild>
                   <Button type="button" variant="outline" size="sm">
                     <Settings2 className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
                     {t('displayOptions')}
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align={isRTL ? 'start' : 'end'} className="w-56">
+                <DropdownMenuContent align="end" className="w-56">
                   <DropdownMenuLabel>{t('requirementView')}</DropdownMenuLabel>
                   <DropdownMenuSeparator />
                   {sourceDocument && (
@@ -1174,7 +1194,9 @@ function RequirementDetailPage() {
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">{t('sourceDocument')}</p>
-                    <h2 className="mt-1 wrap-break-word text-lg font-semibold text-slate-950 dark:text-white">{sourceDocument.heading}</h2>
+                    {sourceDocument.heading && (
+                      <h2 dir="auto" className="mt-1 wrap-break-word text-lg font-semibold text-slate-950 dark:text-white">{sourceDocument.heading}</h2>
+                    )}
                   </div>
                   {sourceDocument.sourceUrl && (
                     <a
@@ -1189,7 +1211,7 @@ function RequirementDetailPage() {
                   )}
                 </div>
                 {sourceDocument.body && (
-                  <p className="max-w-[72ch] whitespace-pre-wrap text-[15px] leading-[1.8] text-slate-700 wrap-anywhere dark:text-slate-300">
+                  <p dir="auto" className="max-w-[72ch] whitespace-pre-wrap text-[15px] leading-[1.8] text-slate-700 wrap-anywhere dark:text-slate-300">
                     {sourceDocument.body}
                   </p>
                 )}
@@ -1216,13 +1238,7 @@ function RequirementDetailPage() {
                 </Button>
               </div>
               {hasDescription ? (
-                sourceDocument ? (
-                  <p className="max-w-[72ch] whitespace-pre-wrap text-[15px] leading-[1.8] text-slate-700 wrap-anywhere dark:text-slate-300">
-                    {sourceDocument.intro}
-                  </p>
-                ) : (
-                  <RichTextContent html={descriptionHtml} />
-                )
+                <RichTextContent html={sourceDocument?.intro ?? descriptionHtml} />
               ) : (
                 <EmptyState label={sourceDocument ? t('sourceDocumentImported') : t('noDescriptionProvided')} />
               )}
@@ -1265,7 +1281,7 @@ function RequirementDetailPage() {
             />
 
             {showLinkedTestCases && (
-              <section id="linked-test-cases" className="rounded-md border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <section id="linked-test-cases" className="scroll-mt-24 rounded-md border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <h2 className="flex items-center gap-2 text-base font-semibold text-slate-950 dark:text-white">
@@ -1286,7 +1302,7 @@ function RequirementDetailPage() {
                 </div>
 
                 <div className="mb-4 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-                  <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_170px_170px]">
+                  <div className="grid gap-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                     <Input
                       value={linkedSearchInput}
                       onChange={(event) => {
@@ -1368,12 +1384,12 @@ function RequirementDetailPage() {
                               className={`block min-w-0 wrap-break-word text-sm font-medium leading-6 text-blue-700 wrap-anywhere hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:text-blue-300 dark:focus-visible:ring-offset-slate-900 ${isRTL ? 'text-right' : 'text-left'}`}
                               onClick={() => navigate(`/projects/${projectId}/test-cases/${entitySeq(testCase)}`)}
                             >
-                              {testCase.title}
+                              {decodeHtmlEntities(testCase.title)}
                             </button>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge className={`capitalize ${getPriorityBadge(testCase.priority)}`}>{testCase.priority}</Badge>
-                            <Badge variant="secondary" className="capitalize">{testCase.status}</Badge>
+                            <Badge className={`capitalize ${getPriorityBadge(testCase.priority)}`}>{t(testCase.priority)}</Badge>
+                            <Badge variant="secondary" className="capitalize">{t(testCase.status)}</Badge>
                             {testCase.latest_run_status && (
                               <Badge className={`capitalize ${getRunStatusBadge(testCase.latest_run_status)}`}>
                                 {humanizeStatus(testCase.latest_run_status)}
@@ -1384,13 +1400,13 @@ function RequirementDetailPage() {
                             {testCase.suite_name || t('suite')}{testCase.section_name ? ` / ${testCase.section_name}` : ''}
                           </p>
                           <div className={`absolute top-3 ${isRTL ? 'left-3' : 'right-3'}`}>
-                            <DropdownMenu>
+                            <DropdownMenu dir={isRTL ? 'rtl' : 'ltr'}>
                               <DropdownMenuTrigger asChild>
                                 <Button type="button" variant="ghost" size="icon" className="h-9 w-9" aria-label={t('actions')}>
                                   <MoreVertical className="h-4 w-4" />
                                 </Button>
                               </DropdownMenuTrigger>
-                              <DropdownMenuContent align={isRTL ? 'start' : 'end'} className="w-48">
+                              <DropdownMenuContent align="end" className="w-48">
                                 <DropdownMenuLabel>{t('actions')}</DropdownMenuLabel>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem onClick={() => navigate(`/projects/${projectId}/test-cases/${entitySeq(testCase)}`)}>
@@ -1526,11 +1542,11 @@ function RequirementDetailPage() {
                     <MetaRow label={t('requirementId')} value={<span className="font-mono">{requirement.requirement_id}</span>} />
                     <MetaRow
                       label={t('status')}
-                      value={<Badge className={`capitalize ${getStatusBadge(requirement.status)}`}>{requirement.status}</Badge>}
+                      value={<Badge className={`capitalize ${getStatusBadge(requirement.status)}`}>{t(requirement.status)}</Badge>}
                     />
                     <MetaRow
                       label={t('priority')}
-                      value={<Badge className={`capitalize ${getPriorityBadge(requirement.priority)}`}>{requirement.priority}</Badge>}
+                      value={<Badge className={`capitalize ${getPriorityBadge(requirement.priority)}`}>{t(requirement.priority)}</Badge>}
                     />
                     <MetaRow label={t('created')} value={formatDate(requirement.created_at)} icon={<Calendar className="h-4 w-4" />} />
                     <MetaRow label={t('updated')} value={formatDate(requirement.updated_at)} icon={<Calendar className="h-4 w-4" />} />
@@ -2261,6 +2277,7 @@ function RequirementDetailPage() {
                   onChange={(value) => setEditForm((current) => ({ ...current, description: value }))}
                   placeholder={t('enterRequirementDescription')}
                   format="markdown"
+                  disabled={savingRequirement}
                   dir={isRTL ? 'rtl' : 'ltr'}
                   minHeight="200px"
                 />
@@ -2288,6 +2305,7 @@ function RequirementDetailPage() {
                 {editGherkin ? (
                   <GherkinEditor
                     ariaLabel={t('acceptanceCriteria')}
+                    disabled={savingRequirement}
                     value={editForm.acceptance_criteria}
                     onChange={(value) => setEditForm((current) => ({ ...current, acceptance_criteria: value }))}
                     placeholder={t('gherkinAcceptancePlaceholder')}
@@ -2300,6 +2318,7 @@ function RequirementDetailPage() {
                     onChange={(value) => setEditForm((current) => ({ ...current, acceptance_criteria: value }))}
                     placeholder={t('enterAcceptanceCriteria')}
                     format="markdown"
+                    disabled={savingRequirement}
                     dir={isRTL ? 'rtl' : 'ltr'}
                     minHeight="160px"
                   />
@@ -2347,11 +2366,13 @@ function RequirementDetailPage() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
-        {requirement?.project_id && requirement?.id && (
+        {isFeatureEnabled(projectFeatures, 'custom_fields') && (
           <CustomFieldsPanel
             projectId={Number(requirement.project_id)}
             entityType="requirement"
             entityId={Number(requirement.id)}
+            readOnly={!canWrite}
+            canClear={canDelete}
             hideWhenEmpty
             className="mt-6"
           />
@@ -2367,7 +2388,7 @@ function RichTextContent({ html }: { html: string }) {
 
   if (!isHtml) {
     return (
-      <p className="max-w-[72ch] whitespace-pre-wrap text-[15px] leading-[1.8] text-slate-700 wrap-anywhere dark:text-slate-300">
+      <p dir="auto" className="max-w-[72ch] whitespace-pre-wrap text-[15px] leading-[1.8] text-slate-700 wrap-anywhere dark:text-slate-300">
         {html}
       </p>
     );

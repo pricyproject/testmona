@@ -1,4 +1,5 @@
 import { htmlToMarkdown } from '@/components/ui/content-editor';
+import { isGherkinText } from './gherkin';
 
 export const decodeHtmlEntities = (value?: string | null): string => {
   if (!value) return '';
@@ -22,6 +23,7 @@ export const isHtmlMarkup = (value: string): boolean => /<[a-z][\s\S]*>/i.test(v
 export const htmlToReadableText = (value?: string | null): string => {
   const decoded = decodeEntitiesDeep(value);
   if (!decoded.trim()) return '';
+  if (!decoded.trimStart().startsWith('<') && isGherkinText(decoded)) return decoded;
   if (typeof window === 'undefined' || !isHtmlMarkup(decoded)) return decoded;
   const template = document.createElement('template');
   template.innerHTML = decoded;
