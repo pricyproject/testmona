@@ -63,16 +63,30 @@ class RequirementCreate(RequirementBase):
 
 
 class RequirementUpdate(BaseModel):
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, min_length=1, max_length=255)
     description: Optional[str] = None
     status: Optional[RequirementStatus] = None
     priority: Optional[Priority] = None
     parent_requirement_id: Optional[int] = None
     folder_id: Optional[int] = None
     assigned_to: Optional[int] = None
-    tags: Optional[str] = None
+    tags: Optional[str] = Field(default=None, max_length=500)
     acceptance_criteria: Optional[str] = None
-    estimated_effort: Optional[float] = None
+    estimated_effort: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: Optional[str]) -> str:
+        if value is None or not html.unescape(value).strip():
+            raise ValueError("Title must not be blank")
+        return value.strip()
+
+    @field_validator("status", "priority")
+    @classmethod
+    def validate_required_metadata(cls, value: Optional[Union[RequirementStatus, Priority]]) -> Union[RequirementStatus, Priority]:
+        if value is None:
+            raise ValueError("Value must not be null")
+        return value
 
     @model_validator(mode='before')
     @classmethod
@@ -563,7 +577,15 @@ class RequirementLinkedTestCaseBulkResponse(BaseModel):
 
 
 class RequirementLinkedTestCaseCreate(TestCaseCreate):
-    pass
+    title: str = Field(min_length=1, max_length=255)
+    reference: Optional[str] = Field(default=None, max_length=255)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        if not html.unescape(value).strip():
+            raise ValueError("Title must not be blank")
+        return value.strip()
 
 
 class RequirementLinkedTestCaseHistoryItem(BaseModel):

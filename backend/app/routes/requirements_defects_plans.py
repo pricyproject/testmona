@@ -191,27 +191,23 @@ def _next_project_defect_id(db: Session, project_id: int) -> str:
     return f"{prefix}{highest + 1:03d}"
 
 
-def _get_reference_tokens(value: Optional[str]) -> list[str]:
-    raw_value = value or ""
-    tokens = [
-        token.strip("()[]{}\"'.,").lower()
-        for token in re.split(r"[\s,;|]+", raw_value)
-        if token.strip("()[]{}\"'.,")
-    ]
-    tokens.extend(token.lower() for token in re.findall(r"[a-z]+-\d+", raw_value, flags=re.IGNORECASE))
-    return list(dict.fromkeys(tokens))
-
-
 def _add_requirement_reference(value: Optional[str], requirement_key: str) -> str:
     existing = (value or "").strip()
-    if requirement_key.lower() in _get_reference_tokens(existing):
+    if requirement_key.lower() in crud.requirement_reference_tokens(existing):
         return existing
-    return f"{existing}, {requirement_key}" if existing else requirement_key
+    reference = f"{existing}, {requirement_key}" if existing else requirement_key
+    return reference if len(reference) <= models.TestCase.__table__.c.reference.type.length else existing
 
 
 def _remove_requirement_reference(value: Optional[str], requirement_key: str) -> str:
     escaped_key = re.escape(requirement_key)
-    cleaned = re.sub(rf"(^|[\s,;|]){escaped_key}(?=$|[\s,;|])", lambda match: match.group(1) if match.group(1).strip() else "", value or "", flags=re.IGNORECASE)
+    cleaned = re.sub(
+        rf"""(^|[\s,;|])[(\[{{"'.,]*{escaped_key}[)\]}}"'.,]*(?=$|[\s,;|])""",
+        r"\1",
+        value or "",
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"([,;|])(?:\s*[,;|])+", r"\1", cleaned)
     cleaned = re.sub(r"\s*([,;|])\s*", r"\1 ", cleaned)
     cleaned = re.sub(r"^[,;|\s]+|[,;|\s]+$", "", cleaned)
     return re.sub(r"\s{2,}", " ", cleaned).strip()
@@ -634,21 +630,13 @@ def _requirement_to_test_plan_response(requirement, linked: bool = False):
     )
 
 
-def _project_test_case_query(db: Session, project_id: int):
-    # NULL-tolerant soft-delete check: rows predating the flag (or written by a
-    # Core path) carry NULL, which must count as not-deleted.
-    return db.query(models.TestCase).join(models.TestSuite).filter(
-        models.TestSuite.project_id == project_id,
-        ((models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False))),
-    )
-
-
 def _latest_test_result(db: Session, test_case_id: int):
     return db.query(models.TestResult).filter(
         models.TestResult.test_case_id == test_case_id,
     ).order_by(
-        models.TestResult.executed_at.desc(),
+        models.TestResult.executed_at.desc().nullslast(),
         models.TestResult.created_at.desc(),
+        models.TestResult.id.desc(),
     ).first()
 
 
@@ -675,52 +663,6 @@ def _test_case_to_linked_response(db: Session, test_case, link_id: Optional[int]
     )
 
 
-def _legacy_requirement_reference_ids(db: Session, requirement) -> set[int]:
-    requirement_key = requirement.requirement_id.lower()
-    candidates = _project_test_case_query(db, requirement.project_id).filter(
-        models.TestCase.reference.ilike(f"%{requirement.requirement_id}%"),
-    ).all()
-    return {
-        test_case.id
-        for test_case in candidates
-        if requirement_key in _get_reference_tokens(test_case.reference)
-    }
-
-
-def _association_requirement_link_ids(db: Session, requirement) -> set[int]:
-    rows = db.query(models.requirement_test_case_links.c.test_case_id).filter(
-        models.requirement_test_case_links.c.requirement_id == requirement.id,
-    ).all()
-    if not rows:
-        return set()
-
-    test_case_ids = [row[0] for row in rows]
-    project_test_case_ids = {
-        row[0]
-        for row in _project_test_case_query(db, requirement.project_id).filter(
-            models.TestCase.id.in_(test_case_ids),
-        ).with_entities(models.TestCase.id).all()
-    }
-    return project_test_case_ids
-
-
-def _requirement_link_map(db: Session, requirement) -> dict[int, Optional[int]]:
-    traceability_links = {
-        entry.test_case_id: entry.id
-        for entry in db.query(models.TraceabilityMatrix).filter(
-            models.TraceabilityMatrix.requirement_id == requirement.id,
-            models.TraceabilityMatrix.test_case_id.in_(
-                _project_test_case_query(db, requirement.project_id).with_entities(models.TestCase.id)
-            ),
-        ).all()
-    }
-    for test_case_id in _association_requirement_link_ids(db, requirement):
-        traceability_links.setdefault(test_case_id, None)
-    for test_case_id in _legacy_requirement_reference_ids(db, requirement):
-        traceability_links.setdefault(test_case_id, None)
-    return traceability_links
-
-
 def _ensure_association_link(db: Session, requirement_id: int, test_case_id: int) -> None:
     existing = db.query(models.requirement_test_case_links.c.requirement_id).filter(
         models.requirement_test_case_links.c.requirement_id == requirement_id,
@@ -745,9 +687,10 @@ def _delete_association_link(db: Session, requirement_id: int, test_case_id: int
     )
 
 
-def _requirement_traceability_summary(db: Session, requirement) -> schemas.RequirementTraceabilitySummary:
-    link_map = _requirement_link_map(db, requirement)
-    test_case_ids = list(link_map.keys())
+def _requirement_traceability_summary(
+    db: Session, requirement: models.Requirement, link_map: dict[int, Optional[int]],
+) -> schemas.RequirementTraceabilitySummary:
+    test_case_ids = list(link_map)
     if not test_case_ids:
         return schemas.RequirementTraceabilitySummary(
             linked_count=0,
@@ -757,10 +700,8 @@ def _requirement_traceability_summary(db: Session, requirement) -> schemas.Requi
             blocked_related_runs=0,
         )
 
-    test_cases = db.query(models.TestCase).join(models.TestSuite).filter(
+    test_cases = crud.requirement_project_test_cases(db, requirement.project_id).filter(
         models.TestCase.id.in_(test_case_ids),
-        models.TestSuite.project_id == requirement.project_id,
-        ((models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False))),
     ).all()
     active_count = len([test_case for test_case in test_cases if test_case.status == "active"])
     failed_related_runs = db.query(models.TestResult).filter(
@@ -827,14 +768,10 @@ def _audit_trail_matches_requirement(audit_row, requirement) -> bool:
     """
     metadata = audit_row.additional_metadata
     if isinstance(metadata, dict) and metadata:
-        if metadata.get("requirement_id") == requirement.id:
-            return True
-        requirement_key = metadata.get("requirement_key")
-        return bool(
-            requirement_key
-            and requirement.requirement_id
-            and requirement_key == requirement.requirement_id
-        )
+        if metadata.get("requirement_id") is not None:
+            return str(metadata["requirement_id"]) == str(requirement.id)
+        if metadata.get("requirement_key"):
+            return metadata["requirement_key"] == requirement.requirement_id
     return re.search(
         rf"requirement\s+{requirement.id}(?!\d)",
         audit_row.description or "",
@@ -842,14 +779,19 @@ def _audit_trail_matches_requirement(audit_row, requirement) -> bool:
     ) is not None
 
 
-def _get_valid_project_test_cases(db: Session, requirement, test_case_ids: List[int]):
+def _get_valid_project_test_cases(
+    db: Session, requirement: models.Requirement, test_case_ids: List[int], *, lock: bool = False,
+) -> list[models.TestCase]:
     unique_ids = list(dict.fromkeys(test_case_ids))
     if not unique_ids:
         raise HTTPException(status_code=400, detail="At least one test_case_id is required")
 
-    test_cases = _project_test_case_query(db, requirement.project_id).filter(
+    query = crud.requirement_project_test_cases(db, requirement.project_id).filter(
         models.TestCase.id.in_(unique_ids),
-    ).all()
+    ).order_by(models.TestCase.id)
+    if lock:
+        query = query.with_for_update(of=models.TestCase)
+    test_cases = query.all()
     found_ids = {test_case.id for test_case in test_cases}
     missing_ids = [test_case_id for test_case_id in unique_ids if test_case_id not in found_ids]
     if missing_ids:
@@ -1326,9 +1268,9 @@ def register_requirements_defects_plans_routes(app):
         if not rbac.has_permission(current_user, "read", requirement.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        link_map = _requirement_link_map(db, requirement)
+        link_map = crud.get_requirement_test_case_links(db, requirement)
         linked_test_case_ids = list(link_map.keys())
-        query = _project_test_case_query(db, requirement.project_id).options(
+        query = crud.requirement_project_test_cases(db, requirement.project_id).options(
             joinedload(models.TestCase.test_suite),
             joinedload(models.TestCase.section),
         )
@@ -1340,7 +1282,7 @@ def register_requirements_defects_plans_routes(app):
                     total=0,
                     skip=skip,
                     limit=limit,
-                    summary=_requirement_traceability_summary(db, requirement),
+                    summary=_requirement_traceability_summary(db, requirement, link_map),
                 )
             query = query.filter(models.TestCase.id.in_(linked_test_case_ids))
         elif linked is False and linked_test_case_ids:
@@ -1391,7 +1333,7 @@ def register_requirements_defects_plans_routes(app):
             total=total,
             skip=skip,
             limit=limit,
-            summary=_requirement_traceability_summary(db, requirement),
+            summary=_requirement_traceability_summary(db, requirement, link_map),
         )
 
     @app.post("/requirements/{requirement_id}/test-cases/bulk", response_model=schemas.RequirementLinkedTestCaseBulkResponse)
@@ -1405,14 +1347,14 @@ def register_requirements_defects_plans_routes(app):
         if not rbac.has_permission(current_user, "write", requirement.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        test_cases = _get_valid_project_test_cases(db, requirement, request.test_case_ids)
+        test_cases = _get_valid_project_test_cases(db, requirement, request.test_case_ids, lock=True)
         test_cases_by_id = {test_case.id: test_case for test_case in test_cases}
         existing_entries = db.query(models.TraceabilityMatrix).filter(
             models.TraceabilityMatrix.requirement_id == requirement.id,
             models.TraceabilityMatrix.test_case_id.in_(test_cases_by_id.keys()),
         ).all()
         existing_by_test_case_id = {entry.test_case_id: entry for entry in existing_entries}
-        combined_link_map = _requirement_link_map(db, requirement)
+        combined_link_map = crud.get_requirement_test_case_links(db, requirement)
 
         linked_count = 0
         unlinked_count = 0
@@ -1469,8 +1411,10 @@ def register_requirements_defects_plans_routes(app):
             if test_case:
                 _audit_requirement_tc_link(db, current_user, requirement, test_case, action, link_id)
 
-        link_map = _requirement_link_map(db, requirement)
-        refreshed_test_cases = _get_valid_project_test_cases(db, requirement, list(test_cases_by_id.keys()))
+        link_map = crud.get_requirement_test_case_links(db, requirement)
+        refreshed_test_cases = crud.requirement_project_test_cases(db, requirement.project_id).filter(
+            models.TestCase.id.in_(test_cases_by_id),
+        ).order_by(models.TestCase.id).all()
         return schemas.RequirementLinkedTestCaseBulkResponse(
             linked_count=linked_count,
             unlinked_count=unlinked_count,
@@ -1484,7 +1428,7 @@ def register_requirements_defects_plans_routes(app):
                 )
                 for test_case in refreshed_test_cases
             ],
-            summary=_requirement_traceability_summary(db, requirement),
+            summary=_requirement_traceability_summary(db, requirement, link_map),
         )
 
     @app.post("/requirements/{requirement_id}/test-cases", response_model=schemas.RequirementLinkedTestCase)
@@ -1572,34 +1516,36 @@ def register_requirements_defects_plans_routes(app):
         total = len(matched_rows)
         audit_rows = matched_rows[offset:offset + limit]
 
-        # Resolve each linked test case's per-project seq (frontend URLs/badges).
-        test_case_ids = {
-            audit_row.additional_metadata.get("test_case_id")
-            for audit_row in audit_rows
-            if isinstance(audit_row.additional_metadata, dict)
-        }
-        test_case_ids.discard(None)
-        test_case_seq_by_id = (
-            dict(
-                db.query(models.TestCase.id, models.TestCase.project_seq)
-                .filter(models.TestCase.id.in_(test_case_ids))
-                .all()
+        case_ids_by_audit: dict[int, int] = {}
+        for audit_row in audit_rows:
+            metadata = audit_row.additional_metadata
+            raw_case_id = metadata.get("test_case_id") if isinstance(metadata, dict) else None
+            if raw_case_id is None:
+                match = re.search(r"\btest case\s+(\d+)\b", audit_row.description or "", flags=re.IGNORECASE)
+                raw_case_id = match[1] if match else None
+            if isinstance(raw_case_id, (int, str)) and re.fullmatch(r"[0-9]{1,19}", str(raw_case_id)):
+                case_ids_by_audit[audit_row.id] = int(raw_case_id)
+
+        cases_by_id = {
+            case.id: case
+            for case in db.query(models.TestCase.id, models.TestCase.project_seq, models.TestCase.title).join(models.TestSuite).filter(
+                models.TestCase.id.in_(case_ids_by_audit.values()),
+                models.TestSuite.project_id == requirement.project_id,
             )
-            if test_case_ids
-            else {}
-        )
+        } if case_ids_by_audit else {}
 
         requirement_history = []
         for audit_row in audit_rows:
-            metadata = audit_row.additional_metadata or {}
-            action = metadata.get("link_action") or ("link" if _enum_value(audit_row.action) == "create" else "unlink")
-            test_case_id = metadata.get("test_case_id")
+            metadata = audit_row.additional_metadata if isinstance(audit_row.additional_metadata, dict) else {}
+            action = "link" if _enum_value(audit_row.action) == "create" else "unlink"
+            test_case_id = case_ids_by_audit.get(audit_row.id)
+            test_case = cases_by_id.get(test_case_id)
             requirement_history.append(schemas.RequirementLinkedTestCaseHistoryItem(
                 id=audit_row.id,
                 action=action,
                 test_case_id=test_case_id,
-                test_case_seq=test_case_seq_by_id.get(test_case_id) if test_case_id else None,
-                test_case_title=metadata.get("test_case_title"),
+                test_case_seq=test_case.project_seq if test_case else None,
+                test_case_title=metadata.get("test_case_title") or (test_case.title if test_case else None),
                 user_id=audit_row.user_id,
                 username=audit_row.user.username if audit_row.user else None,
                 full_name=audit_row.user.full_name if audit_row.user else None,
@@ -1756,7 +1702,7 @@ def register_requirements_defects_plans_routes(app):
         if not rbac.has_permission(current_user, "read", requirement.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        link_map = _requirement_link_map(db, requirement)
+        link_map = crud.get_requirement_test_case_links(db, requirement)
         linked_test_case_ids = list(link_map.keys())
         linked_plan_ids = list(_linked_requirement_test_plan_ids(db, requirement.id))
 
@@ -1826,7 +1772,7 @@ def register_requirements_defects_plans_routes(app):
         doc_links = doc_link_query.order_by(models.DocRequirementLink.id.desc()).limit(10).all()
 
         return schemas.RequirementRelationshipSummary(
-            test_cases=_requirement_traceability_summary(db, requirement),
+            test_cases=_requirement_traceability_summary(db, requirement, link_map),
             defects=schemas.RequirementRelationshipCount(
                 total=defect_query.count(),
                 items=[
@@ -2020,7 +1966,12 @@ def register_requirements_defects_plans_routes(app):
             batch.flush(db)
             return db_requirement
         except ValueError as e:
+            db.rollback()
             raise HTTPException(status_code=400, detail=str(e))
+        except IntegrityError as e:
+            db.rollback()
+            logger.warning("Concurrent change while updating requirement %s", requirement_id)
+            raise HTTPException(status_code=409, detail="The requirement was changed. Refresh and try again.") from e
 
     @app.post(
         "/requirements/{requirement_id}/request-review",
@@ -3484,7 +3435,7 @@ def register_requirements_defects_plans_routes(app):
             models.requirement_test_plan_links.c.test_plan_id == test_plan.id,
         ).distinct()
 
-        query = _project_test_case_query(db, test_plan.project_id).filter(
+        query = crud.requirement_project_test_cases(db, test_plan.project_id).filter(
             models.TestCase.id.in_(linked_case_ids),
         ).options(
             joinedload(models.TestCase.test_suite),

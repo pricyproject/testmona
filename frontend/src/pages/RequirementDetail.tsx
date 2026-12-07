@@ -674,11 +674,11 @@ function RequirementDetailPage() {
       const linkedCount = typeof result?.linked_count === 'number' ? result.linked_count : testCaseIds.length;
       toast({ title: t('success'), description: t('testCasesLinkedToRequirement', { count: linkedCount }) });
       return true;
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to link test cases:', error);
       toast({
         title: t('error'),
-        description: error.response?.data?.detail || t('failedToUpdateLinkedTestCase'),
+        description: getApiErrorMessage(error, t('failedToUpdateLinkedTestCase')),
         variant: 'destructive',
       });
       return false;
@@ -695,11 +695,11 @@ function RequirementDetailPage() {
       const result = await requirementsAPI.bulkUpdateTestCases(requirement.id, { test_case_ids: testCaseIds, action: 'unlink' });
       refreshRequirementLinks();
       toast({ title: t('success'), description: t('testCasesUnlinkedFromRequirement', { count: result.unlinked_count }) });
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to unlink test cases:', error);
       toast({
         title: t('error'),
-        description: error.response?.data?.detail || t('failedToUpdateLinkedTestCase'),
+        description: getApiErrorMessage(error, t('failedToUpdateLinkedTestCase')),
         variant: 'destructive',
       });
     } finally {
@@ -2214,7 +2214,7 @@ function RequirementDetailPage() {
               <DialogTitle>{t('editRequirement')}</DialogTitle>
               <DialogDescription>{t('updateRequirementInfo')}</DialogDescription>
             </DialogHeader>
-            <div className="-mx-1 max-h-[65vh] space-y-5 overflow-y-auto px-1 py-1">
+            <fieldset disabled={savingRequirement} className="-mx-1 min-w-0 max-h-[65vh] space-y-5 overflow-y-auto border-0 px-1 py-1">
               <div className="space-y-2">
                 <Label htmlFor="edit-requirement-title">
                   {t('title')} <span className="text-rose-500">*</span>
@@ -2224,6 +2224,7 @@ function RequirementDetailPage() {
                   value={editForm.title}
                   onChange={(event) => setEditForm((current) => ({ ...current, title: event.target.value }))}
                   placeholder={t('enterRequirementTitle')}
+                  maxLength={255}
                 />
                 <p className="text-xs text-slate-500">{t('titleHelper')}</p>
               </div>
@@ -2314,11 +2315,11 @@ function RequirementDetailPage() {
                   <Input
                     id="edit-requirement-effort"
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={editForm.estimated_effort}
                     onChange={(event) => setEditForm((current) => ({ ...current, estimated_effort: event.target.value }))}
-                    placeholder="8.0"
+                    aria-invalid={editEffortInvalid}
                   />
                   <p className={`text-xs ${editEffortInvalid ? 'text-rose-500' : 'text-slate-500'}`}>
                     {editEffortInvalid ? t('estimatedEffortInvalid') : t('estimatedEffortHelper')}
@@ -2330,12 +2331,12 @@ function RequirementDetailPage() {
                     id="edit-requirement-tags"
                     value={editForm.tags}
                     onChange={(event) => setEditForm((current) => ({ ...current, tags: event.target.value }))}
-                    placeholder="security, authentication"
+                    maxLength={500}
                   />
                   <p className="text-xs text-slate-500">{t('tagsHelper')}</p>
                 </div>
               </div>
-            </div>
+            </fieldset>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setEditDialogOpen(false)} disabled={savingRequirement}>
                 {t('cancel')}

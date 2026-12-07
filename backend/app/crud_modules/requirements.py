@@ -1,4 +1,4 @@
-from sqlalchemy.orm import Session, joinedload, noload, selectinload
+from sqlalchemy.orm import Query, Session, joinedload, noload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -61,6 +61,43 @@ from .integrations import *
 
 def get_requirement(db: Session, requirement_id: int):
     return db.query(Requirement).filter(Requirement.id == requirement_id).first()
+
+
+def requirement_project_test_cases(db: Session, project_id: int) -> Query[TestCase]:
+    return db.query(TestCase).join(TestSuite).filter(
+        TestSuite.project_id == project_id,
+        TestCase.is_deleted.is_not(True),
+    )
+
+
+def requirement_reference_tokens(value: Optional[str]) -> set[str]:
+    raw_value = value or ""
+    tokens = {token.strip("()[]{}\"'.,").lower() for token in re.split(r"[\s,;|]+", raw_value)}
+    tokens.update(token.lower() for token in re.findall(r"[a-z]+-\d+", raw_value, flags=re.IGNORECASE))
+    return tokens - {""}
+
+
+def get_requirement_test_case_links(db: Session, requirement: Requirement) -> dict[int, Optional[int]]:
+    """Resolve current traceability, association and legacy reference links."""
+    project_cases = requirement_project_test_cases(db, requirement.project_id)
+    ids = project_cases.with_entities(TestCase.id)
+    links = dict(db.query(TraceabilityMatrix.test_case_id, TraceabilityMatrix.id).filter(
+        TraceabilityMatrix.requirement_id == requirement.id,
+        TraceabilityMatrix.test_case_id.in_(ids),
+    ).all())
+    association_id = requirement_test_case_links.c.test_case_id
+    for (case_id,) in db.query(association_id).filter(
+        requirement_test_case_links.c.requirement_id == requirement.id,
+        association_id.in_(ids),
+    ):
+        links.setdefault(case_id, None)
+    key = requirement.requirement_id.lower()
+    for case_id, reference in project_cases.with_entities(TestCase.id, TestCase.reference).filter(
+        TestCase.reference.icontains(requirement.requirement_id, autoescape=True),
+    ):
+        if key in requirement_reference_tokens(reference):
+            links.setdefault(case_id, None)
+    return links
 
 
 def _enum_value(value):
@@ -497,54 +534,35 @@ def update_requirement(
 
         for key, value in update_data.items():
             setattr(db_requirement, key, value)
-        safe_commit(db)
-        db.refresh(db_requirement)
 
         # Snapshot the new state for version history. When the caller threads a
         # notification batch, the watch broadcast queued here is collected into it
         # so it de-duplicates against the caller's assignment notification.
-        try:
-            record_requirement_version(
-                db, db_requirement, action="updated", actor_id=actor_id, batch=batch
-            )
-        except Exception:
-            db.rollback()
+        record_requirement_version(
+            db, db_requirement, action="updated", actor_id=actor_id, batch=batch, commit=False,
+        )
+        safe_commit(db)
+        db.refresh(db_requirement)
     return db_requirement
 
 
 _VERIFY_BAD_RESULT_STATUSES = ("fail", "failed", "block", "blocked")
 
 
-def requirement_verify_blockers(db: Session, requirement) -> List[str]:
+def requirement_verify_blockers(db: Session, requirement: Requirement) -> List[str]:
     """Reasons a requirement cannot transition to VERIFIED (empty = clear).
 
     Verification needs at least one linked, non-deleted test case in the same
     project and no failing/blocked runs against them — mirroring the
     traceability summary so the two views can never contradict each other.
     """
-    case_ids = [
-        row[0]
-        for row in db.query(requirement_test_case_links.c.test_case_id)
-        .filter(requirement_test_case_links.c.requirement_id == requirement.id)
-        .all()
-    ]
-    cases = (
-        db.query(TestCase)
-        .join(TestSuite)
-        .filter(
-            TestCase.id.in_(case_ids),
-            TestSuite.project_id == requirement.project_id,
-            ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))),
-        ).all()
-        if case_ids
-        else []
-    )
-    if not cases:
+    case_ids = get_requirement_test_case_links(db, requirement).keys()
+    if not case_ids:
         return ["no linked test coverage"]
     bad = (
         db.query(TestResult)
         .filter(
-            TestResult.test_case_id.in_([case.id for case in cases]),
+            TestResult.test_case_id.in_(case_ids),
             TestResult.status.in_(_VERIFY_BAD_RESULT_STATUSES),
         )
         .count()
