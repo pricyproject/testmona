@@ -425,6 +425,8 @@ def apply_results(
         result.test_case_id: result
         for result in db.query(models.TestResult)
         .filter(models.TestResult.test_run_id == test_run.id)
+        .order_by(models.TestResult.id)
+        .with_for_update()
         .all()
     }
     existing_case_ids = set(existing_results)
@@ -524,12 +526,13 @@ def apply_results(
             existing.status = winning.status
             existing.actual_result = _build_actual_result(winning)
             existing.comments = _build_comments(winning)
-            if winning.duration_seconds is not None:
-                existing.execution_time = winning.duration_seconds
-            if winning.started_at is not None:
-                existing.execution_started_at = winning.started_at
+            existing.execution_time = winning.duration_seconds
+            existing.execution_started_at = winning.started_at or now
             existing.executed_at = now
             existing.execution_state = "completed"
+            existing.paused_at = None
+            existing.total_paused_time = 0
+            existing.manual_time_adjustment = 0
             if executor_id is not None:
                 existing.executed_by = executor_id
             # CI ingest clears any pending retest flag — same semantics as a

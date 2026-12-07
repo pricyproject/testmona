@@ -2,14 +2,14 @@ from sqlalchemy.orm import Session, joinedload, noload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError, OperationalError
-from typing import List, Optional, Sequence
+from typing import Callable, List, Optional, Sequence
 from datetime import datetime, timedelta, timezone
 import logging
 import re
 from .. import schemas
 from ..models import TestExecution
 from ..retry_utils import seq_conflict_retry
-from ..services.execution_timing import apply_test_result_execution_timing
+from ..services.execution_timing import COMPLETED_RESULT_STATUSES, apply_test_result_execution_timing
 from ..services.user_lifecycle import (
     create_user_invitation,
     delete_user_invitation,
@@ -500,11 +500,10 @@ def get_test_runs(
     if project_id:
         query = query.filter(TestRun.project_id == project_id)
     if search:
-        search_pattern = f"%{search.strip()}%"
         query = query.filter(
             or_(
-                TestRun.name.ilike(search_pattern),
-                TestRun.description.ilike(search_pattern),
+                TestRun.name.icontains(search.strip(), autoescape=True),
+                TestRun.description.icontains(search.strip(), autoescape=True),
             )
         )
     if status:
@@ -597,6 +596,29 @@ def _normalize_run_status(value) -> str:
     return str(value or "").strip().lower().replace("-", "_")
 
 
+def _emit_run_completion(db: Session, run: TestRun, prior_status: str) -> None:
+    if _normalize_run_status(run.status) != "completed" or prior_status == "completed":
+        return
+    try:
+        from ..services.webhook_service import emit_event
+
+        emit_event(db, project_id=run.project_id, event="test_run.completed", payload={
+            "event": "test_run.completed",
+            "test_run": {
+                "id": run.id,
+                "name": run.name,
+                "project_id": run.project_id,
+                "test_plan_id": run.test_plan_id,
+                "milestone_id": run.milestone_id,
+                "status": run.status,
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+            },
+        })
+    except Exception:
+        logger.exception("Failed to emit test_run.completed")
+
+
 def update_test_run(db: Session, test_run_id: int, test_run: TestRunUpdate):
     db_test_run = db.query(TestRun).filter(TestRun.id == test_run_id).first()
     if db_test_run:
@@ -617,37 +639,7 @@ def update_test_run(db: Session, test_run_id: int, test_run: TestRunUpdate):
             _milestone_id_for_plan(db, prior_test_plan_id),
         }
         _refresh_milestones_by_ids(db, affected)
-        # Emit ``test_run.completed`` exactly once per transition into the
-        # completed state. Failures are swallowed inside emit_event so we
-        # never block the update path on webhook delivery.
-        new_status = _normalize_run_status(db_test_run.status)
-        if new_status == "completed" and prior_status != "completed":
-            try:
-                from ..services.webhook_service import emit_event
-                emit_event(
-                    db,
-                    project_id=db_test_run.project_id,
-                    event="test_run.completed",
-                    payload={
-                        "event": "test_run.completed",
-                        "test_run": {
-                            "id": db_test_run.id,
-                            "name": db_test_run.name,
-                            "project_id": db_test_run.project_id,
-                            "test_plan_id": getattr(db_test_run, "test_plan_id", None),
-                            "milestone_id": getattr(db_test_run, "milestone_id", None),
-                            "status": db_test_run.status,
-                            "started_at": getattr(db_test_run, "started_at", None).isoformat()
-                            if getattr(db_test_run, "started_at", None) else None,
-                            "completed_at": getattr(db_test_run, "completed_at", None).isoformat()
-                            if getattr(db_test_run, "completed_at", None) else None,
-                        },
-                    },
-                )
-            except Exception:
-                # Log but never propagate.
-                import logging
-                logging.getLogger(__name__).exception("Failed to emit test_run.completed")
+        _emit_run_completion(db, db_test_run, prior_status)
     return db_test_run
 
 
@@ -676,7 +668,7 @@ def get_test_result(db: Session, test_result_id: int):
     ).filter(TestResult.id == test_result_id).first()
 
 
-def get_test_results(db: Session, test_run_id: Optional[int] = None, test_case_id: Optional[int] = None, skip: int = 0, limit: int = 100):
+def get_test_results(db: Session, test_run_id: Optional[int] = None, test_case_id: Optional[int] = None, skip: int = 0, limit: Optional[int] = 100):
     query = db.query(TestResult).options(
         joinedload(TestResult.test_case).joinedload(TestCase.section),
         joinedload(TestResult.test_case).selectinload(TestCase.custom_field_values),
@@ -700,14 +692,52 @@ def get_test_results(db: Session, test_run_id: Optional[int] = None, test_case_i
     return query.order_by(TestResult.id.asc()).offset(skip).limit(limit).all()
 
 
-def _refresh_milestone_progress_for_run(db: Session, test_run_id):
-    """Keep the milestone(s) behind a run's progress in sync after an execution
-    write. Lazy import avoids a module-load cycle (service <- crud)."""
-    if not test_run_id:
-        return
+def lock_test_run_for_results(db: Session, test_run_id: int) -> Optional[TestRun]:
+    return db.query(TestRun).filter(TestRun.id == test_run_id).populate_existing().with_for_update().first()
+
+
+def commit_test_run_results(
+    db: Session, run: Optional[TestRun], *, on_completed: Optional[Callable[[TestRun], None]] = None,
+) -> None:
+    """Commit result writes, their run status, and lifecycle timestamps together."""
     from ..services.milestone_service import recompute_milestones_for_test_run
-    test_run = db.query(TestRun).filter(TestRun.id == test_run_id).first()
-    recompute_milestones_for_test_run(db, test_run)
+
+    if run is None:
+        safe_commit(db)
+        return
+    prior_status = _normalize_run_status(run.status)
+    if prior_status in {"pending", "running", "in_progress", "completed"}:
+        outcomes = (
+            db.query(TestResult.status, TestResult.execution_started_at, TestResult.executed_at)
+            .filter(
+                TestResult.test_run_id == run.id,
+                TestResult.test_case.has(or_(TestCase.is_deleted.is_(False), TestCase.is_deleted.is_(None))),
+            ).with_for_update().all()
+        )
+        finished = [row.executed_at for row in outcomes if _normalize_run_status(row.status) in COMPLETED_RESULT_STATUSES]
+        starts = [row.execution_started_at for row in outcomes if row.execution_started_at is not None]
+        if outcomes and len(finished) == len(outcomes):
+            run.status = "completed"
+            if not run.completed_at and prior_status != "completed":
+                run.completed_at = max(finished)
+        elif finished or starts:
+            run.status = "running"
+            run.completed_at = None
+        else:
+            run.status = "pending"
+            run.started_at = None
+            run.completed_at = None
+        if run.status != "pending" and not run.started_at and run.status != prior_status:
+            run.started_at = min(starts or finished)
+    safe_commit(db)
+    try:
+        recompute_milestones_for_test_run(db, run)
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to refresh milestones for test run %s", run.id)
+    _emit_run_completion(db, run, prior_status)
+    if on_completed and prior_status != "completed" and run.status == "completed":
+        on_completed(run)
 
 
 def _refresh_milestones_by_ids(db: Session, milestone_ids):
@@ -832,28 +862,34 @@ def _auto_create_defect_for_failed_result(db: Session, test_result: TestResult, 
         logger.error(f"Failed to auto-create defect for failed test result {test_result.id}: {e}")
 
 
-def create_test_result(db: Session, test_result: TestResultCreate):
+def create_test_result(
+    db: Session, test_result: TestResultCreate, *, on_completed: Optional[Callable[[TestRun], None]] = None,
+) -> TestResult:
+    run = lock_test_run_for_results(db, test_result.test_run_id)
     test_result_data = test_result.model_dump()
     db_test_result = TestResult(**test_result_data)
     apply_test_result_execution_timing(db_test_result, test_result_data)
     db.add(db_test_result)
-    safe_commit(db)
+    commit_test_run_results(db, run, on_completed=on_completed)
     db.refresh(db_test_result)
-    run = db.query(TestRun).filter(TestRun.id == db_test_result.test_run_id).first()
-    if run is not None and run.status == "pending":
-        run.status = "running"
-        if run.started_at is None:
-            run.started_at = datetime.now(timezone.utc)
-        safe_commit(db)
-        db.refresh(run)
-    _refresh_milestone_progress_for_run(db, db_test_result.test_run_id)
     return db_test_result
 
 
-def update_test_result(db: Session, test_result_id: int, test_result: TestResultUpdate):
+def update_test_result(
+    db: Session, test_result_id: int, test_result: TestResultUpdate,
+    *, on_completed: Optional[Callable[[TestRun], None]] = None,
+) -> Optional[TestResult]:
     db_test_result = db.query(TestResult).filter(TestResult.id == test_result_id).first()
     if db_test_result:
         test_result_data = test_result.model_dump(exclude_unset=True)
+        changes_progress = 'status' in test_result_data or test_result_data.get('execution_state') == 'running'
+        run = lock_test_run_for_results(db, db_test_result.test_run_id) if changes_progress else None
+        status = _normalize_run_status(test_result_data.get("status"))
+        if status in COMPLETED_RESULT_STATUSES and "execution_state" not in test_result_data:
+            if db_test_result.execution_state != "running" and db_test_result.execution_time is not None:
+                test_result_data.setdefault("execution_time", db_test_result.execution_time)
+            test_result_data["execution_state"] = "completed"
+            test_result_data["paused_at"] = None
         for key, value in test_result_data.items():
             setattr(db_test_result, key, value)
         # Re-executing a result clears any pending retest flag, unless the
@@ -861,22 +897,20 @@ def update_test_result(db: Session, test_result_id: int, test_result: TestResult
         if 'status' in test_result_data and 'retest_needed' not in test_result_data:
             db_test_result.retest_needed = False
         apply_test_result_execution_timing(db_test_result, test_result_data)
-        safe_commit(db)
+        commit_test_run_results(db, run, on_completed=on_completed)
         db.refresh(db_test_result)
-        # Only the status drives milestone progress; skip the recompute for the
-        # timing/state-only updates (pause, resume, add-time) sharing this path.
         if 'status' in test_result_data:
-            _refresh_milestone_progress_for_run(db, db_test_result.test_run_id)
             # Auto-create defect if test result changed to failed
             _auto_create_defect_for_failed_result(db, db_test_result, test_result_data)
     return db_test_result
 
 
-def delete_test_result(db: Session, test_result_id: int):
+def delete_test_result(
+    db: Session, test_result_id: int, *, on_completed: Optional[Callable[[TestRun], None]] = None,
+) -> Optional[TestResult]:
     db_test_result = db.query(TestResult).filter(TestResult.id == test_result_id).first()
     if db_test_result:
-        run_id = db_test_result.test_run_id
+        run = lock_test_run_for_results(db, db_test_result.test_run_id)
         db.delete(db_test_result)
-        safe_commit(db)
-        _refresh_milestone_progress_for_run(db, run_id)
+        commit_test_run_results(db, run, on_completed=on_completed)
     return db_test_result

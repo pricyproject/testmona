@@ -129,7 +129,7 @@ def apply_test_result_execution_timing(test_result: Any, incoming_data: Mapping[
 
     now = _utc_now()
     explicit_execution_time = incoming_data.get("execution_time")
-    manual_time_adjustment = _safe_seconds(incoming_data.get("manual_time_adjustment", 0))
+    manual_time_adjustment = _safe_seconds(getattr(test_result, "manual_time_adjustment", 0))
     total_paused_time = _safe_seconds(getattr(test_result, "total_paused_time", 0))
 
     # ``status`` being present in the payload means the caller is *recording*

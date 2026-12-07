@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from typing import List, Optional
 from sqlalchemy import desc, case, func, cast, Date
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import logging
 import re
 
@@ -29,7 +30,7 @@ def register_result_routes(app):
         if not rbac.has_permission(current_user, "read", db_test_run.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        test_results = crud.get_test_results(db, test_run_id=test_run_id)
+        test_results = crud.get_test_results(db, test_run_id=test_run_id, limit=None)
 
         total_tests = len(test_results)
         statuses = [canonical_result_status(r.status) for r in test_results]
@@ -51,7 +52,10 @@ def register_result_routes(app):
             execution_time=execution_time
         )
 
-    @app.post("/test-results", response_model=schemas.TestResult)
+    @app.post(
+        "/test-results", response_model=schemas.TestResult,
+        responses={409: {"description": "Test case is already part of this run"}},
+    )
     def create_test_result(
         test_result: schemas.TestResultCreate, 
         db: Session = Depends(get_db),
@@ -64,9 +68,6 @@ def register_result_routes(app):
         test_run = crud.get_test_run(db, test_run_id=test_result.test_run_id)
         if not test_run:
             raise HTTPException(status_code=404, detail="Test run not found")
-        if test_run.status == "completed":
-            raise HTTPException(status_code=400, detail="Test run is completed")
-
         test_case_project_id = test_case.test_suite.project_id if test_case.test_suite else None
         if test_case_project_id != test_run.project_id:
             raise HTTPException(status_code=400, detail="Test case does not belong to the test run project")
@@ -78,11 +79,27 @@ def register_result_routes(app):
         # outcome (skip/skipped, pass/passed, ...).
         if test_result.status is not None:
             test_result.status = canonical_result_status(test_result.status)
+        if test_result.status not in {status.value for status in ResultStatus}:
+            raise HTTPException(status_code=422, detail="Unsupported test result status")
 
         if _is_completed_result_status(test_result.status) and not test_result.executed_by:
             test_result.executed_by = current_user.id
+        _validate_test_run_assignee(db, test_result.executed_by, test_run.project_id)
 
-        db_test_result = crud.create_test_result(db=db, test_result=test_result)
+        if crud.lock_test_run_for_results(db, test_run.id) is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if test_result.status == ResultStatus.NOT_STARTED.value:
+            existing = db.query(TestResult.id).filter(
+                TestResult.test_run_id == test_result.test_run_id,
+                TestResult.test_case_id == test_result.test_case_id,
+            ).with_for_update().first()
+            if existing:
+                raise HTTPException(status_code=409, detail="Test case is already part of this test run")
+
+        db_test_result = crud.create_test_result(
+            db=db, test_result=test_result,
+            on_completed=partial(_notify_milestone_owner, db, completed_by=current_user),
+        )
         
         # Create audit trail
         try:
@@ -197,26 +214,36 @@ def register_result_routes(app):
         
         # Get the test run to check project access
         test_run = crud.get_test_run(db, test_run_id=db_test_result.test_run_id)
-        if test_run:
-            # Check if user has permission to update this test result's project
-            if not rbac.has_permission(current_user, "write", test_run.project_id, db):
-                raise HTTPException(status_code=403, detail="Not authorized to update this test result")
+        if test_run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if not rbac.has_permission(current_user, "write", test_run.project_id, db):
+            raise HTTPException(status_code=403, detail="Not authorized to update this test result")
 
         # Canonicalize the status so storage never holds two spellings of the same
         # outcome (skip/skipped, pass/passed, ...).
-        if test_result.status is not None:
-            test_result.status = canonical_result_status(test_result.status)
+        if "status" in test_result.model_fields_set:
+            status = canonical_result_status(test_result.status) if test_result.status is not None else None
+            if status not in {outcome.value for outcome in ResultStatus}:
+                raise HTTPException(status_code=422, detail="Unsupported test result status")
+            test_result.status = status
 
         if (
             test_result.status is not None
             and _is_completed_result_status(test_result.status)
-            and not test_result.executed_by
+            and "executed_by" not in test_result.model_fields_set
             and not db_test_result.executed_by
         ):
             test_result.executed_by = current_user.id
+        if "executed_by" in test_result.model_fields_set and test_result.executed_by != db_test_result.executed_by:
+            _validate_test_run_assignee(db, test_result.executed_by, test_run.project_id)
 
         # Perform the update
-        db_test_result = crud.update_test_result(db, test_result_id=test_result_id, test_result=test_result)
+        db_test_result = crud.update_test_result(
+            db, test_result_id=test_result_id, test_result=test_result,
+            on_completed=partial(_notify_milestone_owner, db, completed_by=current_user),
+        )
+        if db_test_result is None:
+            raise HTTPException(status_code=404, detail="Test result not found")
         return crud.get_test_result(db, test_result_id=db_test_result.id)
 
     @app.delete("/test-results/{test_result_id}", response_model=schemas.MessageResponse)
@@ -234,7 +261,10 @@ def register_result_routes(app):
                 raise HTTPException(status_code=403, detail="Not authorized to delete this test result")
         
         # Perform the deletion
-        db_test_result = crud.delete_test_result(db, test_result_id=test_result_id)
+        db_test_result = crud.delete_test_result(
+            db, test_result_id=test_result_id,
+            on_completed=partial(_notify_milestone_owner, db, completed_by=current_user),
+        )
         return {"message": "Test result deleted successfully"}
 
     @app.put("/test-results/{test_result_id}/pause")
@@ -352,7 +382,6 @@ def register_result_routes(app):
                 "paused_at": None,
                 "total_paused_time": 0.0,
                 "manual_time_adjustment": 0.0,
-                "executed_at": func.now()  # Reset to current time
             }
             crud.update_test_result(db, test_result_id, schemas.TestResultUpdate(**update_data))
             
@@ -381,7 +410,8 @@ def register_result_routes(app):
             
         except Exception as e:
             db.rollback()
-            raise HTTPException(status_code=500, detail=f"Failed to reset test result time: {str(e)}")
+            logger.exception("Failed to reset timing for test result %s", test_result_id)
+            raise HTTPException(status_code=500, detail="Failed to reset test result time") from e
 
     @app.get("/test-results/{test_result_id}/step-results", response_model=List[schemas.TestStepResult])
     def get_result_step_results(

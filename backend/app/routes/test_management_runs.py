@@ -1,8 +1,8 @@
 from fastapi import Depends, File, Form, HTTPException, Path, Query, UploadFile
 from sqlalchemy.orm import Session, joinedload, selectinload
 from typing import List, Optional
-from sqlalchemy import desc, case, func, cast, Date
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import logging
 import re
 
@@ -205,6 +205,7 @@ def register_run_routes(app):
 
         changed_fields = test_run.model_dump(exclude_unset=True)
         old_assignee_id = db_test_run.assigned_to
+        became_completed = changed_fields.get("status") == "completed" and db_test_run.status != "completed"
         assignee = None
         _validate_test_run_scope(
             db,
@@ -216,7 +217,7 @@ def register_run_routes(app):
         if "assigned_to" in changed_fields:
             assignee = _validate_test_run_assignee(db, changed_fields.get("assigned_to"), db_test_run.project_id)
 
-        if changed_fields.get("status") == "completed" and "completed_at" not in changed_fields:
+        if became_completed and "completed_at" not in changed_fields:
             test_run.completed_at = datetime.now(timezone.utc)
         elif changed_fields.get("status") in {"pending", "running", "in_progress"} and "completed_at" not in changed_fields:
             test_run.completed_at = None
@@ -272,7 +273,7 @@ def register_run_routes(app):
             _notify_test_run_assignee(db, db_test_run, current_user, assignee, batch=batch)
 
         # Notify milestone owner when test run completes
-        if changed_fields.get("status") == "completed":
+        if became_completed:
             _notify_milestone_owner(db, db_test_run, current_user, batch=batch)
         batch.flush(db)
 
@@ -374,6 +375,9 @@ def register_run_routes(app):
             )
 
         try:
+            db_test_run = crud.lock_test_run_for_results(db, test_run_id)
+            if db_test_run is None:
+                raise HTTPException(status_code=404, detail="Test run not found")
             summary = apply_results(
                 db,
                 db_test_run,
@@ -382,11 +386,13 @@ def register_run_routes(app):
                 executor_id=current_user.id if current_user else None,
                 auto_create=bool(auto_create),
             )
-            crud.safe_commit(db)
-            # A CI import bulk-writes results outside the per-result crud path,
-            # so refresh the milestone progress for this run explicitly.
-            from ..services.milestone_service import recompute_milestones_for_test_run
-            recompute_milestones_for_test_run(db, db_test_run)
+            if summary.created or summary.updated:
+                crud.commit_test_run_results(
+                    db, db_test_run,
+                    on_completed=partial(_notify_milestone_owner, db, completed_by=current_user),
+                )
+            else:
+                crud.safe_commit(db)
         except Exception:
             db.rollback()
             raise
@@ -482,7 +488,6 @@ def register_run_routes(app):
             for result in test_results:
                 result.execution_time = None
                 result.execution_started_at = None
-                result.executed_at = func.now()  # Reset to current time
                 result.execution_state = "idle"
                 result.paused_at = None
                 result.total_paused_time = 0.0
@@ -515,5 +520,5 @@ def register_run_routes(app):
             }
         except Exception as e:
             db.rollback()
-            logger.error(f"Failed to reset test run timing: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to reset test run time: {str(e)}")
+            logger.exception("Failed to reset timing for test run %s", test_run_id)
+            raise HTTPException(status_code=500, detail="Failed to reset test run time") from e

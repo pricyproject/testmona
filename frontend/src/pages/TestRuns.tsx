@@ -246,9 +246,9 @@ function ProjectTestRuns() {
     return statusConfig[normalizedStatus] || statusConfig.pending;
   };
 
-  const getAssigneeName = (assignedToId?: number) => {
-    if (!assignedToId) return t('unassigned');
-    const assignee = users.find((user) => user.id === assignedToId);
+  const getAssigneeName = (run: TestRun) => {
+    if (!run.assigned_to) return t('unassigned');
+    const assignee = run.assignee ?? users.find((user) => user.id === run.assigned_to);
     return assignee?.full_name || assignee?.username || assignee?.email || t('unassigned');
   };
 
@@ -287,15 +287,7 @@ function ProjectTestRuns() {
     date ? fmtDateTime(date) || t('notStarted') : t('notStarted')
   );
 
-  const getRunStartedAt = (run: TestRun) => {
-    if (run.started_at) {
-      return run.started_at;
-    }
-
-    return ['running', 'in_progress', 'completed', 'passed', 'failed', 'blocked'].includes(run.status)
-      ? run.created_at
-      : undefined;
-  };
+  const getRunStartedAt = (run: TestRun) => run.started_at || undefined;
 
   const clearTestRunFilters = () => {
     setTestRunSearchQuery('');
@@ -1637,8 +1629,8 @@ function ProjectTestRuns() {
                     <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-sm dark:border-slate-800">
                       <div className="flex min-w-0 items-center gap-2 text-slate-600 dark:text-slate-300">
                         <User className="h-4 w-4 shrink-0 text-slate-400" />
-                        <span className="truncate" title={getAssigneeName(run.assigned_to)}>
-                          {getAssigneeName(run.assigned_to)}
+                         <span className="truncate" title={getAssigneeName(run)}>
+                           {getAssigneeName(run)}
                         </span>
                       </div>
                       <Button
