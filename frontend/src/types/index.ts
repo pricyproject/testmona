@@ -254,15 +254,29 @@ export interface TestResult {
   status: 'pass' | 'fail' | 'skip' | 'block' | 'not_started';
   actual_result?: string;
   comments?: string;
+  logs?: string | null;
   execution_time?: number;
   execution_started_at?: string;
+  execution_state?: 'idle' | 'running' | 'paused' | 'completed' | null;
+  paused_at?: string | null;
+  total_paused_time?: number | null;
+  manual_time_adjustment?: number | null;
+  defect_link?: string | null;
+  custom_link?: string | null;
+  blocker_reason?: string | null;
+  iteration_results?: Array<{ row_index: number; status: string }> | null;
   executed_by?: string | number;
   executor?: User;
   executed_at: string;
   created_at: string;
   updated_at?: string;
   retest_needed?: boolean;
-  defect_links?: Array<{ id: number; link_type: string; defect?: { id: number; defect_id?: string; title?: string } }>;
+  defect_links?: Array<{
+    id: number;
+    defect_id: number;
+    link_type: string;
+    defect?: { id: number; project_seq?: number | null; defect_id?: string; title?: string };
+  }>;
 }
 
 export interface User {

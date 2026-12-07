@@ -1,4 +1,4 @@
-import { useCallback, useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -7,11 +7,11 @@ import {
   ArrowLeft, Download, CheckCircle, XCircle, AlertTriangle,
   Clock, FileText, Ban
 } from 'lucide-react';
-import { customFieldsAPI, projectsAPI, testRunsAPI, testResultsAPI, usersAPI } from '@/lib/api';
+import { customFieldsAPI, projectsAPI, testRunsAPI, testResultsAPI } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
-import { CustomFieldDefinition } from '@/types';
+import { CustomFieldDefinition, TestResult } from '@/types';
 import { formatDurationSeconds } from '@/utils/timeFormat';
 import type { TranslationKey } from '@/locales/translations';
 
@@ -42,72 +42,69 @@ const normalizeResultStatus = (status?: string): NormalizedResultStatus => {
 };
 
 export function TestRunReport() {
+  const { projectId, testRunId } = useParams();
+  return <RunReportPage key={`${projectId}/${testRunId}`} />;
+}
+
+function RunReportPage() {
   const navigate = useNavigate();
   const { projectId, testRunId } = useParams();
   // The URL carries the per-project sequence; resolve it to the global test-run id.
-  const { id: runGlobalId, loading: runIdLoading } = useResolvedEntityId(projectId, 'test-runs', testRunId);
+  const { id: runGlobalId, loading: runIdLoading, error: resolutionError, retry: retryResolution } =
+    useResolvedEntityId(projectId, 'test-runs', testRunId);
   const { t, isRTL } = useTranslation();
   const { formatDateTime } = useDateFormat();
   const [testRun, setTestRun] = useState<any>(null);
   const [project, setProject] = useState<any>(null);
   const [testResults, setTestResults] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
   const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
   const [loading, setLoading] = useState(true);
-
-  const loadData = useCallback(async () => {
-    if (runIdLoading) return;  // wait for the seq -> id resolution
-    try {
-      setLoading(true);
-      const parsedProjectId = projectId ? parseInt(projectId, 10) : undefined;
-      const parsedTestRunId = runGlobalId;
-      // The report is an authoritative, complete document, so it must include
-      // every result — not just the first page. Walk pages until one comes back
-      // short, rather than relying on the API's default 100-row cap.
-      const fetchAllResults = async () => {
-        const pageSize = 200;
-        const all: any[] = [];
-        for (let skip = 0; ; skip += pageSize) {
-          const page = await testResultsAPI.getAll(parsedTestRunId, undefined, skip, pageSize);
-          if (!Array.isArray(page) || page.length === 0) break;
-          all.push(...page);
-          if (page.length < pageSize) break;
-        }
-        return all;
-      };
-      const [runData, resultsData, usersData, customFieldsData, projectData] = await Promise.all([
-        testRunsAPI.getById(parsedTestRunId),
-        fetchAllResults(),
-        usersAPI.getAll(),
-        parsedProjectId ? customFieldsAPI.getDefinitions(parsedProjectId, 'test_case').catch(() => []) : Promise.resolve([]),
-        parsedProjectId ? projectsAPI.getById(parsedProjectId).catch(() => null) : Promise.resolve(null),
-      ]);
-      setTestRun(runData);
-      setProject(projectData);
-      setTestResults(resultsData);
-      setUsers(usersData);
-      setCustomFields(Array.isArray(customFieldsData) ? customFieldsData : []);
-    } catch (error) {
-      console.error('Failed to load report data:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId, testRunId, runGlobalId, runIdLoading]);
+  const [error, setError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
-    loadData();
-    // Note: the report page is a snapshot — it does not poll. The previous
-    // implementation issued a hidden PUT to mark the run completed just from
-    // viewing the page, which raced between concurrent viewers and silently
-    // mutated state. Auto-completion belongs on the run detail page.
-  }, [loadData]);
+    setLoading(true);
+    if (runIdLoading) return;
+    const numericProjectId = Number(projectId);
+    if (!Number.isSafeInteger(numericProjectId) || numericProjectId <= 0 || !Number.isFinite(runGlobalId)) {
+      setError(t('testRunNotFound'));
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setError(null);
+    const load = async () => {
+      try {
+        const runData = await testRunsAPI.getById(runGlobalId);
+        if (controller.signal.aborted) return;
+        if (Number(runData.project_id) !== numericProjectId) {
+          setError(t('testRunNotFoundInProject'));
+          return;
+        }
+        const [resultsData, customFieldsData, projectData] = await Promise.all([
+          testResultsAPI.getAllPages(runGlobalId, undefined, { signal: controller.signal }),
+          customFieldsAPI.getDefinitions(numericProjectId, 'test_case').catch(() => []),
+          projectsAPI.getById(numericProjectId).catch(() => null),
+        ]);
+        if (controller.signal.aborted) return;
+        setTestRun(runData);
+        setProject(projectData);
+        setTestResults(resultsData);
+        setCustomFields(customFieldsData);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.error('Failed to load report data:', err);
+        setError(t('failedToLoadData'));
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [projectId, runGlobalId, runIdLoading, loadAttempt, t]);
 
-  const getUserName = (userId: number | null) => {
-    if (!userId) return t('notAvailableShort');
-    const user = users.find(u => u.id === userId);
-    if (!user) return `User ${userId}`;
-    return user.full_name || user.username || user.email || `User ${userId}`;
-  };
+  const getExecutorName = (result: TestResult) =>
+    result.executor?.full_name || result.executor?.username || result.executor?.email || t('notAvailableShort');
 
   const getCustomFieldName = (fieldDefinitionId: number) => {
     const field = customFields.find((customField) => customField.id === fieldDefinitionId);
@@ -259,7 +256,7 @@ export function TestRunReport() {
         status: normalizeResultStatus(result.status),
         statusLabel: getStatusLabel(result.status),
         executedById: result.executed_by ?? null,
-        executedByName: result.executed_by ? getUserName(result.executed_by) : null,
+        executedByName: result.executor ? getExecutorName(result) : null,
         executionStartedAt: result.execution_started_at ?? null,
         executedAt: result.executed_at ?? null,
         executionTimeSeconds: result.execution_time ?? null,
@@ -291,6 +288,22 @@ export function TestRunReport() {
     );
   }
 
+  if (error || !testRun) {
+    return (
+      <div className="space-y-3 py-12 text-center" role="alert">
+        <p>{error || t('testRunNotFound')}</p>
+        <div className="flex justify-center gap-2">
+          <Button variant="outline" onClick={() => navigate(`/projects/${projectId}/test-runs/${testRunId}`)}>
+            {t('backToTestRun')}
+          </Button>
+          <Button onClick={() => resolutionError ? retryResolution() : setLoadAttempt((attempt) => attempt + 1)}>
+            {t('retry')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4 bg-gray-50 p-6 print:bg-white print:p-0 print:text-black" dir={isRTL ? 'rtl' : 'ltr'}>
       {/* Header */}
@@ -301,7 +314,7 @@ export function TestRunReport() {
             size="sm"
             onClick={() => navigate(`/projects/${projectId}/test-runs/${testRunId}`)}
           >
-            <ArrowLeft className="h-4 w-4 mr-2" />
+            <ArrowLeft className="me-2 h-4 w-4 rtl:rotate-180" />
             {t('backToTestRun')}
           </Button>
           <div>
@@ -603,7 +616,7 @@ export function TestRunReport() {
                         <span className="text-gray-400">{t('noCustomFieldValues')}</span>
                       )}
                     </td>
-                    <td className="px-4 py-2 text-xs print:px-2 print:py-1 print:align-top">{getUserName(result.executed_by)}</td>
+                    <td className="px-4 py-2 text-xs print:px-2 print:py-1 print:align-top">{getExecutorName(result)}</td>
                     <td className="px-4 py-2 text-xs print:px-2 print:py-1 print:align-top">
                       {result.execution_started_at ? formatDateTime(result.execution_started_at) : t('notAvailableShort')}
                     </td>

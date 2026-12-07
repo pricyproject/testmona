@@ -92,7 +92,7 @@ export function LinkedDefectsCard() {
                       <div className="mb-1 flex flex-wrap items-center gap-1.5">
                         <DefectCodeChip
                           code={defect.defect_id || `#${link.defect_id}`}
-                          to={`/projects/${projectId}/defects/${defect.id ?? link.defect_id}`}
+                          to={`/projects/${projectId}/defects/${defect.project_seq ?? link.defect_id}`}
                           copyLabel={t('copyDefectId')}
                           copiedLabel={t('copied')}
                         />

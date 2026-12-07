@@ -283,11 +283,11 @@ export const executionSettingsAPI = {
 
 // Test Results API
 export const testResultsAPI = {
-  getAll: async (testRunId?: number, testCaseId?: number, skip = 0, limit = 100) => {
+  getAll: async (testRunId?: number, testCaseId?: number, skip = 0, limit = 100, signal?: AbortSignal) => {
     const params = new URLSearchParams({ skip: skip.toString(), limit: limit.toString() });
     if (testRunId) params.append('test_run_id', testRunId.toString());
     if (testCaseId) params.append('test_case_id', testCaseId.toString());
-    const response = await api.get(`/test-results?${params}`);
+    const response = await api.get(`/test-results?${params}`, { signal });
     return response.data;
   },
   /**
@@ -298,18 +298,19 @@ export const testResultsAPI = {
   getAllPages: async (
     testRunId?: number,
     testCaseId?: number,
-    options: { pageSize?: number; maxPages?: number } = {},
+    options: { pageSize?: number; maxPages?: number; signal?: AbortSignal } = {},
   ) => {
     const pageSize = Math.min(Math.max(options.pageSize ?? 500, 1), 500); // backend caps at 500
-    const maxPages = options.maxPages ?? 40; // hard stop so a paging bug can't loop forever
-    const all: any[] = [];
+    const maxPages = options.maxPages ?? Infinity;
+    const all = new Map<number, TestResult>();
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-      const page = await testResultsAPI.getAll(testRunId, testCaseId, pageIndex * pageSize, pageSize);
-      if (!Array.isArray(page) || page.length === 0) break;
-      all.push(...page);
+      const page: TestResult[] = await testResultsAPI.getAll(testRunId, testCaseId, pageIndex * pageSize, pageSize, options.signal);
+      const previousSize = all.size;
+      page.forEach((result) => all.set(result.id, result));
       if (page.length < pageSize) break;
+      if (all.size === previousSize) throw new Error('Test result pagination did not advance');
     }
-    return all;
+    return Array.from(all.values());
   },
   getById: async (id: number) => {
     const response = await api.get(`/test-results/${id}`);

@@ -172,6 +172,7 @@ class Defect(DefectBase):
 class DefectSummary(BaseModel):
     """Lightweight defect representation for embedding in link responses."""
     id: int
+    project_seq: Optional[int] = None
     defect_id: str
     title: str
     status: DefectStatus

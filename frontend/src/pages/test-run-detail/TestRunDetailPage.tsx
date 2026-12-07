@@ -69,10 +69,30 @@ import { useAuthStore } from '@/stores/authStore';
 import { isViewerRole } from '@/utils/roles';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 
+const NO_SECTION = '__no_section__';
+const resultSectionKey = (result: TestResult): string =>
+  result.test_case?.section ? `section:${result.test_case.section.id}` : NO_SECTION;
+
+const RESULT_STATUS_ALIASES: Record<string, TestResult['status']> = {
+  pass: 'pass', passed: 'pass',
+  fail: 'fail', failed: 'fail',
+  block: 'block', blocked: 'block',
+  skip: 'skip', skipped: 'skip',
+  not_started: 'not_started', pending: 'not_started',
+};
+const normalizeResultStatus = (status?: string | null) =>
+  RESULT_STATUS_ALIASES[(status || '').trim().toLowerCase().replace(/[-\s]/g, '_')] ?? 'not_started';
+
 export function TestRunDetail() {
+  const { id, projectId } = useParams();
+  return <RunDetailPage key={`${projectId}/${id}`} />;
+}
+
+function RunDetailPage() {
   const { id, projectId } = useParams<{ id: string; projectId: string }>();
   // The URL carries the per-project sequence; resolve it to the global test-run id.
-  const { id: runGlobalId, loading: runIdLoading } = useResolvedEntityId(projectId, 'test-runs', id);
+  const { id: runGlobalId, loading: runIdLoading, error: resolutionError, retry: retryResolution } =
+    useResolvedEntityId(projectId, 'test-runs', id);
   const navigate = useNavigate();
   const { t, isRTL, language } = useTranslation();
   const { formatDateTime } = useDateFormat();
@@ -86,6 +106,7 @@ export function TestRunDetail() {
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [searchParams, setSearchParams] = useSearchParams();
   const [filter, setFilter] = useState<string>(() => searchParams.get('status') || 'all');
   const [resultSearchQuery, setResultSearchQuery] = useState(() => searchParams.get('q') || '');
@@ -93,6 +114,8 @@ export function TestRunDetail() {
   const [selectedTestCasesForRemoval, setSelectedTestCasesForRemoval] = useState<number[]>([]);
   const [availableTestCases, setAvailableTestCases] = useState<any[]>([]);
   const [isLoadingAvailable, setIsLoadingAvailable] = useState(false);
+  const [availableCasesError, setAvailableCasesError] = useState<string | null>(null);
+  const [availableCasesAttempt, setAvailableCasesAttempt] = useState(0);
   const [selectedTestCasesToAdd, setSelectedTestCasesToAdd] = useState<number[]>([]);
   const [isAddingTestCases, setIsAddingTestCases] = useState(false);
   const [searchTestCases, setSearchTestCases] = useState('');
@@ -115,6 +138,13 @@ export function TestRunDetail() {
   const renameInputRef = useRef<HTMLInputElement>(null);
   // Set while the user holds local state a background refresh would discard.
   const pausePollingRef = useRef(false);
+  const resultWriteVersion = useRef(0);
+  const priorPollFingerprint = useRef<string | null>(null);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   // Column sorting
   const [sortColumn, setSortColumn] = useState<string | null>(() => searchParams.get('sort') || null);
@@ -163,7 +193,10 @@ export function TestRunDetail() {
 
   // Bumped whenever results are mutated, to refresh backend-computed rollups
   const [derivedRefreshKey, setDerivedRefreshKey] = useState(0);
-  const bumpDerived = () => setDerivedRefreshKey((k) => k + 1);
+  const bumpDerived = () => {
+    resultWriteVersion.current += 1;
+    setDerivedRefreshKey((key) => key + 1);
+  };
   // Server-side search term for the inline defect picker
   const [defectSearch, setDefectSearch] = useState('');
 
@@ -182,24 +215,6 @@ export function TestRunDetail() {
       return { pieData: [], sectionData: [], trendData: [] };
     }
 
-    const normalizeResultStatus = (status: string) => {
-      const normalizedStatus = status.toLowerCase();
-      const statusMap: Record<string, 'pass' | 'fail' | 'block' | 'skip' | 'not_started'> = {
-        pass: 'pass',
-        passed: 'pass',
-        fail: 'fail',
-        failed: 'fail',
-        block: 'block',
-        blocked: 'block',
-        skip: 'skip',
-        skipped: 'skip',
-        not_started: 'not_started',
-        pending: 'not_started',
-      };
-
-      return statusMap[normalizedStatus] || 'not_started';
-    };
-
     // Calculate status counts - normalize status values
     const statusCounts = testResults.reduce((acc: any, result) => {
       const normalizedStatus = normalizeResultStatus(result.status);
@@ -217,13 +232,13 @@ export function TestRunDetail() {
     ].filter(item => item.value > 0);
 
     // Bar chart data by section. Group on the same identity the results table
-    // filters by (section name, or a "no section" sentinel) so that clicking a
+    // filters by (section ID, or a "no section" sentinel) so that clicking a
     // bar narrows the table to exactly the rows that bar represents. `filterValue`
     // is what the table's sectionFilter compares against; `name` is the label.
     const sectionMap = new Map<string, any>();
     testResults.forEach((result) => {
       const rawName = result.test_case?.section?.name?.trim();
-      const filterValue = rawName || NO_SECTION;
+      const filterValue = resultSectionKey(result);
       const normalizedStatus = normalizeResultStatus(result.status);
 
       let entry = sectionMap.get(filterValue);
@@ -350,7 +365,7 @@ export function TestRunDetail() {
     sync('sort', sortColumn || '', '');
     sync('dir', sortColumn ? sortDir : '', '');
     sync('page', page > 1 ? String(page) : '', '');
-    setSearchParams(next, { replace: true });
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
 
   }, [filter, resultSearchQuery, sectionFilter, priorityFilter, assigneeFilter, attentionFilter, sortColumn, sortDir, page]);
 
@@ -358,23 +373,22 @@ export function TestRunDetail() {
   // so a page number provided in the URL survives the initial render). Also
   // prune the selection to rows still visible, so bulk actions never hit
   // filtered-out (invisible) results.
-  const filtersInitialized = useRef(false);
+  const filterFingerprint = JSON.stringify([filter, resultSearchQuery, sectionFilter, priorityFilter, assigneeFilter, attentionFilter]);
+  const previousFilters = useRef(filterFingerprint);
   useEffect(() => {
-    if (!filtersInitialized.current) {
-      filtersInitialized.current = true;
-      return;
-    }
+    if (previousFilters.current === filterFingerprint) return;
+    previousFilters.current = filterFingerprint;
     setPage(1);
     const visibleIds = new Set(filteredResults.map((r) => r.id));
     setSelectedTestCasesForRemoval((prev) => prev.filter((rid) => visibleIds.has(rid)));
 
-  }, [filter, resultSearchQuery, sectionFilter, priorityFilter, assigneeFilter, attentionFilter]);
+  }, [filterFingerprint]);
 
   const normalizeRunStatus = (status?: string | null) => (status || '').toLowerCase().replace(/[-\s]/g, '_');
 
   const isResultComplete = (status?: string | null) => {
     const normalizedStatus = normalizeRunStatus(status);
-    return Boolean(normalizedStatus) && normalizedStatus !== 'not_started' && normalizedStatus !== 'pending';
+    return ['pass', 'passed', 'fail', 'failed', 'block', 'blocked', 'skip', 'skipped'].includes(normalizedStatus);
   };
 
   const getResultExecutorName = (result: any) => {
@@ -383,153 +397,72 @@ export function TestRunDetail() {
       return executor.full_name || executor.username || executor.email;
     }
 
-    if (isResultComplete(result.status) && testRun?.assignee) {
-      return testRun.assignee.full_name || testRun.assignee.username || testRun.assignee.email;
-    }
-
     return t('notExecuted');
   };
 
-  const getTimedResultPayload = (result: any, pendingValues: Record<string, any>) => {
-    const payload = { ...pendingValues };
-    const targetStatus = payload.status ?? result.status;
-
-    // Only stamp a duration when the result is first completed and has none yet.
-    // Editing another field (comment, executor) on an already-timed result must
-    // never overwrite its recorded execution_time.
-    if (
-      isResultComplete(targetStatus)
-      && payload.execution_time === undefined
-      && result.execution_time == null
-    ) {
-      const startedAt = payload.execution_started_at || result.execution_started_at || new Date().toISOString();
-      const startedAtTime = new Date(startedAt).getTime();
-      payload.execution_started_at = startedAt;
-      payload.execution_time = Number.isNaN(startedAtTime)
-        ? 0
-        : Math.max(0, Math.round((Date.now() - startedAtTime) / 1000));
-    }
-
-    return payload;
-  };
-
-  const getDerivedRunStatusPayload = (runData: any, resultsData: any[]) => {
-    const currentStatus = normalizeRunStatus(runData.status);
-    const hasResults = resultsData.length > 0;
-    const allCompleted = hasResults && resultsData.every((result: any) => isResultComplete(result.status));
-    const targetStatus = !hasResults ? 'pending' : allCompleted ? 'completed' : 'running';
-
-    const completedAtIsConsistent = targetStatus === 'completed' ? Boolean(runData.completed_at) : !runData.completed_at;
-    const startedAtIsConsistent = targetStatus === 'pending' || Boolean(runData.started_at);
-    if (currentStatus === targetStatus && completedAtIsConsistent && startedAtIsConsistent) {
-      return null;
-    }
-
-    return {
-      status: targetStatus,
-      started_at: targetStatus === 'pending' ? null : (runData.started_at || new Date().toISOString()),
-      completed_at: targetStatus === 'completed' ? (runData.completed_at || new Date().toISOString()) : null,
-    };
-  };
-
-  const syncTestRunStatus = async (runData: any, resultsData: any[]) => {
-    const statusPayload = getDerivedRunStatusPayload(runData, resultsData);
-    // Deriving the run status is a write. A viewer may only read, so for them we
-    // return the run untouched rather than firing a request the API will reject.
-    if (!statusPayload || !id || !canWrite) {
-      return runData;
-    }
-
-    await testRunsAPI.update(runGlobalId, statusPayload);
-    return testRunsAPI.getById(runGlobalId);
-  };
-
-  // Function to check and update test run status
-  const checkAndUpdateStatus = async () => {
-    if (runIdLoading || !id || !projectId || !runGlobalId) return;
-    
-    try {
-      const testRunData = await testRunsAPI.getById(runGlobalId);
-      const currentProjectId = parseInt(projectId);
-      if (Number.isNaN(currentProjectId) || Number(testRunData.project_id) !== currentProjectId) {
-        setTestRun(null);
-        setTestResults([]);
-        setError(t('testRunNotFoundInProject'));
-        return;
-      }
-
-      const testResultsData = await testResultsAPI.getAllPages(runGlobalId);
-      const updatedTestRun = await syncTestRunStatus(testRunData, testResultsData);
-      setTestRun(updatedTestRun);
-      setTestResults(testResultsData);
-    } catch (error) {
-      console.error('Failed to check/update status:', error);
-    }
-  };
-  
   useEffect(() => {
-    const loadData = async () => {
-      if (runIdLoading) return;  // wait for the seq -> id resolution
-      if (!id || !projectId || !runGlobalId) {
-        setError('Missing test run ID or project ID');
-        setLoading(false);
-        return;
-      }
+    if (runIdLoading) {
+      setLoading(true);
+      return;
+    }
+    if (!id || !projectId || !Number.isFinite(runGlobalId)) {
+      setError(getApiErrorMessage(resolutionError, t('testRunNotFound')));
+      setLoading(false);
+      return;
+    }
 
+    let cancelled = false;
+    let inFlight = false;
+    const loadData = async (initial: boolean) => {
+      if (inFlight || (!initial && (document.hidden || pausePollingRef.current))) return;
+      inFlight = true;
+      const observedWriteVersion = resultWriteVersion.current;
       try {
-        setLoading(true);
-        setError(null);
-        
-        // Load test run data
+        if (initial) setLoading(true);
         const testRunData = await testRunsAPI.getById(runGlobalId);
-        const currentProjectId = parseInt(projectId);
-        if (Number.isNaN(currentProjectId) || Number(testRunData.project_id) !== currentProjectId) {
-          setTestRun(null);
-          setTestResults([]);
-          setUsers([]);
+        if (cancelled) return;
+        if (Number(testRunData.project_id) !== Number(projectId)) {
           setError(t('testRunNotFoundInProject'));
           return;
         }
-        
-        // Load test results for this test run
         const testResultsData = await testResultsAPI.getAllPages(runGlobalId);
-        
-        // Viewer-level users may not have permission to list all users. The run
-        // detail itself should still load; user lists only enrich labels/dropdowns.
-        const usersData = shouldLoadUsers ? await usersAPI.getAll().catch((userError) => {
-          if ((userError as any)?.response?.status !== 403) {
-            console.warn('Failed to load users for test run detail:', userError);
-          }
-          return [];
-        }) : [];
-        
-        const syncedTestRun = await syncTestRunStatus(testRunData, testResultsData);
-        setTestRun(syncedTestRun);
+        if (cancelled || (!initial && (pausePollingRef.current || observedWriteVersion !== resultWriteVersion.current))) return;
+        const fingerprint = JSON.stringify(testResultsData.map((result) => [
+          result.id, result.status, result.retest_needed, result.updated_at, result.defect_links,
+        ]));
+        if (priorPollFingerprint.current !== fingerprint) {
+          priorPollFingerprint.current = fingerprint;
+          setDerivedRefreshKey((key) => key + 1);
+        }
+        setTestRun(testRunData);
         setTestResults(testResultsData);
-        setUsers(usersData);
+        setError(null);
       } catch (err) {
+        if (cancelled) return;
         console.error('Failed to load test run data:', err);
-        setError('Failed to load test run data');
+        if (initial) setError(getApiErrorMessage(err, t('failedToLoadData')));
       } finally {
-        setLoading(false);
+        inFlight = false;
+        if (initial && !cancelled) setLoading(false);
       }
     };
 
-    loadData();
-
-    // Poll for results recorded elsewhere (another tester, a CI import). The
-    // poll replaces `testResults` wholesale, so it has to stand down whenever
-    // the user has local state that a refresh would throw away — an open inline
-    // edit, a bulk action in flight, or the add-cases picker. It also pauses
-    // while the tab is hidden, where the refresh buys nothing.
-    const poll = () => {
-      if (document.hidden) return;
-      if (pausePollingRef.current) return;
-      void checkAndUpdateStatus();
+    void loadData(true);
+    const interval = setInterval(() => void loadData(false), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
     };
-    const interval = setInterval(poll, 5000);
-    return () => clearInterval(interval);
-  }, [id, projectId, runGlobalId, runIdLoading, shouldLoadUsers]);
+  }, [id, projectId, runGlobalId, runIdLoading, resolutionError, loadAttempt, t]);
+
+  useEffect(() => {
+    if (!shouldLoadUsers && !canWrite) return;
+    let cancelled = false;
+    usersAPI.getAll().then((rows) => {
+      if (!cancelled) setUsers(rows);
+    }).catch((err: unknown) => console.warn('Failed to load users for test run detail:', err));
+    return () => { cancelled = true; };
+  }, [shouldLoadUsers, canWrite]);
 
   // Load sections for chart data
   useEffect(() => {
@@ -607,19 +540,20 @@ export function TestRunDetail() {
     const numericProjectId = parseInt(projectId, 10);
     if (!Number.isFinite(numericProjectId)) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     setIsLoadingAvailable(true);
-    testCasesAPI.getAllPages(numericProjectId)
-      .then((cases) => { if (!cancelled) setAvailableTestCases(Array.isArray(cases) ? cases : []); })
+    setAvailableCasesError(null);
+    testCasesAPI.getAllPages(numericProjectId, { maxPages: Infinity, signal: controller.signal })
+      .then((cases) => { if (!controller.signal.aborted) setAvailableTestCases(cases); })
       .catch((err) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         console.error('Failed to load available test cases:', err);
         setAvailableTestCases([]);
-        toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToLoadTestCasesForSelection')), variant: 'destructive' });
+        setAvailableCasesError(getApiErrorMessage(err, t('failedToLoadTestCasesForSelection')));
       })
-      .finally(() => { if (!cancelled) setIsLoadingAvailable(false); });
-    return () => { cancelled = true; };
-  }, [isAddTestCasesOpen, projectId]);
+      .finally(() => { if (!controller.signal.aborted) setIsLoadingAvailable(false); });
+    return () => controller.abort();
+  }, [isAddTestCasesOpen, projectId, availableCasesAttempt, t]);
 
   const normalizeStatusKey = (status?: string) => (status || '').toLowerCase().replace(/[-\s]/g, '_');
 
@@ -715,7 +649,6 @@ export function TestRunDetail() {
   };
 
   // --- Row-level defect / flakiness helpers --------------------------------
-  const NO_SECTION = '__no_section__';
   const getResultDefectLinks = (result: any): any[] =>
     Array.isArray(result?.defect_links) ? result.defect_links : [];
   const isFailedOrBlocked = (result: any) =>
@@ -729,10 +662,10 @@ export function TestRunDetail() {
 
   // Facet option lists derived from the loaded results
   const sectionOptions = useMemo(() => {
-    const names = new Set<string>();
-    testResults.forEach((r) => names.add(r.test_case?.section?.name || NO_SECTION));
-    return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [testResults]);
+    const names = new Map<string, string>();
+    testResults.forEach((result) => names.set(resultSectionKey(result), result.test_case?.section?.name || t('noSection')));
+    return [...names].sort((a, b) => a[1].localeCompare(b[1], language));
+  }, [testResults, t, language]);
   const assigneeOptions = useMemo(() => {
     const ids = new Set<string>();
     let hasUnassigned = false;
@@ -744,11 +677,12 @@ export function TestRunDetail() {
   }, [testResults]);
 
   const filteredResults = useMemo(() => testResults.filter(result => {
-    const resultStatus = normalizeRunStatus(result.status) || 'not_started';
-    if (filter !== 'all' && resultStatus !== normalizeRunStatus(filter)) return false;
+    const resultStatus = normalizeResultStatus(result.status);
+    if (filter !== 'all' && resultStatus !== normalizeResultStatus(filter)) return false;
 
     // Faceted filters
-    if (sectionFilter !== 'all' && (result.test_case?.section?.name || NO_SECTION) !== sectionFilter) return false;
+    if (sectionFilter !== 'all' && resultSectionKey(result) !== sectionFilter &&
+      result.test_case?.section?.name !== sectionFilter) return false;
     if (priorityFilter !== 'all' && (result.test_case?.priority || 'medium') !== priorityFilter) return false;
     if (assigneeFilter !== 'all') {
       const execId = result.executed_by ? String(result.executed_by) : 'unassigned';
@@ -766,6 +700,7 @@ export function TestRunDetail() {
 
     const searchableFields = [
       result.test_case?.title,
+      result.test_case?.project_seq ? `tc-${result.test_case.project_seq}` : '',
       result.test_case_id ? `tc-${result.test_case_id}` : '',
       result.test_case?.section?.name,
       result.test_case?.priority,
@@ -817,8 +752,8 @@ export function TestRunDetail() {
   // Fold the display clamp back into state so a page number that no longer
   // exists doesn't linger in the URL and reappear on reload.
   useEffect(() => {
-    if (page !== currentPage) setPage(currentPage);
-  }, [page, currentPage]);
+    if (!loading && page !== currentPage) setPage(currentPage);
+  }, [loading, page, currentPage]);
 
   // How much of the *current filter* is selected — drives the header checkbox.
   const selectedFilteredCount = useMemo(() => {
@@ -843,8 +778,10 @@ export function TestRunDetail() {
   const flakyCount = testResults.filter((r) => getFlakiness(r)?.flaky).length;
   const passRate = totalTests > 0 ? Math.round((passedTests / totalTests) * 100) : 0;
   const totalExecutionSeconds = testResults.reduce((total, result) => total + (Number(result.execution_time) || 0), 0);
-  const executedResultsCount = testResults.filter((result) => isResultComplete(result.status) && result.execution_time != null).length;
-  const averageExecutionSeconds = executedResultsCount > 0 ? Math.round(totalExecutionSeconds / executedResultsCount) : 0;
+  const timedCompletedResults = testResults.filter((result) => isResultComplete(result.status) && result.execution_time != null);
+  const averageExecutionSeconds = timedCompletedResults.length
+    ? Math.round(timedCompletedResults.reduce((total, result) => total + Number(result.execution_time), 0) / timedCompletedResults.length)
+    : 0;
   const { pieData, sectionData, trendData } = useMemo(
     prepareChartData,
     [testResults, testRun?.created_at, language, t],
@@ -860,16 +797,18 @@ export function TestRunDetail() {
     ? formatStatusLabel(testRun.status)
     : t('notAvailableShort');
 
-  // Reload the run's results and re-derive its status. Used after any change
-  // that adds or removes rows.
+  const refreshRun = async () => {
+    try {
+      setTestRun(await testRunsAPI.getById(runGlobalId));
+    } catch (err) {
+      console.error('Failed to refresh test run:', err);
+    }
+  };
+
+  // Reload the run after any change that adds or removes rows.
   const reloadResults = async () => {
     const updatedTestResults = await testResultsAPI.getAllPages(runGlobalId);
-    const updatedTestRun = testRun ? await syncTestRunStatus(testRun, updatedTestResults) : null;
-    setTestResults(updatedTestResults);
-    if (updatedTestRun) {
-      setTestRun(updatedTestRun);
-    }
-    bumpDerived();
+    await commitResults(updatedTestResults);
   };
 
   // Handle adding/removing test cases. Each case is created independently and
@@ -877,6 +816,7 @@ export function TestRunDetail() {
   // must not discard the ones that succeeded, and the user needs to be told
   // exactly how many landed.
   const handleAddTestCases = async () => {
+    if (!canWrite || isLoadingAvailable || availableCasesError) return;
     if (selectedTestCasesToAdd.length === 0) {
       setIsAddTestCasesOpen(false);
       return;
@@ -902,12 +842,12 @@ export function TestRunDetail() {
       const added = outcomes.filter((o) => o.status === 'fulfilled').length;
       const failed = outcomes.length - added;
 
-      await reloadResults();
-
       if (failed === 0) {
         toast({ title: t('success'), description: t('testCasesAddedToRun', { count: added }) });
         setIsAddTestCasesOpen(false);
         setSelectedTestCasesToAdd([]);
+        setSearchTestCases('');
+        setCollapsedSections(new Set());
       } else {
         // Keep the dialog open with only the failures still selected, so the
         // user can see what didn't land and retry just those.
@@ -919,6 +859,7 @@ export function TestRunDetail() {
           variant: 'destructive',
         });
       }
+      await reloadResults();
     } catch (err) {
       console.error('Failed to add test cases:', err);
       toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToAddTestCases')), variant: 'destructive' });
@@ -938,11 +879,9 @@ export function TestRunDetail() {
       const removed = outcomes.filter((o) => o.status === 'fulfilled').length;
       const failed = outcomes.length - removed;
 
-      await reloadResults();
-
       // Keep only the rows that failed selected, so a retry targets just those.
       setSelectedTestCasesForRemoval(targets.filter((_, i) => outcomes[i].status === 'rejected'));
-      setIsRemoveDialogOpen(false);
+      if (failed === 0) setIsRemoveDialogOpen(false);
 
       if (failed === 0) {
         toast({ title: t('success'), description: t('testResultsRemoved', { count: removed }) });
@@ -953,6 +892,7 @@ export function TestRunDetail() {
           variant: 'destructive',
         });
       }
+      await reloadResults();
     } catch (err) {
       console.error('Failed to remove test cases:', err);
       toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToUpdateResult')), variant: 'destructive' });
@@ -1001,7 +941,13 @@ export function TestRunDetail() {
     || bulkBusy
     || isAddTestCasesOpen
     || isRemovingResults
-    || isRenamingName;
+    || isRenamingName
+    || isResettingTime
+    || isImporting
+    || isDeletingRun
+    || isAssigningRun
+    || isSettingEnvironment
+    || isLinkingDefect;
 
   const handleEdit = (resultId: number, field: string, value: any) => {
     setEditingResult(resultId);
@@ -1009,6 +955,7 @@ export function TestRunDetail() {
   };
 
   const handleSave = async (resultId: number) => {
+    if (!canWrite || savingResultId !== null) return;
     const result = testResults.find((item) => item.id === resultId);
     const pendingValues = editValues[resultId];
 
@@ -1019,54 +966,46 @@ export function TestRunDetail() {
 
     setSavingResultId(resultId);
     try {
-      const payload = {
-        ...getTimedResultPayload(result, pendingValues),
-        executed_by: pendingValues.executed_by ? parseInt(pendingValues.executed_by, 10) : result.executed_by,
-      };
+      const payload = { ...pendingValues };
+      if (pendingValues.executed_by !== undefined) {
+        payload.executed_by = pendingValues.executed_by === 'unassigned' ? null : Number(pendingValues.executed_by);
+      }
       const updatedResult = await testResultsAPI.update(resultId, payload);
       const updatedTestResults = testResults.map((item) =>
         String(item.id) === String(resultId) ? { ...item, ...updatedResult } : item
       );
 
-      const updatedTestRun = testRun ? await syncTestRunStatus(testRun, updatedTestResults) : null;
-      setTestResults(updatedTestResults);
-      if (updatedTestRun) {
-        setTestRun(updatedTestRun);
-      }
-      bumpDerived();
+      await commitResults(updatedTestResults);
       setEditValues((prev) => {
         const nextValues = { ...prev };
         delete nextValues[resultId];
         return nextValues;
       });
+      setEditingResult(null);
     } catch (err) {
       console.error('Failed to update test result:', err);
       toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToUpdateResult')), variant: 'destructive' });
     } finally {
       setSavingResultId(null);
-      setEditingResult(null);
     }
   };
 
-  // Apply a batch of updated results to local state and re-derive run status
+  // Show accepted result writes even if refreshing the header fails.
   const commitResults = async (updatedTestResults: TestResult[]) => {
-    const updatedTestRun = testRun ? await syncTestRunStatus(testRun, updatedTestResults) : null;
     setTestResults(updatedTestResults);
-    if (updatedTestRun) {
-      setTestRun(updatedTestRun);
-    }
-    // Backend-computed rollups (coverage, flakiness) depend on this change
     bumpDerived();
+    await refreshRun();
   };
 
   const selectedResults = () => testResults.filter((r) => selectedTestCasesForRemoval.includes(r.id));
 
   // One-click status change straight from the table
   const quickUpdateStatus = async (result: any, status: string) => {
-    if (normalizeRunStatus(result.status) === normalizeRunStatus(status)) return;
+    if (!canWrite || savingResultId !== null || bulkBusy ||
+      normalizeResultStatus(result.status) === normalizeResultStatus(status)) return;
     setSavingResultId(result.id);
     try {
-      const updated = await testResultsAPI.update(Number(result.id), getTimedResultPayload(result, { status }));
+      const updated = await testResultsAPI.update(Number(result.id), { status });
       await commitResults(testResults.map((item) => (item.id === result.id ? { ...item, ...updated } : item)));
     } catch (err) {
       console.error('Failed to update status:', err);
@@ -1080,7 +1019,7 @@ export function TestRunDetail() {
   // single failure doesn't discard the rows that succeeded.
   const runBulk = async (buildPayload: (result: any) => any) => {
     const targets = selectedResults();
-    if (targets.length === 0) return;
+    if (!canWrite || bulkBusy || savingResultId !== null || targets.length === 0) return;
     setBulkBusy(true);
     try {
       const outcomes = await Promise.allSettled(
@@ -1118,7 +1057,7 @@ export function TestRunDetail() {
     }
   };
 
-  const bulkUpdateStatus = (status: string) => runBulk((r) => getTimedResultPayload(r, { status }));
+  const bulkUpdateStatus = (status: string) => runBulk(() => ({ status }));
   const bulkAssign = (userId: string) =>
     runBulk(() => ({ executed_by: userId ? parseInt(userId, 10) : null }));
   const bulkMarkRetest = () => runBulk(() => ({ retest_needed: true }));
@@ -1145,14 +1084,18 @@ export function TestRunDetail() {
   };
 
   const handleLinkDefectSave = async () => {
-    if (!linkDialogResultId || !linkDefectId) return;
+    if (!canWrite || !linkDialogResultId || !linkDefectId || isLinkingDefect) return;
     setIsLinkingDefect(true);
     try {
-      await testResultsAPI.linkDefect(linkDialogResultId, {
+      const link = await testResultsAPI.linkDefect(linkDialogResultId, {
         defect_id: parseInt(linkDefectId, 10),
         link_type: linkType,
       });
-      await refreshResultLinks(linkDialogResultId);
+      setTestResults((rows) => rows.map((row) => row.id === linkDialogResultId ? {
+        ...row,
+        defect_links: [...(row.defect_links ?? []).filter((entry) => entry.id !== link.id), link],
+      } : row));
+      bumpDerived();
       toast({ title: t('success'), description: t('defectLinkedSuccessfully') });
       setLinkDialogResultId(null);
     } catch (err) {
@@ -1305,11 +1248,13 @@ export function TestRunDetail() {
   };
 
   const handleResetTime = async () => {
-    if (!runGlobalId) return;
+    if (!canWrite || !runGlobalId || isResettingTime) return;
 
     try {
       setIsResettingTime(true);
       await testRunsAPI.resetTime(runGlobalId);
+      resultWriteVersion.current += 1;
+      setIsResetTimeDialogOpen(false);
       
       // Reload test run and results to get updated data
       const [updatedTestRun, updatedTestResults] = await Promise.all([
@@ -1317,11 +1262,9 @@ export function TestRunDetail() {
         testResultsAPI.getAllPages(runGlobalId)
       ]);
       
-      const syncedTestRun = await syncTestRunStatus(updatedTestRun, updatedTestResults);
-      setTestRun(syncedTestRun);
+      setTestRun(updatedTestRun);
       setTestResults(updatedTestResults);
 
-      setIsResetTimeDialogOpen(false);
       toast({
         title: t('success'),
         description: t('testRunTimeResetSuccess'),
@@ -1339,7 +1282,7 @@ export function TestRunDetail() {
   };
 
   const handleDeleteRun = async () => {
-    if (!runGlobalId) return;
+    if (!canDelete || !runGlobalId || isDeletingRun) return;
 
     try {
       setIsDeletingRun(true);
@@ -1348,7 +1291,7 @@ export function TestRunDetail() {
         title: t('success'),
         description: t('testRunDeletedSuccessfully'),
       });
-      navigate(`/projects/${projectId}/test-runs`);
+      if (mountedRef.current) navigate(`/projects/${projectId}/test-runs`);
     } catch (error) {
       console.error('Failed to delete test run:', error);
       toast({
@@ -1369,7 +1312,7 @@ export function TestRunDetail() {
   };
 
   const handleImportResults = async () => {
-    if (!runGlobalId || !importFile) return;
+    if (!canWrite || !runGlobalId || !importFile || isImporting || importSummary) return;
     try {
       setIsImporting(true);
       setImportSummary(null);
@@ -1380,15 +1323,6 @@ export function TestRunDetail() {
       setImportSummary(summary);
 
       // Reload run + results so the table reflects the new statuses.
-      const [updatedRun, updatedResults] = await Promise.all([
-        testRunsAPI.getById(runGlobalId),
-        testResultsAPI.getAllPages(runGlobalId),
-      ]);
-      const syncedRun = await syncTestRunStatus(updatedRun, updatedResults);
-      setTestRun(syncedRun);
-      setTestResults(updatedResults);
-      bumpDerived();
-
       toast({
         title: t('importCompleted'),
         description: t('importResultsSummary', {
@@ -1396,6 +1330,7 @@ export function TestRunDetail() {
           unmatched: String(summary.unmatched ?? 0),
         }),
       });
+      await reloadResults();
     } catch (error) {
       console.error('Failed to import results:', error);
       toast({
@@ -1539,13 +1474,19 @@ export function TestRunDetail() {
             {t('backToTestRuns')}
           </Button>
         </div>
-        <div className="text-center py-12">
+        <div className="space-y-3 text-center py-12" role="alert">
           <h2 className="text-2xl font-semibold text-gray-900 mb-2">
-            {error || t('testRunNotFound')}
+             {t('testRunNotFound')}
           </h2>
-          <p className="text-gray-600">
-            {error || t('testRunNotFoundDescription')}
-          </p>
+           <p className="text-gray-600">
+             {error || t('testRunNotFoundDescription')}
+           </p>
+           <Button type="button" variant="outline" onClick={() => {
+             if (resolutionError) retryResolution();
+             else setLoadAttempt((attempt) => attempt + 1);
+           }}>
+             {t('retry')}
+           </Button>
         </div>
       </div>
     );
@@ -1902,7 +1843,7 @@ export function TestRunDetail() {
               }
             </div>
             <p className="text-xs text-gray-500">
-              {t('averageCaseTime')}: {executedResultsCount > 0 ? formatDurationSeconds(averageExecutionSeconds, t) : t('notAvailableShort')}
+              {t('averageCaseTime')}: {timedCompletedResults.length > 0 ? formatDurationSeconds(averageExecutionSeconds, t) : t('notAvailableShort')}
             </p>
           </CardContent>
         </Card>
@@ -2091,9 +2032,9 @@ export function TestRunDetail() {
               <SelectTrigger className="h-8 w-auto min-w-[140px] text-xs"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('allSections')}</SelectItem>
-                {sectionOptions.map((name) => (
-                  <SelectItem key={name} value={name}>
-                    {name === NO_SECTION ? t('noSection') : name}
+                {sectionOptions.map(([key, name]) => (
+                  <SelectItem key={key} value={key}>
+                    {name}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -2429,7 +2370,7 @@ export function TestRunDetail() {
                                 >
                                   <Bug className="h-3 w-3" />
                                   <Link
-                                    to={`/projects/${projectId}/defects/${link.defect?.id || link.defect_id}`}
+                                    to={`/projects/${projectId}/defects/${link.defect?.project_seq ?? link.defect_id}`}
                                     className="font-mono text-blue-600 hover:underline focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-blue-400 dark:text-blue-300"
                                   >
                                     {link.defect?.defect_id || `#${link.defect_id}`}
@@ -2471,13 +2412,14 @@ export function TestRunDetail() {
                           <TableCell className="align-top">
                             {isEditing ? (
                               <Select
-                                value={editValues[result.id]?.executed_by || result.executed_by?.toString() || ''}
+                                 value={editValues[result.id]?.executed_by || result.executed_by?.toString() || 'unassigned'}
                                 onValueChange={(value) => handleEdit(result.id, 'executed_by', value)}
                               >
                                 <SelectTrigger className="w-40">
                                   <SelectValue placeholder={t('selectUser')} />
                                 </SelectTrigger>
-                                <SelectContent>
+                                 <SelectContent>
+                                   <SelectItem value="unassigned">{t('unassigned')}</SelectItem>
                                   {users.map((user) => (
                                     <SelectItem key={user.id} value={user.id.toString()}>
                                       {user.full_name || user.username}
@@ -2497,8 +2439,8 @@ export function TestRunDetail() {
                           <TableCell className="align-top">
                             <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
                               <Calendar className="h-4 w-4 shrink-0 text-slate-400" />
-                              <span className="max-w-[130px] truncate" title={result.executed_at ? formatDateTime(result.executed_at) : t('notExecuted')}>
-                                {result.executed_at ? relativeTime(result.executed_at) : t('notExecuted')}
+                              <span className="max-w-[130px] truncate" title={isResultComplete(result.status) && result.executed_at ? formatDateTime(result.executed_at) : t('notExecuted')}>
+                                {isResultComplete(result.status) && result.executed_at ? relativeTime(result.executed_at) : t('notExecuted')}
                               </span>
                             </div>
                           </TableCell>
@@ -2740,7 +2682,14 @@ export function TestRunDetail() {
 
                 {/* Test cases, grouped by section */}
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto rounded-md border border-slate-200 p-2 dark:border-slate-800">
-                  {isLoadingAvailable ? (
+                  {availableCasesError ? (
+                    <div className="space-y-2 p-4 text-center" role="alert">
+                      <p>{availableCasesError}</p>
+                      <Button type="button" variant="outline" onClick={() => setAvailableCasesAttempt((attempt) => attempt + 1)}>
+                        {t('retry')}
+                      </Button>
+                    </div>
+                  ) : isLoadingAvailable ? (
                     <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
                       <Loader2 className="h-4 w-4 animate-spin" />
                       {t('loadingAvailableTestCases')}
@@ -2861,7 +2810,7 @@ export function TestRunDetail() {
                     </Button>
                     <Button
                       onClick={handleAddTestCases}
-                      disabled={selectedTestCasesToAdd.length === 0 || isAddingTestCases}
+                      disabled={selectedTestCasesToAdd.length === 0 || isAddingTestCases || isLoadingAvailable || Boolean(availableCasesError)}
                     >
                       {isAddingTestCases
                         ? <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />
@@ -2880,7 +2829,9 @@ export function TestRunDetail() {
 
 
       {/* Link Defect Dialog */}
-      <Dialog open={linkDialogResultId !== null} onOpenChange={(open) => !open && setLinkDialogResultId(null)}>
+      <Dialog open={linkDialogResultId !== null} onOpenChange={(open) => {
+        if (!open && !isLinkingDefect) setLinkDialogResultId(null);
+      }}>
         <DialogContent
           isRTL={isRTL}
           className="sm:max-w-[480px]"
@@ -2935,7 +2886,7 @@ export function TestRunDetail() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setLinkDialogResultId(null)}>{t('cancel')}</Button>
+            <Button variant="outline" disabled={isLinkingDefect} onClick={() => setLinkDialogResultId(null)}>{t('cancel')}</Button>
             <Button onClick={handleLinkDefectSave} disabled={!linkDefectId || isLinkingDefect}>
               <Link2 className="mr-1.5 h-4 w-4" />
               {isLinkingDefect ? t('linking') : t('link')}
@@ -2947,7 +2898,7 @@ export function TestRunDetail() {
       <Dialog
         open={isImportOpen}
         onOpenChange={(open) => {
-          if (!open) {
+          if (!open && !isImporting) {
             setIsImportOpen(false);
             resetImportDialog();
           }
@@ -3053,7 +3004,7 @@ export function TestRunDetail() {
             >
               {importSummary ? t('close') : t('cancel')}
             </Button>
-            <Button onClick={handleImportResults} disabled={!importFile || isImporting} className="gap-2">
+             <Button onClick={handleImportResults} disabled={!importFile || isImporting || Boolean(importSummary)} className="gap-2">
               {isImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
               {isImporting ? t('importing') : t('importResults')}
             </Button>
@@ -3110,7 +3061,9 @@ export function TestRunDetail() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+      <Dialog open={isDeleteDialogOpen} onOpenChange={(open) => {
+        if (!isDeletingRun) setIsDeleteDialogOpen(open);
+      }}>
         <DialogContent isRTL={isRTL} className="sm:max-w-[425px]">
           <DialogHeader>
             <DialogTitle>{t('deleteTestRun')}</DialogTitle>
