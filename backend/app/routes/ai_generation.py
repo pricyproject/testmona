@@ -96,9 +96,12 @@ class AIDraftTestCase(BaseModel):
         return normalized if normalized in {"low", "medium", "high", "critical"} else "medium"
 
 
+MAX_REQUIREMENT_DRAFTS = 20
+
+
 class RequirementTestCaseGenerationRequest(BaseModel):
     # All optional: when omitted, defaults come from AI Manager settings.
-    count: Optional[int] = Field(default=None, ge=1, le=20)
+    count: Optional[int] = Field(default=None, ge=1, le=MAX_REQUIREMENT_DRAFTS)
     instructions: Optional[str] = Field(default=None, max_length=2000)
     payload_format: Optional[Literal["text", "toon"]] = None
 
@@ -185,7 +188,7 @@ class DuplicateCheckRequest(BaseModel):
     # "section" restricts the comparison to the target section; "suite" scans the
     # whole suite so a draft that already exists anywhere in the suite is caught.
     scope: Literal["section", "suite"] = "suite"
-    drafts: List[DuplicateCheckDraft] = Field(default_factory=list, max_length=10)
+    drafts: List[DuplicateCheckDraft] = Field(default_factory=list, max_length=MAX_REQUIREMENT_DRAFTS)
 
 
 class DuplicateMatch(BaseModel):
@@ -229,11 +232,13 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
     return extract_json_object(raw)
 
 
-def _normalize_drafts(raw_drafts: Any) -> List[AIDraftTestCase]:
+def _normalize_drafts(raw_drafts: Any, *, limit: int = 10) -> List[AIDraftTestCase]:
     if not isinstance(raw_drafts, list):
         return []
     drafts: List[AIDraftTestCase] = []
-    for index, item in enumerate(raw_drafts[:10], start=1):
+    for index, item in enumerate(raw_drafts, start=1):
+        if len(drafts) >= limit:
+            break
         if not isinstance(item, dict):
             continue
         steps = item.get("test_steps") or []
@@ -360,10 +365,11 @@ def _audit_ai_generation(
 class _ExistingCase:
     """Lightweight holder for an existing test case used in similarity checks."""
 
-    __slots__ = ("id", "title", "section_id", "section_name", "signature")
+    __slots__ = ("id", "project_seq", "title", "section_id", "section_name", "signature")
 
-    def __init__(self, id: int, title: str, section_id: Optional[int], section_name: Optional[str], signature: TestCaseSignature):
+    def __init__(self, id: int, project_seq: Optional[int], title: str, section_id: Optional[int], section_name: Optional[str], signature: TestCaseSignature):
         self.id = id
+        self.project_seq = project_seq
         self.title = title
         self.section_id = section_id
         self.section_name = section_name
@@ -441,6 +447,7 @@ def _load_existing_cases(
             continue
         cases.append(_ExistingCase(
             id=row.id,
+            project_seq=row.project_seq,
             title=row.title or "",
             section_id=row.section_id,
             section_name=section_names.get(row.section_id) if row.section_id else None,
@@ -495,9 +502,9 @@ def register_ai_generation_routes(app):
         try:
             parsed = _extract_json_object(result.content)
             raw_drafts = parsed.get("drafts")
-            drafts = _normalize_drafts(raw_drafts)
+            drafts = _normalize_drafts(raw_drafts, limit=count)
             warnings = [str(item) for item in parsed.get("warnings", []) if item]
-            if isinstance(raw_drafts, list) and len(drafts) < len(raw_drafts):
+            if isinstance(raw_drafts, list) and len(drafts) < min(len(raw_drafts), count):
                 warnings.append("Some AI draft items were ignored because they were incomplete or malformed.")
         except Exception as exc:
             logger.warning("Failed to parse AI requirement generation response: %s", exc)
@@ -593,7 +600,7 @@ def register_ai_generation_routes(app):
                         status=status_for_score(overall),
                         title=existing.title,
                         test_case_id=existing.id,
-                        reference=f"TC-{existing.id:03d}",
+                        reference=f"TC-{existing.project_seq or existing.id:03d}",
                         section_name=existing.section_name,
                         in_target_section=existing.section_id == payload.section_id,
                     ))

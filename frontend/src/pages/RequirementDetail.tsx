@@ -39,9 +39,9 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { entityKey, entitySeq } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
-import { aiManagerAPI, AIManagerStatus, getApiErrorMessage, requirementsAPI, sectionsAPI, testSuitesAPI } from '@/lib/api';
+import { aiManagerAPI, getApiErrorMessage, requirementsAPI, sectionsAPI, testSuitesAPI } from '@/lib/api';
 import { sanitizeHtml } from '@/lib/sanitize';
-import { Requirement, RequirementTraceabilitySummary, TestCaseSection, TestSuite } from '@/types';
+import { Requirement, RequirementTraceabilitySummary, TestCaseSection } from '@/types';
 
 const hasRenderableContent = (decodedHtml: string): boolean => {
   if (!decodedHtml.trim()) return false;
@@ -100,6 +100,9 @@ const GHERKIN_TEMPLATE = [
 ].join('\n');
 const RIGHT_SIDEBAR_VISIBLE_STORAGE_KEY = 'requirementDetail.showRightSidebar';
 const TOON_PAYLOAD_STORAGE_KEY = 'requirementDetail.useToonPayload';
+const MAX_AI_DRAFTS = 20;
+const MAX_AI_DRAFT_STEPS = 30;
+const MAX_CASE_LINK_SELECTION = 500;
 
 function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   const { t } = useTranslation();
@@ -158,6 +161,22 @@ type AIDraftTestCase = {
   test_steps: AIDraftStep[];
   selected?: boolean;
 };
+
+const draftStepsText = (draft: AIDraftTestCase): string =>
+  draft.test_steps.length
+    ? draft.test_steps.filter((step) => step.action.trim()).map((step, index) => `${index + 1}. ${step.action.trim()}`).join('\n').slice(0, 8000)
+    : draft.steps.trim();
+
+async function loadCaseOptions<T>(loadPage: (offset: number, limit: number) => Promise<T[]>, signal: AbortSignal): Promise<T[]> {
+  const pageSize = 100;
+  const options: T[] = [];
+  while (!signal.aborted) {
+    const page = await loadPage(options.length, pageSize);
+    options.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return options;
+}
 
 type DuplicateStatus = 'unique' | 'similar' | 'duplicate';
 
@@ -257,8 +276,6 @@ function RequirementDetailPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [testSuites, setTestSuites] = useState<TestSuite[]>([]);
-  const [sections, setSections] = useState<TestCaseSection[]>([]);
   const [showLinkHistory, setShowLinkHistory] = useState(false);
   const [selectedAvailableTestCaseIds, setSelectedAvailableTestCaseIds] = useState<number[]>([]);
   const [testCaseSearchInput, setTestCaseSearchInput] = useState('');
@@ -279,14 +296,13 @@ function RequirementDetailPage() {
   const [aiDrafts, setAiDrafts] = useState<AIDraftTestCase[]>([]);
   const [aiWarnings, setAiWarnings] = useState<string[]>([]);
   const [aiGenerationError, setAiGenerationError] = useState('');
-  const [aiStatus, setAiStatus] = useState<AIManagerStatus | null>(null);
-  const [loadingAIStatus, setLoadingAIStatus] = useState(false);
-  const [aiGenerationForm, setAiGenerationForm] = useState({ count: 5, instructions: '' });
-  const [useToonPayload, setUseToonPayload] = useState(() => {
+  const [aiGenerationForm, setAiGenerationForm] = useState({ count: '', instructions: '' });
+  const [toonPreference, setToonPreference] = useState<boolean | null>(() => {
     try {
-      return localStorage.getItem(TOON_PAYLOAD_STORAGE_KEY) !== 'false';
+      const stored = localStorage.getItem(TOON_PAYLOAD_STORAGE_KEY);
+      return stored === null ? null : stored === 'true';
     } catch {
-      return true;
+      return null;
     }
   });
   const [lastPromptTokens, setLastPromptTokens] = useState<number | null>(null);
@@ -296,6 +312,7 @@ function RequirementDetailPage() {
   const [checkingDuplicates, setCheckingDuplicates] = useState(false);
   const [dupScope, setDupScope] = useState<'suite' | 'section'>('suite');
   const [allowDuplicates, setAllowDuplicates] = useState(false);
+  const [aiTarget, setAiTarget] = useState({ suiteId: '', sectionId: 'none' });
   const [newTestCaseForm, setNewTestCaseForm] = useState({
     title: '',
     description: '',
@@ -332,6 +349,30 @@ function RequirementDetailPage() {
   });
   const initialEditForm = useRef(editForm);
   const requirementDbId = requirement?.id ?? 0;
+  const numericProjectId = Number(projectId);
+  const wantCaseOptions = Boolean(requirementDbId) && canWrite && (aiDialogOpen || createDialogOpen || linkDialogOpen);
+  const suitesQuery = useQuery({
+    queryKey: ['requirement-case-suites', numericProjectId],
+    enabled: wantCaseOptions,
+    queryFn: ({ signal }) => loadCaseOptions((offset, limit) => testSuitesAPI.getAll(numericProjectId, offset, limit, signal), signal),
+  });
+  const sectionsQuery = useQuery({
+    queryKey: ['requirement-case-sections', numericProjectId],
+    enabled: wantCaseOptions,
+    queryFn: ({ signal }) => loadCaseOptions((offset, limit) => sectionsAPI.getByProject(numericProjectId, offset, limit, signal), signal),
+  });
+  const testSuites = suitesQuery.data ?? [];
+  const sections = sectionsQuery.data ?? [];
+  const aiStatusQuery = useQuery({
+    queryKey: ['requirement-case-ai-status'],
+    enabled: canWrite && aiDialogOpen,
+    queryFn: () => aiManagerAPI.getStatus(),
+  });
+  const aiStatus = aiStatusQuery.data;
+  const useToonPayload = toonPreference ?? aiStatus?.compact_payload_default ?? true;
+  const aiBusy = generatingAI || checkingDuplicates || savingAIDrafts;
+  const aiDraftCount = aiGenerationForm.count ? Number(aiGenerationForm.count) : undefined;
+  const aiDraftCountInvalid = aiDraftCount !== undefined && (!Number.isInteger(aiDraftCount) || aiDraftCount < 1 || aiDraftCount > MAX_AI_DRAFTS);
   const linkedFiltersActive = Boolean(linkedSearchQuery.trim()) || linkedStatusFilter !== 'all' || linkedPriorityFilter !== 'all';
   const allLinkedQuery = useRequirementCasePages(requirementDbId, { linked: true }, true);
   const filteredLinkedQuery = useRequirementCasePages(requirementDbId, {
@@ -418,79 +459,6 @@ function RequirementDetailPage() {
     };
   }, [projectId, requirementId, loadAttempt]);
 
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadAIStatus = async () => {
-      setLoadingAIStatus(true);
-      try {
-        const status = await aiManagerAPI.getStatus();
-        if (isMounted) {
-          setAiStatus(status);
-          // Seed admin defaults: count always, TOON toggle only when the user
-          // has no saved preference (localStorage still overrides).
-          if (typeof status.test_case_default_count === 'number') {
-            setAiGenerationForm((current) => ({ ...current, count: status.test_case_default_count as number }));
-          }
-          try {
-            if (localStorage.getItem(TOON_PAYLOAD_STORAGE_KEY) === null && typeof status.compact_payload_default === 'boolean') {
-              setUseToonPayload(status.compact_payload_default);
-            }
-          } catch {
-            // localStorage unavailable; keep current toggle value.
-          }
-        }
-      } catch (error) {
-        console.error('Failed to load AI status:', error);
-        if (isMounted) setAiStatus({ active_provider: 'openai', available: false, reason: 'active_provider_not_configured' });
-      } finally {
-        if (isMounted) setLoadingAIStatus(false);
-      }
-    };
-
-    loadAIStatus();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadRequirementOptions = async () => {
-      if (!projectId || !requirement?.id) {
-        setTestSuites([]);
-        setSections([]);
-        return;
-      }
-
-      try {
-        const [loadedSuites, loadedSections] = await Promise.all([
-          testSuitesAPI.getAll(Number(projectId), 0, 500),
-          sectionsAPI.getByProject(Number(projectId), 0, 1000),
-        ]);
-        if (!isMounted) return;
-        setTestSuites(loadedSuites || []);
-        setSections(loadedSections || []);
-        setNewTestCaseForm((current) => (
-          current.test_suite_id || !loadedSuites?.[0]?.id
-            ? current
-            : { ...current, test_suite_id: String(loadedSuites[0].id) }
-        ));
-      } catch (error) {
-        console.error('Failed to load requirement test case options:', error);
-        if (!isMounted) return;
-        setTestSuites([]);
-        setSections([]);
-      }
-    };
-
-    loadRequirementOptions();
-    return () => {
-      isMounted = false;
-    };
-  }, [projectId, requirement?.id]);
-
   // Arriving from a watch notification (?compare=1): once the requirement is
   // loaded, bring the version-history diff into view.
   useEffect(() => {
@@ -533,10 +501,19 @@ function RequirementDetailPage() {
   const hasRightSidebarCards = showMetadata || tags.length > 0;
   const shouldShowRightSidebar = showRightSidebar && hasRightSidebarCards;
   const visibleLinkedTestCases = linkedTestCases;
-  const newTestCaseSections = useMemo(() => {
-    if (!newTestCaseForm.test_suite_id) return [];
-    return sections.filter((section) => String(section.test_suite_id) === newTestCaseForm.test_suite_id);
-  }, [newTestCaseForm.test_suite_id, sections]);
+  const newTestCaseSuiteId = newTestCaseForm.test_suite_id || String(testSuites[0]?.id ?? '');
+  const aiSuiteId = aiTarget.suiteId || String(testSuites[0]?.id ?? '');
+  const newTestCaseSections = sections.filter((section) => String(section.test_suite_id) === newTestCaseSuiteId);
+  const aiSections = sections.filter((section) => String(section.test_suite_id) === aiSuiteId);
+  const caseOptionsState = suitesQuery.isLoading ? (
+    <p role="status" className="text-sm text-muted-foreground">{t('loading')}</p>
+  ) : suitesQuery.isError ? (
+    <LoadError message={t('failedToLoadTestSuitesError')} onRetry={() => void suitesQuery.refetch()} />
+  ) : testSuites.length === 0 ? (
+    <EmptyState label={t('noTestSuitesAvailable')} />
+  ) : sectionsQuery.isError ? (
+    <LoadError message={t('failedToLoadSections')} onRetry={() => void sectionsQuery.refetch()} />
+  ) : null;
   const linkScopeSections = useMemo(() => {
     const inSuite = linkScopeSuiteId ? sections.filter((s) => String(s.test_suite_id) === linkScopeSuiteId) : sections;
     const byId = new Map(inSuite.map((s) => [s.id, s]));
@@ -566,7 +543,7 @@ function RequirementDetailPage() {
     const section = sections.find((s) => String(s.id) === value);
     if (section?.test_suite_id) setLinkScopeSuiteId(String(section.test_suite_id));
   };
-  const selectedAIDraftsCount = aiDrafts.filter((draft) => draft.selected !== false && draft.title.trim()).length;
+  const selectedAIDraftsCount = aiDrafts.filter((draft) => draft.selected !== false).length;
   const activeAIDraft = aiDrafts[activeAIDraftIndex];
   const activeDuplicateFinding = dupFindings[activeAIDraftIndex];
   const duplicateCounts = useMemo(() => {
@@ -586,8 +563,6 @@ function RequirementDetailPage() {
         : count
     ), 0)
   ), [aiDrafts, dupFindings]);
-  const creatableSelectedCount = allowDuplicates ? selectedAIDraftsCount : selectedAIDraftsCount - selectedDuplicateCount;
-
   const backPath = projectId
     ? `/projects/${projectId}/requirements?source=requirement-detail`
     : '/projects';
@@ -734,7 +709,9 @@ function RequirementDetailPage() {
 
   const toggleAvailableSelection = (testCaseId: number) => {
     setSelectedAvailableTestCaseIds((current) => (
-      current.includes(testCaseId) ? current.filter((id) => id !== testCaseId) : [...current, testCaseId]
+      current.includes(testCaseId)
+        ? current.filter((id) => id !== testCaseId)
+        : current.length < MAX_CASE_LINK_SELECTION ? [...current, testCaseId] : current
     ));
   };
 
@@ -742,7 +719,7 @@ function RequirementDetailPage() {
     setNewTestCaseForm({
       title: '',
       description: '',
-      test_suite_id: testSuites[0]?.id ? String(testSuites[0].id) : '',
+      test_suite_id: '',
       section_id: 'none',
       priority: 'medium',
       status: 'active',
@@ -751,9 +728,9 @@ function RequirementDetailPage() {
   };
 
   const handleCreateAndLinkTestCase = async () => {
-    if (!canWrite) return;
+    if (!canWrite || creatingTestCase) return;
     if (!requirement) return;
-    if (!newTestCaseForm.title.trim() || !newTestCaseForm.test_suite_id) {
+    if (!newTestCaseForm.title.trim() || !newTestCaseSuiteId) {
       toast({
         title: t('error'),
         description: t('testCaseTitleAndSuiteRequired'),
@@ -768,24 +745,22 @@ function RequirementDetailPage() {
         title: newTestCaseForm.title.trim(),
         description: newTestCaseForm.description.trim() || undefined,
         test_type: 'manual',
-        preconditions: 'No preconditions defined',
-        steps: 'No steps defined',
-        expected_result: newTestCaseForm.expected_result.trim() || 'No expected results defined',
+        expected_result: newTestCaseForm.expected_result.trim() || undefined,
         priority: newTestCaseForm.priority,
         status: newTestCaseForm.status,
         reference: requirement.requirement_id,
-        test_suite_id: Number(newTestCaseForm.test_suite_id),
+        test_suite_id: Number(newTestCaseSuiteId),
         section_id: newTestCaseForm.section_id === 'none' ? undefined : Number(newTestCaseForm.section_id),
       });
       resetCreateForm();
       setCreateDialogOpen(false);
       refreshRequirementLinks();
       toast({ title: t('success'), description: t('testCaseCreatedAndLinked') });
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to create and link test case:', error);
       toast({
         title: t('error'),
-        description: error.response?.data?.detail || t('failedToCreateAndLinkTestCase'),
+        description: getApiErrorMessage(error, t('failedToCreateAndLinkTestCase')),
         variant: 'destructive',
       });
     } finally {
@@ -793,27 +768,16 @@ function RequirementDetailPage() {
     }
   };
 
-  // A draft's similarity verdict is stale once its content changes; drop it so
-  // the badge clears until the next (authoritative) re-check before saving.
-  const clearDuplicateFinding = (index: number) => {
-    setDupFindings((current) => {
-      if (!(index in current)) return current;
-      const next = { ...current };
-      delete next[index];
-      return next;
-    });
-  };
-
   const updateAIDraft = (index: number, updates: Partial<AIDraftTestCase>) => {
-    // Toggling selection does not change content, so keep the finding in that case.
-    const contentChanged = Object.keys(updates).some((key) => key !== 'selected');
+    if (aiBusy) return;
     setAiDrafts((current) => current.map((draft, draftIndex) => (
       draftIndex === index ? { ...draft, ...updates } : draft
     )));
-    if (contentChanged) clearDuplicateFinding(index);
+    if (Object.keys(updates).some((key) => key !== 'selected')) invalidateDuplicateFindings();
   };
 
   const updateAIDraftStep = (draftIndex: number, stepIndex: number, updates: Partial<AIDraftStep>) => {
+    if (aiBusy) return;
     setAiDrafts((current) => current.map((draft, index) => {
       if (index !== draftIndex) return draft;
       return {
@@ -823,12 +787,13 @@ function RequirementDetailPage() {
         )),
       };
     }));
-    clearDuplicateFinding(draftIndex);
+    invalidateDuplicateFindings();
   };
 
   const addAIDraftStep = (draftIndex: number) => {
+    if (aiBusy) return;
     setAiDrafts((current) => current.map((draft, index) => {
-      if (index !== draftIndex) return draft;
+      if (index !== draftIndex || draft.test_steps.length >= MAX_AI_DRAFT_STEPS) return draft;
       return {
         ...draft,
         test_steps: [
@@ -842,20 +807,22 @@ function RequirementDetailPage() {
         ],
       };
     }));
-    clearDuplicateFinding(draftIndex);
+    invalidateDuplicateFindings();
   };
 
   const removeAIDraftStep = (draftIndex: number, stepIndex: number) => {
+    if (aiBusy) return;
     setAiDrafts((current) => current.map((draft, index) => {
       if (index !== draftIndex) return draft;
       return {
         ...draft,
+        steps: '',
         test_steps: (draft.test_steps || [])
           .filter((_, currentStepIndex) => currentStepIndex !== stepIndex)
           .map((step, currentStepIndex) => ({ ...step, step_number: currentStepIndex + 1 })),
       };
     }));
-    clearDuplicateFinding(draftIndex);
+    invalidateDuplicateFindings();
   };
 
   // Target suite / section / scope changes invalidate every verdict because the
@@ -866,16 +833,15 @@ function RequirementDetailPage() {
     setAllowDuplicates(false);
   };
 
-  const buildDuplicatePayloadDrafts = (draftsToCheck: AIDraftTestCase[]) =>
-    draftsToCheck
-      .map((draft, index) => ({ draft, index }))
+  const buildDuplicatePayloadDrafts = (entries: { draft: AIDraftTestCase; index: number }[]) =>
+    entries
       .filter(({ draft }) => draft.title?.trim())
       .map(({ draft, index }) => ({
         index,
         title: draft.title?.trim() || '',
         description: draft.description?.trim() || '',
         preconditions: draft.preconditions?.trim() || '',
-        steps: draft.steps?.trim() || '',
+        steps: draftStepsText(draft),
         expected_result: draft.expected_result?.trim() || '',
         test_steps: (draft.test_steps || [])
           .filter((step) => step.action?.trim() || step.expected_result?.trim())
@@ -884,11 +850,12 @@ function RequirementDetailPage() {
 
   const runDuplicateCheck = async (
     draftsToCheck: AIDraftTestCase[],
-    options: { silent?: boolean } = {},
+    options: { silent?: boolean; selectedOnly?: boolean } = {},
   ): Promise<{ map: Record<number, DuplicateFinding>; result: DuplicateCheckResult | null }> => {
     if (!requirement) return { map: {}, result: null };
-    const suiteId = Number(newTestCaseForm.test_suite_id || testSuites[0]?.id);
-    const payloadDrafts = buildDuplicatePayloadDrafts(draftsToCheck);
+    const suiteId = Number(aiSuiteId);
+    const entries = draftsToCheck.map((draft, index) => ({ draft, index }));
+    const payloadDrafts = buildDuplicatePayloadDrafts(options.selectedOnly ? entries.filter(({ draft }) => draft.selected !== false) : entries);
     if (!suiteId || !payloadDrafts.length) {
       setDupFindings({});
       setDupSummary(null);
@@ -898,7 +865,7 @@ function RequirementDetailPage() {
     try {
       const result: DuplicateCheckResult = await requirementsAPI.checkTestCaseDuplicates(requirement.id, {
         test_suite_id: suiteId,
-        section_id: newTestCaseForm.section_id === 'none' ? undefined : Number(newTestCaseForm.section_id),
+        section_id: aiTarget.sectionId === 'none' ? undefined : Number(aiTarget.sectionId),
         scope: dupScope,
         drafts: payloadDrafts,
       });
@@ -912,25 +879,27 @@ function RequirementDetailPage() {
         existing_truncated: result.existing_truncated,
       });
       return { map, result };
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to check for duplicate test cases:', error);
+      setDupFindings({});
+      setDupSummary(null);
       if (!options.silent) {
         toast({
           title: t('error'),
-          description: error.response?.data?.detail || t('failedToCheckDuplicates'),
+          description: getApiErrorMessage(error, t('failedToCheckDuplicates')),
           variant: 'destructive',
         });
       }
-      return { map: dupFindings, result: null };
+      return { map: {}, result: null };
     } finally {
       setCheckingDuplicates(false);
     }
   };
 
   const handleGenerateRequirementTestCases = async () => {
-    if (!canWrite) return;
+    if (!canWrite || aiBusy || !aiStatus?.available || aiDraftCountInvalid) return;
     if (!requirement) return;
-    if (!testSuites.length) {
+    if (!aiSuiteId) {
       toast({
         title: t('validationError'),
         description: t('targetSuiteRequiredForAIGeneration'),
@@ -939,11 +908,12 @@ function RequirementDetailPage() {
       return;
     }
     setGeneratingAI(true);
+    setAiGenerationError('');
     setAiWarnings([]);
     invalidateDuplicateFindings();
     try {
       const result = await requirementsAPI.generateTestCases(requirement.id, {
-        count: aiGenerationForm.count,
+        count: aiDraftCount,
         instructions: aiGenerationForm.instructions.trim() || undefined,
         payload_format: useToonPayload ? 'toon' : 'text',
       });
@@ -967,38 +937,43 @@ function RequirementDetailPage() {
           variant: 'destructive',
         });
       }
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to generate requirement test cases:', error);
-      toast({
-        title: t('error'),
-        description: error.response?.data?.detail || t('failedToGenerateAITestCases'),
-        variant: 'destructive',
-      });
+      setAiGenerationError(getApiErrorMessage(error, t('failedToGenerateAITestCases')));
     } finally {
       setGeneratingAI(false);
     }
   };
 
   const handleCreateSelectedAIDrafts = async () => {
-    if (!canWrite) return;
+    if (!canWrite || aiBusy) return;
     if (!requirement) return;
     const selectedEntries = aiDrafts
       .map((draft, index) => ({ draft, index }))
-      .filter(({ draft }) => draft.selected !== false && draft.title.trim());
-    if (!selectedEntries.length || !testSuites.length) {
+      .filter(({ draft }) => draft.selected !== false);
+    if (!selectedEntries.length || !aiSuiteId) return;
+    const invalidEntry = selectedEntries.find(({ draft }) => (
+      !draft.title.trim() || draft.test_steps.some((step) => step.expected_result.trim() && !step.action.trim())
+    ));
+    if (invalidEntry) {
+      setActiveAIDraftIndex(invalidEntry.index);
       toast({
         title: t('validationError'),
-        description: t('selectAtLeastOneDraft'),
+        description: invalidEntry.draft.title.trim()
+          ? t('aiDraftStepActionRequired')
+          : t('fieldRequired', { field: t('title') }),
         variant: 'destructive',
       });
       return;
     }
+    const completed = new Set<number>();
     setSavingAIDrafts(true);
     try {
       // Authoritative re-check against the *current* target suite/section right
       // before persisting, so edits or section changes since the last check are
       // honored and we never silently inject a duplicate.
-      const { map: findingMap } = await runDuplicateCheck(aiDrafts, { silent: true });
+      const { map: findingMap, result } = await runDuplicateCheck(aiDrafts, { selectedOnly: true });
+      if (!result) return;
       let entriesToCreate = selectedEntries;
       let skippedDuplicates = 0;
       if (!allowDuplicates) {
@@ -1013,32 +988,30 @@ function RequirementDetailPage() {
         });
         return;
       }
-      for (const { draft } of entriesToCreate) {
+      for (const { draft, index: draftIndex } of entriesToCreate) {
         await requirementsAPI.createAndLinkTestCase(requirement.id, {
           title: draft.title.trim(),
           description: draft.description?.trim() || undefined,
-          test_type: draft.test_type || 'manual',
-          preconditions: draft.preconditions?.trim() || 'No preconditions defined',
-          steps: draft.steps?.trim() || 'No steps defined',
-          expected_result: draft.expected_result?.trim() || 'No expected results defined',
+          test_type: draft.test_type.trim() || 'manual',
+          preconditions: draft.preconditions?.trim() || undefined,
+          steps: draftStepsText(draft) || undefined,
+          expected_result: draft.expected_result?.trim() || undefined,
           priority: draft.priority || 'medium',
           status: 'active',
           reference: requirement.requirement_id,
-          tags: draft.tags?.trim() || undefined,
-          test_suite_id: Number(newTestCaseForm.test_suite_id || testSuites[0].id),
-          section_id: newTestCaseForm.section_id === 'none' ? undefined : Number(newTestCaseForm.section_id),
-          test_steps: (draft.test_steps || []).map((step, index) => ({
+          tags: draft.tags.split(',').map((tag) => tag.trim()).filter(Boolean),
+          test_suite_id: Number(aiSuiteId),
+          section_id: aiTarget.sectionId === 'none' ? undefined : Number(aiTarget.sectionId),
+          test_steps: draft.test_steps.filter((step) => step.action.trim()).map((step, index) => ({
             step_number: index + 1,
-            action: step.action,
-            expected_result: step.expected_result,
+            action: step.action.trim(),
+            expected_result: step.expected_result.trim(),
             step_type: step.step_type || 'manual',
           })),
         });
+        completed.add(draftIndex);
       }
-      setAiDialogOpen(false);
-      setAiDrafts([]);
-      invalidateDuplicateFindings();
-      refreshRequirementLinks();
+      if (completed.size === aiDrafts.length) setAiDialogOpen(false);
       if (skippedDuplicates > 0) {
         toast({
           title: t('success'),
@@ -1047,14 +1020,20 @@ function RequirementDetailPage() {
       } else {
         toast({ title: t('success'), description: t('aiDraftsCreatedAndLinked', { count: entriesToCreate.length }) });
       }
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to create AI test case drafts:', error);
+      const failure = getApiErrorMessage(error, t('failedToCreateAndLinkTestCase'));
       toast({
         title: t('error'),
-        description: error.response?.data?.detail || t('failedToCreateAndLinkTestCase'),
+        description: completed.size ? t('aiDraftsPartiallyCreated', { count: completed.size, error: failure }) : failure,
         variant: 'destructive',
       });
     } finally {
+      if (completed.size) {
+        setAiDrafts((current) => current.filter((_, index) => !completed.has(index)));
+        invalidateDuplicateFindings();
+        refreshRequirementLinks();
+      }
       setSavingAIDrafts(false);
     }
   };
@@ -1581,21 +1560,24 @@ function RequirementDetailPage() {
           )}
         </div>
 
-        <Dialog open={aiDialogOpen} onOpenChange={setAiDialogOpen}>
+        <Dialog open={aiDialogOpen} onOpenChange={(open) => { if (!aiBusy) setAiDialogOpen(open); }}>
           <DialogContent isRTL={isRTL} className="max-w-6xl">
             <DialogHeader>
               <DialogTitle>{t('generateTestCases')}</DialogTitle>
               <DialogDescription>{t('aiRequirementGenerationDesc')}</DialogDescription>
             </DialogHeader>
-            <div className="-mx-1 max-h-[70vh] space-y-5 overflow-y-auto px-1 py-2">
+            <fieldset disabled={aiBusy} aria-busy={aiBusy} className="-mx-1 min-w-0 max-h-[70vh] space-y-5 overflow-y-auto border-0 px-1 py-2">
               <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                 {t('aiDraftReviewRequired')}
               </div>
-              {loadingAIStatus ? (
+              {caseOptionsState}
+              {aiStatusQuery.isLoading ? (
                 <div className="flex items-center gap-2 rounded-md border border-slate-200 p-3 text-sm text-slate-600 dark:border-slate-800 dark:text-slate-300">
                   <Loader2 className="h-4 w-4 animate-spin" />
                   {t('loading')}
                 </div>
+              ) : aiStatusQuery.isError ? (
+                <LoadError message={t('failedToLoadAIManager')} onRetry={() => void aiStatusQuery.refetch()} />
               ) : aiStatus && !aiStatus.available ? (
                 <div className="flex flex-col gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between">
                   <span className="flex items-center gap-2">
@@ -1606,13 +1588,8 @@ function RequirementDetailPage() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setLoadingAIStatus(true);
-                      aiManagerAPI.getStatus()
-                        .then(setAiStatus)
-                        .catch((error) => console.error('Failed to refresh AI status:', error))
-                        .finally(() => setLoadingAIStatus(false));
-                    }}
+                    onClick={() => void aiStatusQuery.refetch()}
+                    disabled={aiStatusQuery.isFetching}
                   >
                     {t('retry')}
                   </Button>
@@ -1620,21 +1597,27 @@ function RequirementDetailPage() {
               ) : null}
               <div className="grid gap-3 md:grid-cols-[120px_minmax(0,1fr)]">
                 <div className="space-y-2">
-                  <Label>{t('count')}</Label>
+                  <Label htmlFor="requirement-ai-count">{t('count')}</Label>
                   <Input
+                    id="requirement-ai-count"
                     type="number"
                     min={1}
-                    max={10}
+                    max={MAX_AI_DRAFTS}
+                    step={1}
+                    placeholder={aiStatus?.test_case_default_count?.toString()}
+                    aria-invalid={aiDraftCountInvalid}
                     value={aiGenerationForm.count}
                     onChange={(event) => setAiGenerationForm((current) => ({
                       ...current,
-                      count: Math.min(10, Math.max(1, Number(event.target.value) || 5)),
+                      count: event.target.value,
                     }))}
                   />
+                  {aiDraftCountInvalid && <p className="text-xs text-destructive">{t('requirementAIDraftCountRange', { max: MAX_AI_DRAFTS })}</p>}
                 </div>
                 <div className="space-y-2">
-                  <Label>{t('additionalInstructions')}</Label>
+                  <Label htmlFor="requirement-ai-instructions">{t('additionalInstructions')}</Label>
                   <Input
+                    id="requirement-ai-instructions"
                     value={aiGenerationForm.instructions}
                     onChange={(event) => setAiGenerationForm((current) => ({ ...current, instructions: event.target.value }))}
                     placeholder={t('aiInstructionsPlaceholder')}
@@ -1661,7 +1644,7 @@ function RequirementDetailPage() {
                   id="toon-payload"
                   checked={useToonPayload}
                   onCheckedChange={(checked) => {
-                    setUseToonPayload(checked);
+                    setToonPreference(checked);
                     try {
                       localStorage.setItem(TOON_PAYLOAD_STORAGE_KEY, String(checked));
                     } catch {
@@ -1672,15 +1655,15 @@ function RequirementDetailPage() {
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label>{t('targetSuite')}</Label>
+                  <Label htmlFor="requirement-ai-suite">{t('targetSuite')}</Label>
                   <Select
-                    value={newTestCaseForm.test_suite_id}
+                    value={aiSuiteId}
                     onValueChange={(value) => {
-                      setNewTestCaseForm((current) => ({ ...current, test_suite_id: value, section_id: 'none' }));
+                      setAiTarget({ suiteId: value, sectionId: 'none' });
                       invalidateDuplicateFindings();
                     }}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="requirement-ai-suite">
                       <SelectValue placeholder={t('selectTestSuite')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -1689,27 +1672,27 @@ function RequirementDetailPage() {
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label>{t('targetSection')}</Label>
+                  <Label htmlFor="requirement-ai-section">{t('targetSection')}</Label>
                   <Select
-                    value={newTestCaseForm.section_id}
+                    value={aiTarget.sectionId}
                     onValueChange={(value) => {
-                      setNewTestCaseForm((current) => ({ ...current, section_id: value }));
+                      setAiTarget((current) => ({ ...current, sectionId: value }));
                       invalidateDuplicateFindings();
                     }}
-                    disabled={!newTestCaseForm.test_suite_id}
+                    disabled={!aiSuiteId || sectionsQuery.isLoading}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="requirement-ai-section">
                       <SelectValue placeholder={t('section')} />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">{t('noSection')}</SelectItem>
-                      {newTestCaseSections.map((section) => <SelectItem key={section.id} value={String(section.id)}>{section.name}</SelectItem>)}
+                      {aiSections.map((section) => <SelectItem key={section.id} value={String(section.id)}>{section.name}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button type="button" onClick={handleGenerateRequirementTestCases} disabled={generatingAI || !testSuites.length || loadingAIStatus || aiStatus?.available === false || !canWrite}>
+                <Button type="button" onClick={handleGenerateRequirementTestCases} disabled={aiBusy || !aiSuiteId || !aiStatus?.available || aiDraftCountInvalid || !canWrite}>
                   {generatingAI ? <Loader2 className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4 animate-spin`} /> : <Wand2 className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />}
                   {generatingAI ? t('generating') : t('generateDrafts')}
                 </Button>
@@ -1738,6 +1721,9 @@ function RequirementDetailPage() {
                   </>
                 )}
               </div>
+              {aiGenerationError && (
+                <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{aiGenerationError}</p>
+              )}
               {aiDrafts.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-slate-950">
                   <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
@@ -1790,6 +1776,7 @@ function RequirementDetailPage() {
                           className={`flex gap-2 border-b border-slate-100 p-3 last:border-b-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-950 ${activeAIDraftIndex === draftIndex ? 'bg-blue-50 dark:bg-blue-950/30' : ''}`}
                         >
                           <Checkbox
+                            aria-label={t('selectAIDraft', { title: draft.title || t('untitled') })}
                             checked={draft.selected !== false}
                             onCheckedChange={(checked) => updateAIDraft(draftIndex, { selected: checked === true })}
                           />
@@ -1916,14 +1903,21 @@ function RequirementDetailPage() {
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-3">
                         <Label>{t('testSteps')}</Label>
-                        <Button type="button" variant="outline" size="sm" onClick={() => addAIDraftStep(activeAIDraftIndex)}>
+                        <Button type="button" variant="outline" size="sm" disabled={activeAIDraft.test_steps.length >= MAX_AI_DRAFT_STEPS} onClick={() => addAIDraftStep(activeAIDraftIndex)}>
                           <Plus className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
                           {t('addStep')}
                         </Button>
                       </div>
                       <div className="space-y-2">
                         {(activeAIDraft.test_steps || []).length === 0 ? (
-                          <EmptyState label={t('noTestSteps')} />
+                          <Textarea
+                            aria-label={t('testSteps')}
+                            placeholder={t('noTestSteps')}
+                            value={activeAIDraft.steps}
+                            onChange={(event) => updateAIDraft(activeAIDraftIndex, { steps: event.target.value })}
+                            rows={3}
+                            maxLength={8000}
+                          />
                         ) : (
                           (activeAIDraft.test_steps || []).map((step, stepIndex) => (
                             <div key={stepIndex} className="grid gap-2 rounded-md bg-slate-50 p-3 dark:bg-slate-900 lg:grid-cols-[32px_minmax(0,1fr)_minmax(0,1fr)_40px]">
@@ -1943,20 +1937,15 @@ function RequirementDetailPage() {
                   </div>
                 </div>
               )}
-            </div>
+            </fieldset>
             <DialogFooter className="sm:items-center">
-              {selectedDuplicateCount > 0 && !allowDuplicates && (
-                <span className="text-xs text-amber-700 dark:text-amber-300">
-                  {t('duplicatesWillBeSkipped', { count: selectedDuplicateCount })}
-                </span>
-              )}
-              <Button type="button" variant="outline" onClick={() => setAiDialogOpen(false)}>{t('cancel')}</Button>
+              <Button type="button" variant="outline" disabled={aiBusy} onClick={() => setAiDialogOpen(false)}>{t('cancel')}</Button>
               <Button
                 type="button"
                 onClick={handleCreateSelectedAIDrafts}
-                disabled={savingAIDrafts || checkingDuplicates || creatableSelectedCount === 0 || !testSuites.length}
+                disabled={aiBusy || selectedAIDraftsCount === 0 || !aiSuiteId || !canWrite}
               >
-                {savingAIDrafts ? t('saving') : t('createSelectedDraftsCount', { count: creatableSelectedCount })}
+                {savingAIDrafts ? t('saving') : t('createSelectedDraftsCount', { count: selectedAIDraftsCount })}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -1981,6 +1970,7 @@ function RequirementDetailPage() {
               <DialogDescription>{t('searchTestCasesToLink')}</DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-2">
+              {caseOptionsState}
               {testSuites.length > 0 && (
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="space-y-1.5">
@@ -2043,7 +2033,7 @@ function RequirementDetailPage() {
                   {availableTestCases.map((testCase) => (
                     <label key={testCase.id} className="flex min-w-0 cursor-pointer items-start gap-3 border-b border-slate-100 p-3 text-sm last:border-b-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-950/50">
                       <Checkbox
-                        disabled={bulkUpdating}
+                        disabled={bulkUpdating || (selectedAvailableTestCaseIds.length >= MAX_CASE_LINK_SELECTION && !selectedAvailableTestCaseIds.includes(testCase.id))}
                         checked={selectedAvailableTestCaseIds.includes(testCase.id)}
                         onCheckedChange={() => toggleAvailableSelection(testCase.id)}
                       />
@@ -2092,12 +2082,12 @@ function RequirementDetailPage() {
           </DialogContent>
         </Dialog>
 
-        <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
+        <Dialog open={createDialogOpen} onOpenChange={(open) => { if (!creatingTestCase) setCreateDialogOpen(open); }}>
           <DialogContent
             isRTL={isRTL}
             className="max-w-2xl"
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && !creatingTestCase && testSuites.length > 0) {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && !creatingTestCase && newTestCaseSuiteId) {
                 e.preventDefault();
                 void handleCreateAndLinkTestCase();
               }
@@ -2107,7 +2097,8 @@ function RequirementDetailPage() {
               <DialogTitle>{t('createAndLinkTestCase')}</DialogTitle>
               <DialogDescription>{t('createAndLinkTestCaseDesc')}</DialogDescription>
             </DialogHeader>
-            <div className="grid gap-4 py-2">
+            <fieldset disabled={creatingTestCase} className="grid min-w-0 max-h-[65vh] gap-4 overflow-y-auto border-0 px-1 py-2">
+              {caseOptionsState}
               <div className="space-y-2">
                 <Label htmlFor="new-test-case-title">{t('title')}</Label>
                 <Input
@@ -2115,16 +2106,17 @@ function RequirementDetailPage() {
                   value={newTestCaseForm.title}
                   onChange={(event) => setNewTestCaseForm((current) => ({ ...current, title: event.target.value }))}
                   placeholder={t('testCaseTitlePlaceholder')}
+                  maxLength={255}
                 />
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label>{t('suite')}</Label>
+                  <Label htmlFor="new-test-case-suite">{t('suite')}</Label>
                   <Select
-                    value={newTestCaseForm.test_suite_id}
+                    value={newTestCaseSuiteId}
                     onValueChange={(value) => setNewTestCaseForm((current) => ({ ...current, test_suite_id: value, section_id: 'none' }))}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="new-test-case-suite">
                       <SelectValue placeholder={t('selectTestSuite')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -2133,13 +2125,13 @@ function RequirementDetailPage() {
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label>{t('section')}</Label>
+                  <Label htmlFor="new-test-case-section">{t('section')}</Label>
                   <Select
                     value={newTestCaseForm.section_id}
                     onValueChange={(value) => setNewTestCaseForm((current) => ({ ...current, section_id: value }))}
-                    disabled={!newTestCaseForm.test_suite_id}
+                    disabled={!newTestCaseSuiteId || sectionsQuery.isLoading}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger id="new-test-case-section">
                       <SelectValue placeholder={t('section')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -2191,10 +2183,10 @@ function RequirementDetailPage() {
                   rows={3}
                 />
               </div>
-            </div>
+            </fieldset>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setCreateDialogOpen(false)}>{t('cancel')}</Button>
-              <Button type="button" onClick={handleCreateAndLinkTestCase} disabled={creatingTestCase || !testSuites.length || !canWrite}>
+              <Button type="button" variant="outline" onClick={() => setCreateDialogOpen(false)} disabled={creatingTestCase}>{t('cancel')}</Button>
+              <Button type="button" onClick={handleCreateAndLinkTestCase} disabled={creatingTestCase || !newTestCaseSuiteId || !newTestCaseForm.title.trim() || !canWrite}>
                 {creatingTestCase ? t('saving') : t('createAndLinkTestCase')}
               </Button>
             </DialogFooter>

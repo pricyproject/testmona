@@ -1,5 +1,6 @@
 import { Project, TestSuite, TestCase, TestRun, TestResult, User, TestRunStatistics, CustomFieldDefinition, CustomFieldValue, TestCaseWithCustomFields, JiraIntegration, JiraIssue, Notification, AuditTrail, AuditTrailList, AuditTrailFilters, ActivitySummary, EntityHistory, Requirement, RequirementCreate, RequirementUpdate, RequirementCoverageList, RequirementVersion, RequirementComment, RequirementFolder, Milestone, MilestoneCreate, MilestoneUpdate, MilestoneStats, SharedStep, SharedStepCreate, SharedStepUpdate, TestAssetDebtDetectionResult, TestAssetHealthSummary, TestDebtBulkResolveResult, TestDebtItem, TestDebtAction, TestDebtSeverity, TestDebtType, DocSpace, DocSpaceCreate, DocFolder, Doc, DocListItem, DocCreate, DocUpdate, DocVersion, DocRequirementLink, DocConvertRequest, DocConvertPreview, DocConvertResult, DocConvertEnhanceRequest, DocConvertEnhanceResult, DocShareInfo, DocShareScope, DocShareGrantCreate, DocShareAuditEntry, DocPublicView, DocStats, DocStatsOverview, DocRelatedLink, DocSuggestion, DocFacets, DocListPage, DocFeedback, DocFeedbackSummary, DocFeedbackType, DocDuplicateCandidate, DocMergeResult, DocImpactRequest, DocImpactAnalysis, ReleaseNotesGenerateRequest, ReleaseNotesPreview, ReleaseNote, ReleaseNoteListItem, ReleaseNoteCreate, ReleaseNoteUpdate, ReleaseNoteStatus } from "@/types";
 import { api, resolveProjectSeq, seqAPI, getApiErrorMessage } from "./client";
+import type { TestCaseSection } from "@/types";
 
 // Projects API
 type ProjectStatusFilter = 'active' | 'inactive' | 'archived';
@@ -153,13 +154,13 @@ export const sectionsAPI = {
     }>(`/projects/${projectId}/sections/hierarchy`, { signal });
     return response.data;
   },
-  getByProject: async (projectId: number, skip = 0, limit = 500) => {
+  getByProject: async (projectId: number, skip = 0, limit = 500, signal?: AbortSignal): Promise<TestCaseSection[]> => {
     const params = new URLSearchParams({
       project_id: projectId.toString(),
       skip: skip.toString(),
       limit: limit.toString(),
     });
-    const response = await api.get(`/sections/?${params}`);
+    const response = await api.get(`/sections/?${params}`, { signal });
     return response.data;
   },
   getSectionDetails: async (sectionId: number) => {
