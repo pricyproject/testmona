@@ -386,6 +386,8 @@ export const en = {
   runDescriptionLabel: 'Description',
   enterRunDescription: 'Enter test run description (optional)',
   schedulingAssignment: 'Scheduling & Assignment',
+  testRunAssignment: 'Assignment & Duration',
+  invalidEstimatedDuration: 'Enter a non-negative whole number of minutes.',
   scheduledDate: 'Scheduled Date',
   assignedToLabel: 'Assigned To',
   selectAssignee: 'Select assignee',

@@ -147,7 +147,7 @@ export interface TestRunFilters {
 }
 
 export const testRunsAPI = {
-  getAll: async (projectId?: number, skip = 0, limit = 100, filters: TestRunFilters = {}) => {
+  getAll: async (projectId?: number, skip = 0, limit = 100, filters: TestRunFilters = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams({ skip: skip.toString(), limit: limit.toString() });
     if (projectId) params.append('project_id', projectId.toString());
     if (filters.search?.trim()) params.append('search', filters.search.trim());
@@ -157,8 +157,19 @@ export const testRunsAPI = {
     if (filters.test_plan_id) params.append('test_plan_id', filters.test_plan_id.toString());
     if (filters.milestone_id) params.append('milestone_id', filters.milestone_id.toString());
     if (filters.environment_id) params.append('environment_id', filters.environment_id.toString());
-    const response = await api.get(`/test-runs?${params}`);
+    const response = await api.get(`/test-runs?${params}`, { signal });
     return response.data;
+  },
+  getAllPages: async (projectId: number, filters: TestRunFilters, signal?: AbortSignal): Promise<TestRun[]> => {
+    const pageSize = 500;
+    const runs = new Map<number, TestRun>();
+    for (let skip = 0; ; skip += pageSize) {
+      const page: TestRun[] = await testRunsAPI.getAll(projectId, skip, pageSize, filters, signal);
+      const previousSize = runs.size;
+      page.forEach((run) => runs.set(run.id, run));
+      if (page.length < pageSize) return Array.from(runs.values());
+      if (runs.size === previousSize) throw new Error('Test run pagination did not advance');
+    }
   },
   getById: async (id: number) => {
     const response = await api.get(`/test-runs/${id}`);

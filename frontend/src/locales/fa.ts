@@ -359,6 +359,8 @@ export const fa = {
     runDescriptionLabel: 'توضیحات',
     enterRunDescription: 'توضیحات اجرای تست را وارد کنید (اختیاری)',
     schedulingAssignment: 'زمان‌بندی و تخصیص',
+    testRunAssignment: 'تخصیص و مدت',
+    invalidEstimatedDuration: 'مدت را به دقیقه و به صورت عدد صحیح نامنفی وارد کنید.',
     scheduledDate: 'تاریخ زمان‌بندی شده',
     assignedToLabel: 'تخصیص به',
     selectAssignee: 'انتخاب گیرنده',

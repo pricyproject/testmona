@@ -51,7 +51,6 @@ import { TestRun, TestCase } from '@/types';
 import { entityKey } from '@/lib/utils';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
-import { usePermissions } from '@/hooks/usePermissions';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { useAuthStore } from '@/stores/authStore';
 import { useToast } from '@/hooks/use-toast';
@@ -89,22 +88,24 @@ interface PriorityOption {
 }
 
 export function TestRuns() {
+  const { projectId } = useParams();
+  return <ProjectTestRuns key={projectId} />;
+}
+
+function ProjectTestRuns() {
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { t, isRTL } = useTranslation();
   const { formatDateTime: fmtDateTime } = useDateFormat();
-  const { canWrite } = usePermissions();
   const { user: currentUser } = useAuthStore();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [runName, setRunName] = useState('');
   const [runDescription, setRunDescription] = useState('');
-  const [scheduledDate, setScheduledDate] = useState('');
   const [environment, setEnvironment] = useState('');
   const [assignedTo, setAssignedTo] = useState('');
   const [estimatedDuration, setEstimatedDuration] = useState('');
   const [priority, setPriority] = useState('');
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const runNameInputRef = useRef<HTMLInputElement>(null);
@@ -115,8 +116,6 @@ export function TestRuns() {
   const [users, setUsers] = useState<User[]>([]);
   const [environments, setEnvironments] = useState<any[]>([]);
   const [selectedTestCases, setSelectedTestCases] = useState<number[]>([]);
-  const [selectedTestSuites, setSelectedTestSuites] = useState<number[]>([]);
-  const [selectedSections, setSelectedSections] = useState<number[]>([]);
   const [planScope, setPlanScope] = useState<TestPlanTestCaseScope | null>(null);
   const [isPlanScopeLoading, setIsPlanScopeLoading] = useState(false);
   const [planScopeError, setPlanScopeError] = useState<string | null>(null);
@@ -131,11 +130,23 @@ export function TestRuns() {
   const [itemsPerPage, setItemsPerPage] = useState(6);
   const [isLoading, setIsLoading] = useState(true);
   const [isCreating, setIsCreating] = useState(false);
+  const createInFlight = useRef(false);
+  const mountedRef = useRef(false);
   const [isPrioritiesLoading, setIsPrioritiesLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [catalogueError, setCatalogueError] = useState<string | null>(null);
+  const [catalogueLoading, setCatalogueLoading] = useState(false);
+  const [catalogueAttempt, setCatalogueAttempt] = useState(0);
+  const [listAttempt, setListAttempt] = useState(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   
   // Validate projectId from URL params
-  const currentProjectId = projectId ? parseInt(projectId) : null;
+  const currentProjectId = parsePositiveQueryNumber(projectId ?? null) ?? null;
   // `plan_id` is the shared contract name; keep `test_plan_id` as a legacy alias
   // for links created before the contract was documented.
   const linkedTestPlanId = parsePositiveQueryNumber(searchParams.get('plan_id') ?? searchParams.get('test_plan_id'));
@@ -144,7 +155,6 @@ export function TestRuns() {
   const linkedEnvironmentId = parsePositiveQueryNumber(
     searchParams.get('environment_id') || searchParams.get('environment')
   );
-  const createFromQueryHandled = useRef(false);
 
   const { canWrite: projectCanWrite, canDelete: projectCanDelete } = useProjectPermissions(currentProjectId);
   const { toast } = useToast();
@@ -162,7 +172,7 @@ export function TestRuns() {
     statusFilter !== 'all' ||
     priorityFilter !== 'all' ||
     assigneeFilter !== 'all' ||
-    Boolean(linkedEnvironmentId);
+    Boolean(linkedEnvironmentId || linkedTestPlanId || linkedMilestoneId);
   const paginatedTestRuns = useMemo(() => {
     const startIndex = (currentPage - 1) * itemsPerPage;
     return testRuns.slice(startIndex, startIndex + itemsPerPage);
@@ -293,14 +303,14 @@ export function TestRuns() {
     setPriorityFilter('all');
     setAssigneeFilter('all');
     setCurrentPage(1);
-    if (linkedEnvironmentId && currentProjectId) {
+    if ((linkedEnvironmentId || linkedTestPlanId || linkedMilestoneId) && currentProjectId) {
       navigate(`/projects/${currentProjectId}/test-runs`, { replace: true });
     }
   };
 
   useEffect(() => {
-    setCurrentPage(1);
-  }, [testRuns.length, itemsPerPage]);
+    setCurrentPage((page) => Math.min(page, totalPages));
+  }, [totalPages]);
 
   useEffect(() => {
     const loadPriorityOptions = async () => {
@@ -356,8 +366,7 @@ export function TestRuns() {
   }, [isCreateDialogOpen]);
 
   useEffect(() => {
-    if (!createFromQuery || createFromQueryHandled.current) return;
-    createFromQueryHandled.current = true;
+    if (!createFromQuery || !projectCanWrite) return;
     setIsCreateDialogOpen(true);
     // Pre-select environment if provided in URL
     if (linkedEnvironmentId) {
@@ -368,7 +377,7 @@ export function TestRuns() {
       next.delete('create');
       return next;
     }, { replace: true });
-  }, [createFromQuery, linkedEnvironmentId, setSearchParams]);
+  }, [createFromQuery, linkedEnvironmentId, projectCanWrite, setSearchParams]);
 
   useEffect(() => {
     // A different plan means a different scope can be applied on next open.
@@ -388,6 +397,7 @@ export function TestRuns() {
     }
 
     setIsPlanScopeLoading(true);
+    setPlanScope(null);
     setPlanScopeError(null);
     testPlansAPI.getAllTestCaseScope(linkedTestPlanId)
       .then((scope) => {
@@ -414,135 +424,153 @@ export function TestRuns() {
       planScopeAppliedRef.current = false;
       return;
     }
-    if (!linkedTestPlanId || !planScope || planScopeAppliedRef.current) return;
+    if (!linkedTestPlanId || !planScope || isPlanScopeLoading || planScopeAppliedRef.current) return;
 
     planScopeAppliedRef.current = true;
     setSelectedTestCases(planScope.items.map((testCase) => testCase.id));
-    setSelectedTestSuites([]);
-    setSelectedSections([]);
-  }, [isCreateDialogOpen, linkedTestPlanId, planScope]);
+  }, [isCreateDialogOpen, linkedTestPlanId, planScope, isPlanScopeLoading]);
 
-  // Track unsaved changes
-  useEffect(() => {
-    setHasUnsavedChanges(
-      runName.trim() !== '' || 
-      runDescription.trim() !== '' || 
-      scheduledDate !== '' || 
-      environment !== '' || 
-      assignedTo !== '' || 
-      estimatedDuration !== '' ||
-      priority !== defaultPriorityValue ||
-      selectedTestCases.length > 0 ||
-      selectedTestSuites.length > 0 ||
-      selectedSections.length > 0
-    );
-  }, [runName, runDescription, scheduledDate, environment, assignedTo, estimatedDuration, priority, defaultPriorityValue, selectedTestCases, selectedTestSuites, selectedSections]);
+  const scopeIds = planScope?.items.map((testCase) => testCase.id) ?? [];
+  const hasUnsavedChanges = Boolean(
+    runName.trim() || runDescription.trim() || assignedTo || estimatedDuration ||
+    environment !== (linkedEnvironmentId?.toString() ?? '') || priority !== defaultPriorityValue ||
+    selectedTestCases.length !== scopeIds.length || scopeIds.some((caseId) => !selectedTestCases.includes(caseId))
+  );
 
   useEffect(() => {
-    // Validate projectId is a valid positive integer
-    if (!currentProjectId || isNaN(currentProjectId) || currentProjectId <= 0) {
-      setError('Invalid Project ID');
+    if (!currentProjectId) {
+      setError(t('invalidProjectId'));
       setIsLoading(false);
       return;
     }
-    const timeoutId = window.setTimeout(() => {
-      loadData();
-    }, 250);
-
-    return () => window.clearTimeout(timeoutId);
-  }, [projectId, testRunSearchQuery, statusFilter, priorityFilter, assigneeFilter, linkedTestPlanId, linkedMilestoneId, linkedEnvironmentId]);
-
-  const loadData = async () => {
-    if (!currentProjectId || isNaN(currentProjectId) || currentProjectId <= 0) return;
-    
-    try {
-      setIsLoading(true);
-      setError(null);
-      const selectedAssigneeId = assigneeFilter !== 'all' ? parseInt(assigneeFilter, 10) : undefined;
-      const [testRunsData, testCasesData, testSuitesData, usersData, sectionsData, environmentsData] = await Promise.all([
-        testRunsAPI.getAll(currentProjectId, 0, 500, {
-          search: testRunSearchQuery,
+    const controller = new AbortController();
+    setIsLoading(true);
+    setError(null);
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const runs = await testRunsAPI.getAllPages(currentProjectId, {
+          search: testRunSearchQuery.trim(),
           status: statusFilter,
           priority: priorityFilter,
-          assigned_to: Number.isInteger(selectedAssigneeId) ? selectedAssigneeId : undefined,
+          assigned_to: parsePositiveQueryNumber(assigneeFilter),
           test_plan_id: linkedTestPlanId,
           milestone_id: linkedMilestoneId,
           environment_id: linkedEnvironmentId,
-        }).catch(err => {
-          if (err.response?.status === 404) {
-            setError('Project not found');
-            return [];
-          }
-          throw err;
-        }),
-        testCasesAPI.getAll(currentProjectId, undefined, undefined, 'id', 'asc', 0, 500).catch(() => []),
-        testSuitesAPI.getAll(currentProjectId).catch(() => []),
-        usersAPI.getAll().catch(() => []),
-        sectionsAPI.getByProject(currentProjectId).catch(() => []),
-        environmentsAPI.getAll(currentProjectId).catch(() => []),
-      ]);
-      setTestRuns(testRunsData);
-      setTestCases(testCasesData);
-      setTestSuites(testSuitesData);
-      setUsers(usersData);
-      setSections(sectionsData);
-      setEnvironments(environmentsData);
-    } catch (err) {
-      console.error('Failed to load data:', err);
-      setError('Failed to load test runs');
-    } finally {
-      setIsLoading(false);
-    }
+        }, controller.signal);
+        if (!controller.signal.aborted) setTestRuns(runs);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.error('Failed to load test runs:', err);
+        setError(getApiErrorMessage(err, t('failedToLoadData')));
+      } finally {
+        if (!controller.signal.aborted) setIsLoading(false);
+      }
+    }, 250);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeoutId);
+    };
+  }, [currentProjectId, testRunSearchQuery, statusFilter, priorityFilter, assigneeFilter, linkedTestPlanId, linkedMilestoneId, linkedEnvironmentId, listAttempt, t]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [testRunSearchQuery, statusFilter, priorityFilter, assigneeFilter, linkedTestPlanId, linkedMilestoneId, linkedEnvironmentId, itemsPerPage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    usersAPI.getAll().then((rows) => {
+      if (!cancelled) setUsers(rows);
+    }).catch((err: unknown) => console.warn('Failed to load test run assignees:', err));
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!currentProjectId || !isCreateDialogOpen) return;
+    const controller = new AbortController();
+    setCatalogueLoading(true);
+    setCatalogueError(null);
+    Promise.all([
+      testCasesAPI.getAllPages(currentProjectId, { maxPages: Infinity, signal: controller.signal }),
+      testSuitesAPI.getAll(currentProjectId),
+      sectionsAPI.getByProject(currentProjectId),
+      environmentsAPI.getAll(currentProjectId),
+    ]).then(([cases, suites, sectionRows, environmentRows]) => {
+      if (controller.signal.aborted) return;
+      setTestCases(cases);
+      setTestSuites(suites);
+      setSections(sectionRows);
+      setEnvironments(environmentRows);
+    }).catch((err: unknown) => {
+      if (controller.signal.aborted) return;
+      console.error('Failed to load the run case catalogue:', err);
+      setCatalogueError(getApiErrorMessage(err, t('failedToLoadTestCasesForSelection')));
+    }).finally(() => {
+      if (!controller.signal.aborted) setCatalogueLoading(false);
+    });
+    return () => controller.abort();
+  }, [currentProjectId, isCreateDialogOpen, catalogueAttempt, t]);
+
+  const resetCreateForm = () => {
+    setRunName('');
+    setRunDescription('');
+    setEnvironment(linkedEnvironmentId?.toString() ?? '');
+    setAssignedTo('');
+    setEstimatedDuration('');
+    setPriority(defaultPriorityValue);
+    setSelectedTestCases([]);
+    setSearchQuery('');
+    setExpandedSections(new Set());
+    setTouchedFields({});
+    setCreateError(null);
   };
 
   const handleCreateTestRun = async () => {
-    if (!runName.trim() || selectedTestCases.length === 0) {
-      setError(t('pleaseEnterRunNameAndSelectCases'));
+    if (!projectCanWrite || !currentProjectId || createInFlight.current || showUnsavedDialog ||
+      catalogueLoading || catalogueError || isPlanScopeLoading || isPrioritiesLoading) return;
+    const name = runName.trim();
+    if (!name || selectedTestCases.length === 0) {
+      setCreateError(t('pleaseEnterRunNameAndSelectCases'));
+      return;
+    }
+    const duration = estimatedDuration === '' ? undefined : Number(estimatedDuration);
+    if (duration !== undefined && (!Number.isSafeInteger(duration) || duration < 0)) {
+      setCreateError(t('invalidEstimatedDuration'));
       return;
     }
 
+    createInFlight.current = true;
     try {
       setIsCreating(true);
-      setError(null);
+      setCreateError(null);
       
       const newTestRun = await testRunsAPI.create({
-        name: runName,
+        name,
         description: runDescription || undefined,
         project_id: currentProjectId,
         test_plan_id: linkedTestPlanId,
         milestone_id: linkedMilestoneId,
         status: 'pending',
         environment_id: environment ? parseInt(environment) : undefined,
-        scheduled_date: scheduledDate || undefined,
         assigned_to: getSelectedAssigneeId(),
-        estimated_duration: estimatedDuration ? parseInt(estimatedDuration) : undefined,
+        estimated_duration: duration,
         priority: priority || undefined,
         // The API seeds one not-started result per case, so the run snapshots
         // the selected (or plan-preselected) scope atomically.
         test_case_ids: selectedTestCases,
       });
 
-      setTestRuns([newTestRun, ...testRuns]);
-      // Reset form
-      setRunName('');
-      setRunDescription('');
-      setScheduledDate('');
-      setEnvironment('');
-      setAssignedTo('');
-      setEstimatedDuration('');
-      setPriority(defaultPriorityValue);
-      setSelectedTestCases([]);
-      setSelectedTestSuites([]);
-      setSelectedSections([]);
-      setHasUnsavedChanges(false);
+      if (!mountedRef.current) return;
+      resetCreateForm();
       setIsCreateDialogOpen(false);
       
       // Navigate to the new test run detail page
       navigate(`/projects/${currentProjectId}/test-runs/${newTestRun.project_seq ?? newTestRun.id}`);
     } catch (err) {
       console.error('Failed to create test run:', err);
-      setError(t('failedToCreateTestRun'));
+      setCreateError(getApiErrorMessage(err, t('failedToCreateTestRun')));
     } finally {
+      createInFlight.current = false;
       setIsCreating(false);
     }
   };
@@ -554,7 +582,7 @@ export function TestRuns() {
   };
 
   const handleRenameSave = async () => {
-    if (!renamingRun) return;
+    if (!renamingRun || isRenaming) return;
 
     const trimmedName = renameName.trim();
     if (!trimmedName || trimmedName.length > 200) {
@@ -575,16 +603,17 @@ export function TestRuns() {
       setTestRuns((prev) => prev.map((run) => (run.id === updatedRun.id ? { ...run, ...updatedRun } : run)));
       setRenamingRun(null);
       setRenameName('');
+      setListAttempt((attempt) => attempt + 1);
     } catch (err) {
       console.error('Failed to rename test run:', err);
-      setRenameError(t('testRunRenameFailed'));
+      setRenameError(getApiErrorMessage(err, t('testRunRenameFailed')));
     } finally {
       setIsRenaming(false);
     }
   };
 
   const handleDeleteRun = async () => {
-    if (!runToDelete) return;
+    if (!runToDelete || isDeletingRun) return;
 
     try {
       setIsDeletingRun(true);
@@ -592,6 +621,7 @@ export function TestRuns() {
       await testRunsAPI.delete(runToDelete.id);
       setTestRuns((prev) => prev.filter((run) => run.id !== runToDelete.id));
       setRunToDelete(null);
+      setListAttempt((attempt) => attempt + 1);
       toast({ title: t('success'), description: t('testRunDeletedSuccessfully') });
     } catch (err) {
       console.error('Failed to delete test run:', err);
@@ -602,49 +632,25 @@ export function TestRuns() {
   };
 
   const handleDialogClose = (open: boolean) => {
+    if (createInFlight.current) return;
     if (!open && hasUnsavedChanges) {
       setShowUnsavedDialog(true);
     } else {
+      resetCreateForm();
       setIsCreateDialogOpen(open);
-      if (!open) {
-        // Reset form when closing
-        setRunName('');
-        setRunDescription('');
-        setScheduledDate('');
-        setEnvironment('');
-        setAssignedTo('');
-        setEstimatedDuration('');
-        setPriority(defaultPriorityValue);
-        setSelectedTestCases([]);
-        setSelectedTestSuites([]);
-        setSelectedSections([]);
-        setHasUnsavedChanges(false);
-        setTouchedFields({});
-      }
     }
   };
 
   const handleUnsavedConfirm = (discard: boolean) => {
     setShowUnsavedDialog(false);
     if (discard) {
-      setRunName('');
-      setRunDescription('');
-      setScheduledDate('');
-      setEnvironment('');
-      setAssignedTo('');
-      setEstimatedDuration('');
-      setPriority(defaultPriorityValue);
-      setSelectedTestCases([]);
-      setSelectedTestSuites([]);
-      setSelectedSections([]);
-      setHasUnsavedChanges(false);
-      setTouchedFields({});
+      resetCreateForm();
       setIsCreateDialogOpen(false);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.ctrlKey && e.key === 'Enter') {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleCreateTestRun();
     }
@@ -697,11 +703,9 @@ export function TestRuns() {
     // Build hierarchy
     sections.forEach(section => {
       const sectionWithSubs = sectionMap.get(section.id)!;
-      if (section.parent_section_id) {
-        const parent = sectionMap.get(section.parent_section_id);
-        if (parent) {
-          parent.subsections!.push(sectionWithSubs);
-        }
+      const parent = section.parent_section_id ? sectionMap.get(section.parent_section_id) : undefined;
+      if (parent && parent.id !== section.id) {
+        parent.subsections!.push(sectionWithSubs);
       } else {
         rootSections.push(sectionWithSubs);
       }
@@ -714,8 +718,7 @@ export function TestRuns() {
   const getTestCasesForSection = (section: Section): TestCase[] => {
     let sectionTestCases = testCases.filter(tc => {
       // Match test cases to sections using section_id
-      const testCaseSectionId = (tc as any).section_id;
-      return testCaseSectionId === section.id;
+      return tc.section_id === section.id;
     });
     
     if (section.subsections) {
@@ -728,31 +731,11 @@ export function TestRuns() {
   };
 
   // Toggle section selection
-  const toggleSectionSelection = (section: Section) => {
-    const sectionTestCases = getTestCasesForSection(section);
-    const isAllSelected = sectionTestCases.every(tc => selectedTestCases.includes(tc.id));
-    
-    if (isAllSelected) {
-      deselectAllInSection(sectionTestCases);
-    } else {
-      selectAllInSection(sectionTestCases);
-    }
-  };
-
-  // Toggle test suite selection
-  const toggleTestSuiteSelection = (suiteId: number) => {
-    const suiteTestCases = testCases.filter(tc => tc.test_suite_id === suiteId);
-    const isAllSelected = suiteTestCases.every(tc => selectedTestCases.includes(tc.id));
-    
-    if (isAllSelected) {
-      deselectAllInSection(suiteTestCases);
-      setSelectedTestSuites(selectedTestSuites.filter(id => id !== suiteId));
-    } else {
-      selectAllInSection(suiteTestCases);
-      setSelectedTestSuites([...selectedTestSuites, suiteId]);
-    }
-  };
-
+  const caseSearch = searchQuery.trim().toLowerCase();
+  const matchesCase = (testCase: TestCase) => !caseSearch ||
+    [testCase.title, testCase.description, String(testCase.project_seq ?? testCase.id)]
+      .some((value) => value?.toLowerCase().includes(caseSearch));
+  const matchingCases = testCases.filter(matchesCase);
   
   const getStatusBadge = (status: string) => {
     const variants: Record<string, string> = {
@@ -768,8 +751,9 @@ export function TestRuns() {
 
   // Render section tree recursively
   const renderSection = (section: Section, level = 0) => {
-    const sectionTestCases = getTestCasesForSection(section);
-    const isExpanded = expandedSections.has(section.id.toString());
+    const sectionTestCases = getTestCasesForSection(section).filter(matchesCase);
+    if (sectionTestCases.length === 0) return null;
+    const isExpanded = Boolean(caseSearch) || expandedSections.has(section.id.toString());
     const isAllSelected = sectionTestCases.length > 0 && sectionTestCases.every(tc => selectedTestCases.includes(tc.id));
     const isPartiallySelected = sectionTestCases.some(tc => selectedTestCases.includes(tc.id));
 
@@ -785,6 +769,9 @@ export function TestRuns() {
               variant="ghost"
               size="sm"
               className="h-7 w-7 shrink-0 rounded-lg p-0"
+              aria-label={section.name}
+              aria-expanded={isExpanded}
+              disabled={Boolean(caseSearch)}
               onClick={() => toggleSectionExpansion(section.id.toString())}
             >
               {isExpanded ? (
@@ -794,9 +781,9 @@ export function TestRuns() {
               )}
             </Button>
             <Checkbox
-              checked={isAllSelected}
-              onCheckedChange={() => toggleSectionSelection(section)}
-              className={isPartiallySelected && !isAllSelected ? "data-[state=checked]:bg-blue-500 data-[state=checked]:border-blue-500" : ""}
+              checked={isAllSelected || (isPartiallySelected ? 'indeterminate' : false)}
+              aria-label={section.name}
+              onCheckedChange={(checked) => checked ? selectAllInSection(sectionTestCases) : deselectAllInSection(sectionTestCases)}
             />
             <Folder className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
             <span className="truncate text-sm font-semibold text-slate-900 dark:text-white" title={section.name}>{section.name}</span>
@@ -829,7 +816,7 @@ export function TestRuns() {
         {isExpanded && (
           <div className="divide-y divide-slate-100 bg-white dark:divide-slate-800 dark:bg-slate-900">
             {sectionTestCases
-              .filter(tc => tc.title?.toLowerCase().includes(searchQuery.toLowerCase()))
+              .filter((testCase) => testCase.section_id === section.id)
               .map((testCase) => (
                 <label
                   key={testCase.id}
@@ -858,12 +845,17 @@ export function TestRuns() {
           </div>
         )}
         
-        {section.subsections && section.subsections.map(subsection => renderSection(subsection, level + 1))}
+        {isExpanded && section.subsections?.map((subsection) => renderSection(subsection, level + 1))}
       </div>
     );
   };
 
   const hierarchicalSections = buildSectionHierarchy(sections);
+  const knownSections = new Set(sections.map((section) => section.id));
+  const knownSuites = new Set(testSuites.map((suite) => suite.id));
+  const uncategorizedCases = matchingCases.filter((testCase) =>
+    (testCase.section_id == null || !knownSections.has(testCase.section_id)) &&
+    (testCase.test_suite_id == null || !knownSuites.has(testCase.test_suite_id)));
 
   return (
     <div className={`space-y-6 ${isRTL ? 'rtl' : 'ltr'}`}>
@@ -882,7 +874,7 @@ export function TestRuns() {
           {t('matrixRunsTitle')}
         </Button>
         <Dialog open={isCreateDialogOpen} onOpenChange={handleDialogClose}>
-          {canWrite && (
+          {projectCanWrite && (
             <DialogTrigger asChild>
               <Button type="button">
                 <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
@@ -961,32 +953,20 @@ export function TestRuns() {
               <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
                 <h3 className="flex items-center gap-2 text-lg font-semibold text-slate-950 dark:text-white">
                   <Calendar className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-                  {t('schedulingAssignment')}
+                  {t('testRunAssignment')}
                 </h3>
-                
-                <div className="space-y-2">
-                  <Label htmlFor="scheduledDate" className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                    {t('scheduledDate')}
-                  </Label>
-                  <Input
-                    id="scheduledDate"
-                    type="datetime-local"
-                    value={scheduledDate}
-                    onChange={(e) => setScheduledDate(e.target.value)}
-                    className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950"
-                  />
-                </div>
                 
                 <div className="space-y-2">
                   <Label htmlFor="assignedTo" className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                     {t('assignedToLabel')}
                   </Label>
-                  <Select value={assignedTo} onValueChange={setAssignedTo}>
-                    <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
+                  <Select value={assignedTo || 'none'} onValueChange={(value) => setAssignedTo(value === 'none' ? '' : value)}>
+                    <SelectTrigger id="assignedTo" className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
                       <SelectValue placeholder={t('selectAssignee')} />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="me">{t('meCurrentUser')}</SelectItem>
+                      <SelectItem value="none">{t('unassigned')}</SelectItem>
+                      {currentUser && <SelectItem value="me">{t('meCurrentUser')}</SelectItem>}
                       {users.map((user) => (
                         <SelectItem key={user.id} value={user.id.toString()}>
                           {user.full_name || user.username} ({user.email})
@@ -1003,6 +983,8 @@ export function TestRuns() {
                   <Input
                     id="estimatedDuration"
                     type="number"
+                    min={0}
+                    step={1}
                     value={estimatedDuration}
                     onChange={(e) => setEstimatedDuration(e.target.value)}
                     className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950"
@@ -1022,11 +1004,12 @@ export function TestRuns() {
                   <Label htmlFor="environment" className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                     {t('environmentLabel')}
                   </Label>
-                  <Select value={environment} onValueChange={setEnvironment}>
-                    <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
+                  <Select value={environment || 'none'} onValueChange={(value) => setEnvironment(value === 'none' ? '' : value)}>
+                    <SelectTrigger id="environment" className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
                       <SelectValue placeholder={t('selectTestEnvironment')} />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="none">{t('noEnvironment')}</SelectItem>
                       {environments.map((env) => (
                         <SelectItem key={env.id} value={env.id.toString()}>
                           {env.name}
@@ -1078,11 +1061,7 @@ export function TestRuns() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => {
-                        setSelectedTestCases([]);
-                        setSelectedTestSuites([]);
-                        setSelectedSections([]);
-                      }}
+                      onClick={() => setSelectedTestCases([])}
                       className={`rounded-xl ${selectedTestCases.length === 0 ? 'invisible pointer-events-none' : ''}`}
                       tabIndex={selectedTestCases.length === 0 ? -1 : 0}
                       aria-hidden={selectedTestCases.length === 0}
@@ -1115,20 +1094,6 @@ export function TestRuns() {
                       {testCases.length} {t('total')}
                     </span>
                   </div>
-                  {(selectedTestSuites.length > 0 || selectedSections.length > 0) && (
-                    <div className="mt-2 flex flex-wrap gap-2 text-xs text-blue-700 dark:text-blue-300">
-                      {selectedTestSuites.length > 0 && (
-                        <Badge variant="outline" className="border-blue-200 bg-white/70 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200">
-                          {t('testSuitesSelected', { count: selectedTestSuites.length })}
-                        </Badge>
-                      )}
-                      {selectedSections.length > 0 && (
-                        <Badge variant="outline" className="border-blue-200 bg-white/70 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200">
-                          {t('sectionsSelected', { count: selectedSections.length })}
-                        </Badge>
-                      )}
-                    </div>
-                  )}
                 </div>
 
                 {linkedTestPlanId && (
@@ -1166,11 +1131,7 @@ export function TestRuns() {
                           variant="outline"
                           size="sm"
                           className="rounded-xl"
-                          onClick={() => {
-                            setSelectedTestCases(planScope.items.map((testCase) => testCase.id));
-                            setSelectedTestSuites([]);
-                            setSelectedSections([]);
-                          }}
+                          onClick={() => setSelectedTestCases(planScope.items.map((testCase) => testCase.id))}
                         >
                           {t('planScopeApply')}
                         </Button>
@@ -1195,6 +1156,10 @@ export function TestRuns() {
                   
                   {/* Scrollable content area with max height */}
                   <div className="max-h-[430px] overflow-y-auto bg-white dark:bg-slate-900">
+                    {catalogueLoading && <p className="p-4 text-sm" role="status">{t('loading')}</p>}
+                    {!catalogueLoading && !catalogueError && matchingCases.length === 0 && (
+                      <p className="p-4 text-sm">{t('noTestCasesFound')}</p>
+                    )}
                     {/* Show loading state for large datasets */}
                     {testCases.length > 1000 && (
                       <div className="border-b border-amber-200 bg-amber-50 p-3 dark:border-amber-900/50 dark:bg-amber-950/30">
@@ -1222,31 +1187,30 @@ export function TestRuns() {
                         </div>
                         {testSuites.map((suite) => {
                           const suiteTestCases = testCases.filter(tc => tc.test_suite_id === suite.id);
-                          const filteredSuiteTestCases = suiteTestCases.filter(tc => 
-                            tc.title?.toLowerCase().includes(searchQuery.toLowerCase())
-                          );
+                          const filteredSuiteTestCases = suiteTestCases.filter(matchesCase);
                           
                           // Skip suite if no test cases match search
-                          if (searchQuery && filteredSuiteTestCases.length === 0) {
+                          if (filteredSuiteTestCases.length === 0) {
                             return null;
                           }
                           
-                          const isAllSelected = suiteTestCases.length > 0 && suiteTestCases.every(tc => selectedTestCases.includes(tc.id));
-                          const isPartiallySelected = suiteTestCases.some(tc => selectedTestCases.includes(tc.id));
+                          const isAllSelected = filteredSuiteTestCases.every(tc => selectedTestCases.includes(tc.id));
+                          const isPartiallySelected = filteredSuiteTestCases.some(tc => selectedTestCases.includes(tc.id));
 
                           return (
                             <div key={suite.id} className="border-b border-slate-200 last:border-b-0 dark:border-slate-800">
                               <div className="flex flex-col gap-2 bg-white px-4 py-3 transition-colors hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/60 sm:flex-row sm:items-center sm:justify-between">
                                 <div className="flex min-w-0 flex-1 items-center gap-2">
                                   <Checkbox
-                                    checked={isAllSelected}
-                                    onCheckedChange={() => toggleTestSuiteSelection(suite.id)}
-                                    className={`h-3.5 w-3.5 ${isPartiallySelected && !isAllSelected ? "data-[state=checked]:bg-blue-500 data-[state=checked]:border-blue-500" : ""}`}
+                                    checked={isAllSelected || (isPartiallySelected ? 'indeterminate' : false)}
+                                    aria-label={suite.name}
+                                    onCheckedChange={(checked) => checked ? selectAllInSection(filteredSuiteTestCases) : deselectAllInSection(filteredSuiteTestCases)}
+                                    className="h-3.5 w-3.5"
                                   />
                                   <Folder className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
                                   <span className="truncate text-sm font-semibold text-slate-900 dark:text-white" title={suite.name}>{suite.name}</span>
                                   <Badge variant="secondary" className="h-5 shrink-0 bg-slate-100 px-2 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                                    {suiteTestCases.length}
+                                    {filteredSuiteTestCases.length}
                                   </Badge>
                                 </div>
                                 <div className="flex shrink-0 gap-2">
@@ -1254,7 +1218,7 @@ export function TestRuns() {
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    onClick={() => selectAllInSection(suiteTestCases)}
+                                    onClick={() => selectAllInSection(filteredSuiteTestCases)}
                                     className="h-8 rounded-lg text-xs"
                                   >
                                     {t('selectAll')}
@@ -1263,7 +1227,7 @@ export function TestRuns() {
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    onClick={() => deselectAllInSection(suiteTestCases)}
+                                    onClick={() => deselectAllInSection(filteredSuiteTestCases)}
                                     className="h-8 rounded-lg text-xs"
                                   >
                                     {t('deselectAll')}
@@ -1309,16 +1273,13 @@ export function TestRuns() {
                     )}
 
                     {/* Uncategorized Test Cases */}
-                    {testCases.filter(tc => !tc.test_suite_id && !(tc as any).section_id).length > 0 && (
+                    {uncategorizedCases.length > 0 && (
                       <div>
                         <div className="bg-slate-50 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-950 dark:text-slate-400">
                           {t('uncategorizedTestCases')}
                         </div>
                         <div className="divide-y divide-slate-100 bg-white dark:divide-slate-800 dark:bg-slate-900">
-                          {testCases
-                            .filter(tc => !tc.test_suite_id && !(tc as any).section_id)
-                            .filter(tc => tc.title?.toLowerCase().includes(searchQuery.toLowerCase()))
-                            .slice(0, searchQuery ? undefined : 50)
+                          {uncategorizedCases
                             .map((testCase) => (
                               <label key={testCase.id} className="flex cursor-pointer items-center gap-3 px-4 py-2.5 transition-colors hover:bg-blue-50/70 dark:hover:bg-blue-950/20">
                                 <Checkbox
@@ -1348,9 +1309,14 @@ export function TestRuns() {
               </div>
             </div>
             
-            {error && (
-              <div className="mx-6 mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-200">
-                {error}
+            {(catalogueError || createError) && (
+              <div role="alert" className="mx-6 mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-200">
+                {catalogueError || createError}
+                {catalogueError && (
+                  <Button type="button" variant="ghost" onClick={() => setCatalogueAttempt((attempt) => attempt + 1)}>
+                    {t('retry')}
+                  </Button>
+                )}
               </div>
             )}
             
@@ -1366,6 +1332,7 @@ export function TestRuns() {
                   type="button"
                   variant="outline"
                   onClick={() => handleDialogClose(false)}
+                  disabled={isCreating}
                   className="rounded-xl"
                 >
                   {t('cancel')}
@@ -1373,7 +1340,8 @@ export function TestRuns() {
                 <Button
                   type="submit"
                   onClick={handleCreateTestRun}
-                  disabled={!runName.trim() || selectedTestCases.length === 0 || !priority || isPrioritiesLoading || isCreating}
+                  disabled={!runName.trim() || selectedTestCases.length === 0 || isPrioritiesLoading ||
+                    isCreating || catalogueLoading || Boolean(catalogueError) || isPlanScopeLoading}
                   className="rounded-xl bg-blue-600 shadow-lg shadow-blue-600/20 hover:bg-blue-700"
                 >
                   {isCreating && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
@@ -1418,7 +1386,7 @@ export function TestRuns() {
                 <Search className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 ${isRTL ? 'right-3' : 'left-3'}`} />
                 <Input
                   id="test-run-search"
-                  value={testRunSearchQuery}
+                   value={testRunSearchQuery}
                   onChange={(event) => setTestRunSearchQuery(event.target.value)}
                   placeholder={t('searchTestRunsPlaceholder')}
                   className={isRTL ? 'pr-9' : 'pl-9'}
@@ -1519,8 +1487,13 @@ export function TestRuns() {
           <span className={`ml-2 ${isRTL ? 'mr-2' : ''}`}>{t('loadingTestRuns')}</span>
         </div>
       ) : error ? (
-        <div className="text-center py-12 text-red-600">
-          {error}
+        <div className="space-y-3 py-12 text-center text-red-600" role="alert">
+          <p>{error}</p>
+          {currentProjectId && (
+            <Button type="button" variant="outline" onClick={() => setListAttempt((attempt) => attempt + 1)}>
+              {t('retry')}
+            </Button>
+          )}
         </div>
       ) : testRuns.length === 0 ? (
         <div className="text-center py-12">

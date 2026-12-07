@@ -359,6 +359,8 @@ export const ar = {
     runDescriptionLabel: 'الوصف',
     enterRunDescription: 'أدخل وصف تشغيل الاختبار (اختياري)',
     schedulingAssignment: 'الجدولة والتخصيص',
+    testRunAssignment: 'التعيين والمدة',
+    invalidEstimatedDuration: 'أدخل عددًا صحيحًا غير سالب من الدقائق.',
     scheduledDate: 'تاريخ الجدولة',
     assignedToLabel: 'مخصص لـ',
     selectAssignee: 'اختر المستلم',
