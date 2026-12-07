@@ -170,15 +170,16 @@ def restore_requirement_version(
         requirement.priority = Priority(version.priority)
     requirement.tags = version.tags
     requirement.estimated_effort = version.estimated_effort
-    safe_commit(db)
-    db.refresh(requirement)
     record_requirement_version(
         db,
         requirement,
         action="restored",
         actor_id=actor_id,
         change_note=change_note or f"Restored from v{version.version_number}",
+        commit=False,
     )
+    safe_commit(db)
+    db.refresh(requirement)
     return requirement
 
 

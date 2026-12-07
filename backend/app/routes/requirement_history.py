@@ -163,6 +163,14 @@ def register_requirement_history_routes(app) -> None:
         if version is None:
             raise HTTPException(status_code=404, detail="Version not found")
 
+        if version.status == models.RequirementStatus.VERIFIED.value and requirement.status != models.RequirementStatus.VERIFIED:
+            blockers = crud.requirement_verify_blockers(db, requirement)
+            if blockers:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot mark requirement verified: {', '.join(blockers)}.",
+                )
+
         return crud.restore_requirement_version(
             db, requirement, version, actor_id=current_user.id, change_note=payload.change_note
         )

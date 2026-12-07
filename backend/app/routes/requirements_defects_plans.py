@@ -709,6 +709,9 @@ def _requirement_link_map(db: Session, requirement) -> dict[int, Optional[int]]:
         entry.test_case_id: entry.id
         for entry in db.query(models.TraceabilityMatrix).filter(
             models.TraceabilityMatrix.requirement_id == requirement.id,
+            models.TraceabilityMatrix.test_case_id.in_(
+                _project_test_case_query(db, requirement.project_id).with_entities(models.TestCase.id)
+            ),
         ).all()
     }
     for test_case_id in _association_requirement_link_ids(db, requirement):
@@ -1355,14 +1358,22 @@ def register_requirements_defects_plans_routes(app):
         if search and search.strip():
             search_value = search.strip()
             search_filters = [
-                models.TestCase.title.ilike(f"%{search_value}%"),
-                models.TestCase.reference.ilike(f"%{search_value}%"),
-                models.TestCase.tags_cache.ilike(f"%{search_value}%"),
-                cast(models.TestCase.id, String).ilike(f"%{search_value}%"),
+                models.TestCase.title.icontains(search_value, autoescape=True),
+                models.TestCase.reference.icontains(search_value, autoescape=True),
+                models.TestCase.tags_cache.icontains(search_value, autoescape=True),
             ]
-            numeric_search = search_value.upper().replace("TC-", "")
-            if numeric_search.isdigit():
-                search_filters.append(models.TestCase.id == int(numeric_search))
+            case_key = re.fullmatch(r"TC-([0-9]+)", search_value, re.IGNORECASE)
+            if case_key:
+                sequence = case_key[1].lstrip("0") or "0"
+                search_filters.extend((
+                    cast(models.TestCase.project_seq, String) == sequence,
+                    models.TestCase.project_seq.is_(None) & (cast(models.TestCase.id, String) == sequence),
+                ))
+            else:
+                search_filters.extend((
+                    cast(models.TestCase.id, String).icontains(search_value, autoescape=True),
+                    cast(models.TestCase.project_seq, String).icontains(search_value, autoescape=True),
+                ))
             query = query.filter(or_(*search_filters))
 
         total = query.count()
@@ -1490,9 +1501,20 @@ def register_requirements_defects_plans_routes(app):
         test_suite = crud.get_test_suite(db, test_suite_id=test_case.test_suite_id)
         if not test_suite or test_suite.project_id != requirement.project_id:
             raise HTTPException(status_code=400, detail="Test suite must belong to this requirement project")
+        if test_case.section_id is not None:
+            section = crud.get_test_case_section(db, section_id=test_case.section_id)
+            if section is None or section.test_suite_id != test_suite.id:
+                raise HTTPException(status_code=400, detail="Section must belong to the selected test suite")
+        if test_case.dataset_id is not None:
+            dataset = db.get(models.TestDataset, test_case.dataset_id)
+            if dataset is None or dataset.project_id != requirement.project_id:
+                raise HTTPException(status_code=400, detail="Dataset must belong to this requirement project")
 
         try:
-            db_test_case = crud.create_test_case(db=db, test_case=test_case, created_by=current_user.id)
+            db_test_case = crud.create_test_case(
+                db=db, test_case=test_case, created_by=current_user.id, commit=False,
+            )
+            db_test_case.reference = _add_requirement_reference(db_test_case.reference, requirement.requirement_id)
             entry = models.TraceabilityMatrix(
                 requirement_id=requirement.id,
                 test_case_id=db_test_case.id,
@@ -1542,7 +1564,7 @@ def register_requirements_defects_plans_routes(app):
             models.AuditTrail.project_id == requirement.project_id,
             models.AuditTrail.entity_type == models.EntityType.TRACEABILITY_ENTRY,
             models.AuditTrail.action.in_([models.AuditAction.CREATE, models.AuditAction.DELETE]),
-        ).order_by(models.AuditTrail.created_at.desc()).all()
+        ).order_by(models.AuditTrail.created_at.desc(), models.AuditTrail.id.desc()).all()
         matched_rows = [
             audit_row for audit_row in candidate_rows
             if _audit_trail_matches_requirement(audit_row, requirement)
@@ -1634,10 +1656,11 @@ def register_requirements_defects_plans_routes(app):
                 models.TestPlan.description.ilike(term),
                 models.TestPlan.test_objectives.ilike(term),
                 cast(models.TestPlan.id, String).ilike(term),
+                cast(models.TestPlan.project_seq, String).ilike(term),
             ))
 
         total = query.count()
-        test_plans = query.order_by(models.TestPlan.created_at.desc()).offset(skip).limit(limit).all()
+        test_plans = query.order_by(models.TestPlan.created_at.desc(), models.TestPlan.id.desc()).offset(skip).limit(limit).all()
         return schemas.RequirementLinkedTestPlanList(
             items=[
                 _test_plan_to_requirement_response(test_plan, linked=test_plan.id in linked_plan_ids)
@@ -1788,11 +1811,10 @@ def register_requirements_defects_plans_routes(app):
                 })
 
         coverage_query = db.query(models.CoverageReport).filter(models.CoverageReport.project_id == requirement.project_id)
-        if run_filters:
-            coverage_query = coverage_query.filter(or_(
-                models.CoverageReport.test_run_id.in_(related_test_run_ids),
-                models.CoverageReport.test_run_id.is_(None),
-            ))
+        coverage_query = coverage_query.filter(or_(
+            models.CoverageReport.test_run_id.in_(related_test_run_ids),
+            models.CoverageReport.test_run_id.is_(None),
+        ))
 
         # Documents that reference this requirement (docs -> requirements is the
         # only direction the Doc Hub stores, so join through the link table).
