@@ -241,7 +241,7 @@ function useRequirementCasePages(id: number, filters: Parameters<typeof requirem
 
 function RequirementDetailPage() {
   const { projectId, requirementId } = useParams<{ projectId: string; requirementId: string }>();
-  const { canWrite } = useProjectPermissions(projectId != null ? Number(projectId) : null);
+  const { canWrite, canDelete, canExecute } = useProjectPermissions(projectId != null ? Number(projectId) : null);
   const [searchParams] = useSearchParams();
   // Watch notifications deep-link here with ?compare=1 to open the version
   // history straight into diff mode and scroll the reader to it.
@@ -1422,7 +1422,7 @@ function RequirementDetailPage() {
                                   <Pencil className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
                                   {t('edit')}
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => navigate(`/projects/${projectId}/test-cases/${entitySeq(testCase)}/execute`)} disabled={!canWrite}>
+                                 <DropdownMenuItem onClick={() => navigate(`/projects/${projectId}/test-cases/${entitySeq(testCase)}/execute`)} disabled={!canExecute}>
                                   <Play className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
                                   {t('execute')}
                                 </DropdownMenuItem>
@@ -1532,7 +1532,7 @@ function RequirementDetailPage() {
             )}
 
             {requirement && (
-              <RequirementComments requirementId={requirement.id} projectId={requirement.project_id} canComment={canWrite} />
+              <RequirementComments requirementId={requirement.id} projectId={requirement.project_id} canComment={canWrite} canModerate={canDelete} />
             )}
           </main>
 

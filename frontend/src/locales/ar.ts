@@ -1781,6 +1781,8 @@ export const ar = {
     commentCharacterCount: '{count}/{max} حرفًا',
     comment: 'تعليق',
     noCommentsYet: 'لا توجد تعليقات بعد. ابدأ النقاش.',
+    noRequirementComments: 'لا توجد تعليقات بعد.',
+    noOpenRequirementComments: 'تم حل جميع سلاسل التعليقات.',
     deleteCommentTitle: 'حذف التعليق؟',
     deleteCommentDesc: 'يؤدي هذا إلى إزالة التعليق وأي ردود نهائيًا.',
     internal: 'داخلي',

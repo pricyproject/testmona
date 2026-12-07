@@ -1576,6 +1576,8 @@ export const en = {
   commentCharacterCount: '{count}/{max} characters',
   comment: 'Comment',
   noCommentsYet: 'No comments yet. Start the discussion.',
+  noRequirementComments: 'No comments yet.',
+  noOpenRequirementComments: 'All comment threads are resolved.',
   deleteCommentTitle: 'Delete comment?',
   deleteCommentDesc: 'This permanently removes the comment and any replies.',
   internal: 'Internal',

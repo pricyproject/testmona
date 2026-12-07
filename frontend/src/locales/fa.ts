@@ -1812,6 +1812,8 @@ export const fa = {
     commentCharacterCount: '{count}/{max} نویسه',
     comment: 'نظر',
     noCommentsYet: 'هنوز نظری وجود ندارد. بحث را آغاز کنید.',
+    noRequirementComments: 'هنوز نظری ثبت نشده است.',
+    noOpenRequirementComments: 'همه گفتگوها حل شده‌اند.',
     deleteCommentTitle: 'حذف نظر؟',
     deleteCommentDesc: 'این کار نظر و هر پاسخی را برای همیشه حذف می‌کند.',
     internal: 'داخلی',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { MessageSquare, Send, Reply, Check, CheckCircle2, Trash2, Loader2, CornerDownRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -35,9 +35,10 @@ interface Props {
   requirementId: number;
   projectId: number;
   canComment: boolean;
+  canModerate: boolean;
 }
 
-export function RequirementComments({ requirementId, projectId, canComment }: Props) {
+export function RequirementComments({ requirementId, projectId, canComment, canModerate }: Props) {
   const { t, isRTL } = useTranslation();
   const { formatDateTime } = useDateFormat();
   const { toast } = useToast();
@@ -53,18 +54,8 @@ export function RequirementComments({ requirementId, projectId, canComment }: Pr
   const [replyTo, setReplyTo] = useState<number | null>(null);
   const [replyBody, setReplyBody] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<RequirementComment | null>(null);
+  const [mutatingComment, setMutatingComment] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
-
-  const load = useCallback(async () => {
-    await commentsQuery.refetch();
-  }, [commentsQuery]);
-
-  // Surface a comments-load failure (parity with the previous loader).
-  useEffect(() => {
-    if (commentsQuery.isError) {
-      toast({ title: t('error'), description: t('commentsLoadFailed'), variant: 'destructive' });
-    }
-  }, [commentsQuery.isError, t, toast]);
 
   const memberUsernames = useMemo(
     () => new Set(members.map((m) => m.username.toLowerCase())),
@@ -81,13 +72,13 @@ export function RequirementComments({ requirementId, projectId, canComment }: Pr
 
   const submitComment = async (text: string, parentId: number | null) => {
     const trimmed = text.trim();
-    if (!trimmed || trimmed.length > MAX_COMMENT_BODY_LENGTH || submittingTarget !== null) return;
+    if (!canComment || !trimmed || trimmed.length > MAX_COMMENT_BODY_LENGTH || submittingTarget !== null || mutatingComment) return;
     try {
       setSubmittingTarget(parentId ?? 'new');
       await requirementsAPI.addComment(requirementId, { body: trimmed, parent_id: parentId });
       window.dispatchEvent(new CustomEvent('notifications:refresh'));
       if (parentId) { setReplyBody(''); setReplyTo(null); } else { setBody(''); }
-      await load();
+      await commentsQuery.refetch();
     } catch (error) {
       toast({ title: t('error'), description: getApiErrorMessage(error, t('commentPostFailed')), variant: 'destructive' });
     } finally {
@@ -106,27 +97,38 @@ export function RequirementComments({ requirementId, projectId, canComment }: Pr
   };
 
   const toggleResolved = async (comment: RequirementComment) => {
+    if (mutatingComment || submittingTarget !== null || !canComment) return;
+    setMutatingComment(true);
     try {
       await requirementsAPI.updateComment(comment.id, { is_resolved: !comment.is_resolved });
-      await load();
-    } catch {
-      toast({ title: t('error'), description: t('commentUpdateFailed'), variant: 'destructive' });
+      await commentsQuery.refetch();
+    } catch (error) {
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('commentUpdateFailed')), variant: 'destructive' });
+    } finally {
+      setMutatingComment(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || mutatingComment || !canComment) return;
+    setMutatingComment(true);
     try {
       await requirementsAPI.deleteComment(deleteTarget.id);
+      if (replyTo === deleteTarget.id) {
+        setReplyTo(null);
+        setReplyBody('');
+      }
       setDeleteTarget(null);
-      await load();
-    } catch {
-      toast({ title: t('error'), description: t('commentDeleteFailed'), variant: 'destructive' });
+      await commentsQuery.refetch();
+    } catch (error) {
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('commentDeleteFailed')), variant: 'destructive' });
+    } finally {
+      setMutatingComment(false);
     }
   };
 
-  const canModerate = currentUser?.is_superuser || ['admin', 'manager'].includes(String(currentUser?.role ?? ''));
-  const ownsComment = (c: RequirementComment) => currentUser?.id === c.author?.id;
+  const ownsComment = (c: RequirementComment) => currentUser != null && currentUser.id === c.author?.id;
+  const busy = submittingTarget !== null || mutatingComment;
 
   const renderCommentCard = (comment: RequirementComment, depth: number) => {
     const authorName = comment.author?.full_name || comment.author?.username || t('unknownUser');
@@ -157,24 +159,24 @@ export function RequirementComments({ requirementId, projectId, canComment }: Pr
               {canComment && (
                 <div className="mt-2 flex flex-wrap items-center gap-1">
                   {depth === 0 && (
-                    <Button type="button" size="sm" variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => { setReplyTo(replyTo === comment.id ? null : comment.id); setReplyBody(''); }}>
+                    <Button type="button" size="sm" variant="ghost" disabled={busy} className="h-8 px-2.5 text-xs" onClick={() => { setReplyTo(replyTo === comment.id ? null : comment.id); setReplyBody(''); }}>
                       <Reply className="me-1 h-3.5 w-3.5" /> {t('reply')}
                     </Button>
                   )}
                   {depth === 0 && (
-                    <Button type="button" size="sm" variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => toggleResolved(comment)}>
+                    <Button type="button" size="sm" variant="ghost" disabled={busy} className="h-8 px-2.5 text-xs" onClick={() => toggleResolved(comment)}>
                       <Check className="me-1 h-3.5 w-3.5" /> {comment.is_resolved ? t('reopen') : t('resolve')}
                     </Button>
                   )}
                   {(ownsComment(comment) || canModerate) && (
-                    <Button type="button" size="sm" variant="ghost" className="h-8 px-2.5 text-xs text-rose-600 hover:text-rose-700" onClick={() => setDeleteTarget(comment)}>
+                    <Button type="button" size="sm" variant="ghost" disabled={busy} className="h-8 px-2.5 text-xs text-rose-600 hover:text-rose-700" onClick={() => setDeleteTarget(comment)}>
                       <Trash2 className="me-1 h-3.5 w-3.5" /> {t('delete')}
                     </Button>
                   )}
                 </div>
               )}
 
-              {replyTo === comment.id && (
+              {canComment && replyTo === comment.id && (
                 <form
                   className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/40"
                   onSubmit={(event) => handleReplySubmit(event, comment.id)}
@@ -204,8 +206,8 @@ export function RequirementComments({ requirementId, projectId, canComment }: Pr
                         {t('commentCharacterCount', { count: replyBody.trim().length, max: MAX_COMMENT_BODY_LENGTH })}
                       </span>
                       <div className="flex justify-end gap-2">
-                        <Button type="button" size="sm" variant="ghost" onClick={() => { setReplyTo(null); setReplyBody(''); }}>{t('cancel')}</Button>
-                        <Button type="submit" size="sm" disabled={isReplySubmitting || !canSubmitReply}>
+                         <Button type="button" size="sm" variant="ghost" disabled={isReplySubmitting} onClick={() => { setReplyTo(null); setReplyBody(''); }}>{t('cancel')}</Button>
+                         <Button type="submit" size="sm" disabled={busy || !canSubmitReply}>
                           {isReplySubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : t('submitReply')}
                         </Button>
                       </div>
@@ -271,7 +273,7 @@ export function RequirementComments({ requirementId, projectId, canComment }: Pr
               <span id={commentHelpId} className="text-xs text-muted-foreground">
                 {t('mentionHint')} · {t('commentCharacterCount', { count: body.trim().length, max: MAX_COMMENT_BODY_LENGTH })}
               </span>
-              <Button type="submit" size="sm" disabled={isCommentSubmitting || !canSubmitComment}>
+              <Button type="submit" size="sm" disabled={busy || !canSubmitComment}>
                 {isCommentSubmitting ? <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} /> : <Send className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />}
                 {t('comment')}
               </Button>
@@ -280,28 +282,38 @@ export function RequirementComments({ requirementId, projectId, canComment }: Pr
         </form>
       )}
 
+      {commentsQuery.isError && (
+        <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 text-sm text-destructive">
+          {t('commentsLoadFailed')}
+          <Button type="button" size="sm" variant="outline" onClick={() => void commentsQuery.refetch()}>{t('retry')}</Button>
+        </div>
+      )}
       {loading ? (
         <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" /> {t('loading')}
         </div>
       ) : visible.length === 0 ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">{t('noCommentsYet')}</p>
+        !commentsQuery.isError && (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {t(resolvedCount ? 'noOpenRequirementComments' : canComment ? 'noCommentsYet' : 'noRequirementComments')}
+          </p>
+        )
       ) : (
         <div className="space-y-3">
           {visible.map((comment) => renderCommentCard(comment, 0))}
         </div>
       )}
 
-      <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
-        <AlertDialogContent>
+      <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && !mutatingComment && setDeleteTarget(null)}>
+        <AlertDialogContent dir={isRTL ? 'rtl' : 'ltr'}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('deleteCommentTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{t('deleteCommentDesc')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={(e) => { e.preventDefault(); handleDelete(); }} className="bg-rose-600 hover:bg-rose-700">
-              {t('delete')}
+            <AlertDialogCancel disabled={mutatingComment}>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction disabled={mutatingComment} onClick={(e) => { e.preventDefault(); handleDelete(); }} className="bg-rose-600 hover:bg-rose-700">
+              {t(mutatingComment ? 'loading' : 'delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
