@@ -140,7 +140,7 @@ function ManualTimeDialog() {
   } = useExecution();
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleManualTimeEntry();
     }
@@ -180,17 +180,19 @@ function ManualTimeDialog() {
 }
 
 function ResetTimerDialog() {
-  const { t, isRTL, showResetTimerDialog, setShowResetTimerDialog, handleConfirmResetTimer } = useExecution();
+  const { t, isRTL, showResetTimerDialog, setShowResetTimerDialog, handleConfirmResetTimer, isSaving } = useExecution();
   return (
-    <Dialog open={showResetTimerDialog} onOpenChange={setShowResetTimerDialog}>
+    <Dialog open={showResetTimerDialog} onOpenChange={(open) => {
+      if (!isSaving) setShowResetTimerDialog(open);
+    }}>
       <DialogContent isRTL={isRTL} className="sm:max-w-[400px]">
         <DialogHeader>
           <DialogTitle>{t('resetTimer')}</DialogTitle>
           <DialogDescription>{t('resetTimerConfirm')}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" onClick={() => setShowResetTimerDialog(false)}>{t('cancel')}</Button>
-          <Button onClick={handleConfirmResetTimer} className="bg-red-600 hover:bg-red-700">{t('resetTimer')}</Button>
+          <Button variant="outline" disabled={isSaving} onClick={() => setShowResetTimerDialog(false)}>{t('cancel')}</Button>
+          <Button disabled={isSaving} onClick={handleConfirmResetTimer} className="bg-red-600 hover:bg-red-700">{t(isSaving ? 'saving' : 'resetTimer')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

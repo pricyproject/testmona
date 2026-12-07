@@ -1,4 +1,5 @@
 import { AlertTriangle, ArrowLeft, Loader2 } from 'lucide-react';
+import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { useTestCaseExecution } from '@/hooks/useTestCaseExecution';
@@ -15,10 +16,11 @@ import { ExecutionDialogs } from '@/components/TestCases/execution/ExecutionDial
 
 export function TestCaseExecution() {
   const { projectId, testRunId, testCaseId } = useParams();
-  return <ExecutionPage key={`${projectId}/${testRunId}/${testCaseId}`} />;
+  const [attempt, setAttempt] = useState(0);
+  return <ExecutionPage key={`${projectId}/${testRunId}/${testCaseId}/${attempt}`} onRetry={() => setAttempt((value) => value + 1)} />;
 }
 
-function ExecutionPage() {
+function ExecutionPage({ onRetry }: { onRetry: () => void }) {
   const controller = useTestCaseExecution();
   const { t, isRTL, isLoading, loadError, hasIterations, backToTestRun, backToTestRuns, testRun } = controller;
 
@@ -27,10 +29,13 @@ function ExecutionPage() {
       <div className="space-y-4 py-12 text-center">
         <AlertTriangle className="mx-auto h-12 w-12 text-red-500" />
         <h2 className="text-2xl font-bold">{loadError}</h2>
-        <Button variant="outline" onClick={testRun ? backToTestRun : backToTestRuns}>
-          <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2 rotate-180' : 'mr-2'}`} />
-          {t(testRun ? 'backToTestRun' : 'backToTestRuns')}
-        </Button>
+        <div className="flex justify-center gap-2">
+          <Button variant="outline" onClick={testRun ? backToTestRun : backToTestRuns}>
+            <ArrowLeft className={`h-4 w-4 ${isRTL ? 'ml-2 rotate-180' : 'mr-2'}`} />
+            {t(testRun ? 'backToTestRun' : 'backToTestRuns')}
+          </Button>
+          <Button onClick={onRetry}>{t('retry')}</Button>
+        </div>
       </div>
     );
   }

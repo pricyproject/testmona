@@ -267,6 +267,7 @@ class TestResult(Base):
     status = Column(String(20), nullable=False)
     actual_result = Column(Text)
     comments = Column(Text)
+    logs = Column(Text)
     execution_time = Column(Float)
     execution_started_at = Column(DateTime(timezone=True))
     executed_at = Column(DateTime(timezone=True), server_default=func.now())

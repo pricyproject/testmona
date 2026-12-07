@@ -567,6 +567,7 @@ async def _perform_import(
                                                 test_run_id=new_run.id,
                                                 status=result_data.get('status', 'not_started'),
                                                 actual_result=result_data.get('actual_result'),
+                                                logs=result_data.get('logs'),
                                                 comments=result_data.get('comments'),
                                                 execution_time=result_data.get('execution_time', 0),
                                                 executed_by=result_data.get('executed_by')

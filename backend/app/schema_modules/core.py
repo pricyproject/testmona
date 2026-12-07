@@ -653,6 +653,7 @@ class TestResultBase(BaseModel):
     status: str
     actual_result: Optional[str] = None
     comments: Optional[str] = None
+    logs: Optional[str] = Field(None, description="Execution log text attached to the result")
     execution_time: Optional[float] = Field(None, ge=0, description="Elapsed execution time in seconds")
     execution_started_at: Optional[datetime] = None
     executed_by: Optional[int] = None
@@ -683,6 +684,7 @@ class TestResultUpdate(BaseModel):
     status: Optional[str] = None
     actual_result: Optional[str] = None
     comments: Optional[str] = None
+    logs: Optional[str] = Field(None, description="Execution log text attached to the result")
     execution_time: Optional[float] = Field(None, ge=0, description="Elapsed execution time in seconds")
     execution_started_at: Optional[datetime] = None
     executed_by: Optional[int] = None

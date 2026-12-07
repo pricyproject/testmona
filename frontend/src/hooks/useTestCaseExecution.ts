@@ -270,21 +270,25 @@ export function useTestCaseExecution() {
           return;
         }
 
-        const [caseData, runData, runCaseResults] = await Promise.all([
+        const runData = await testRunsAPI.getById(currentTestRunId);
+        if (cancelled) return;
+        if (Number(runData.project_id) !== currentProjectId) {
+          setLoadError(t('testCaseOrRunNotFoundInProject'));
+          return;
+        }
+        setTestRun(runData);
+
+        const [caseData, runCaseResults] = await Promise.all([
           testCasesAPI.getById(currentTestCaseId),
-          testRunsAPI.getById(currentTestRunId),
-          testResultsAPI.getAll(currentTestRunId, currentTestCaseId),
+          testResultsAPI.getAllPages(currentTestRunId, currentTestCaseId),
         ]);
         if (cancelled) return;
 
-        const runProjectId = Number(runData.project_id);
         const testCaseProjectId = caseData.project_id == null ? null : Number(caseData.project_id);
-        const result = runCaseResults.filter((row: { test_run_id: number; test_case_id: number }) =>
+        const result = runCaseResults.filter((row) =>
           row.test_run_id === currentTestRunId && row.test_case_id === currentTestCaseId).pop();
 
-        if (runProjectId === currentProjectId) setTestRun(runData);
-        if (runProjectId !== currentProjectId || !result ||
-          (testCaseProjectId !== null && testCaseProjectId !== currentProjectId)) {
+        if (!result || (testCaseProjectId !== null && testCaseProjectId !== currentProjectId)) {
           setLoadError(t('testCaseOrRunNotFoundInProject'));
           return;
         }
@@ -421,11 +425,12 @@ export function useTestCaseExecution() {
       try {
         const results = await testResultsAPI.getAllPages(runGlobalId);
         if (cancelled) return;
-        setAllTestCases(results.map((r: any) => ({
-          id: r.test_case_id,
-          projectSeq: r.test_case?.project_seq ?? null,
-          title: r.test_case?.title || `Test Case ${r.test_case_id}`,
-        })));
+        const cases = new Map(results.map((row) => [row.test_case_id, {
+          id: row.test_case_id,
+          projectSeq: row.test_case?.project_seq ?? null,
+          title: row.test_case?.title || `${t('testCaseLabel')} #${row.test_case_id}`,
+        }]));
+        setAllTestCases([...cases.values()]);
       } catch (error) {
         if (cancelled) return;
         console.error('Failed to load the run\'s test cases:', error);
@@ -874,7 +879,7 @@ export function useTestCaseExecution() {
   };
 
   const handleLinkExistingDefect = async () => {
-    if (!selectedDefectId) return;
+    if (!canWrite || !selectedDefectId || isLinkingDefect) return;
     if (!requireFailureStepSelection()) return;
     if (!testResultId) {
       toast({ title: t('error'), description: t('saveExecutionBeforeLinkingDefect'), variant: 'destructive' });

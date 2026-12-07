@@ -295,6 +295,7 @@ async def _perform_export(
                         "test_case_id": result.test_case_id,
                         "status": result.status.value if hasattr(result.status, 'value') else str(result.status) if result.status else "pending",
                         "actual_result": result.actual_result or "",
+                        "logs": result.logs,
                         "comments": result.comments or "",
                         "execution_time": result.execution_time or 0,
                         "executed_by": result.executed_by,
