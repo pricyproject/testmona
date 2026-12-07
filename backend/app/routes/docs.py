@@ -1179,6 +1179,9 @@ def register_docs_routes(app) -> None:
         tag: Optional[str] = Query(None),
         q: Optional[str] = Query(None),
         include_global: bool = Query(False),
+        exclude_requirement_id: Optional[int] = Query(
+            None, ge=1, description="Only return documents in this requirement's project that are not linked to it.",
+        ),
         pinned_only: bool = Query(False),
         visited_only: bool = Query(False),
         sort: str = Query("latest_edited", pattern="^(latest_edited|latest_visited|created|title)$"),
@@ -1206,6 +1209,13 @@ def register_docs_routes(app) -> None:
         else:
             project_id = None
 
+        if exclude_requirement_id is not None:
+            requirement = db.get(models.Requirement, exclude_requirement_id)
+            if requirement is None or project_id != requirement.project_id:
+                raise HTTPException(status_code=404, detail="Requirement not found in this project")
+            _require(current_user, project_id, "read", db)
+            include_global = False
+
         normalized_q = q.strip() if q and q.strip() else None
         normalized_tag = tag.strip() if tag and tag.strip() else None
         normalized_classification = classification.strip() if classification and classification.strip() else None
@@ -1221,6 +1231,7 @@ def register_docs_routes(app) -> None:
             pinned_only=pinned_only,
             visited_only=visited_only,
             user_id=current_user.id,
+            exclude_requirement_id=exclude_requirement_id,
         )
         # Total for pagination — exposed as a header so the body stays a plain list.
         total = crud_docs.count_docs(db, **filter_kwargs)

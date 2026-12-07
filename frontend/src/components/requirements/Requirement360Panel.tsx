@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -30,9 +31,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useToast } from '@/hooks/use-toast';
 import { entityKey, entitySeq } from '@/lib/utils';
 import type {
-  DocListItem,
   RequirementLinkedTestCase,
-  RequirementLinkedTestPlan,
   RequirementRelationshipSummary,
 } from '@/types';
 
@@ -53,6 +52,8 @@ interface Requirement360PanelProps {
 type RelationItem = Record<string, any>;
 
 const RELATION_ITEM_LIMIT = 8;
+const PICKER_PAGE_SIZE = 25;
+const MAX_PLAN_LINK_SELECTION = 200;
 
 const humanize = (value?: string | null): string =>
   (value || '').replace(/[_-]+/g, ' ').trim();
@@ -179,18 +180,14 @@ export function Requirement360Panel({
 
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
   const [planSearch, setPlanSearch] = useState('');
-  const [availablePlans, setAvailablePlans] = useState<RequirementLinkedTestPlan[]>([]);
-  const [plansLoading, setPlansLoading] = useState(false);
-  const [plansError, setPlansError] = useState('');
+  const [planQuery, setPlanQuery] = useState('');
   const [selectedPlanIds, setSelectedPlanIds] = useState<number[]>([]);
   const [linkingPlans, setLinkingPlans] = useState(false);
   const [unlinkingPlanId, setUnlinkingPlanId] = useState<number | null>(null);
 
   const [docDialogOpen, setDocDialogOpen] = useState(false);
   const [docSearch, setDocSearch] = useState('');
-  const [projectDocs, setProjectDocs] = useState<DocListItem[]>([]);
-  const [docsLoading, setDocsLoading] = useState(false);
-  const [docsError, setDocsError] = useState('');
+  const [docQuery, setDocQuery] = useState('');
   const [selectedDocIds, setSelectedDocIds] = useState<number[]>([]);
   const [linkingDocs, setLinkingDocs] = useState(false);
   const [unlinkingDocId, setUnlinkingDocId] = useState<number | null>(null);
@@ -201,68 +198,49 @@ export function Requirement360Panel({
   const coverage = relationships?.coverage_reports.items ?? [];
   const docs = relationships?.docs?.items ?? [];
 
-  const linkedDocIds = useMemo(() => new Set(docs.map((doc) => Number(doc.id))), [docs]);
-
   useEffect(() => {
-    if (!planDialogOpen) return;
-    let active = true;
-    setPlansLoading(true);
-    setPlansError('');
     const timer = window.setTimeout(() => {
-      requirementsAPI
-        .searchTestPlans(requirementId, {
-          linked: false,
-          search: planSearch.trim() || undefined,
-          limit: 100,
-        })
-        .then((data) => {
-          if (!active) return;
-          setAvailablePlans(Array.isArray(data?.items) ? data.items : []);
-          setPlansLoading(false);
-        })
-        .catch((err) => {
-          if (!active) return;
-          setAvailablePlans([]);
-          setPlansError(getApiErrorMessage(err, t('failedToLoadRequirementTestPlans')));
-          setPlansLoading(false);
-        });
+      setPlanQuery(planSearch.trim());
+      setDocQuery(docSearch.trim());
     }, 250);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [planDialogOpen, planSearch, requirementId, t]);
+    return () => window.clearTimeout(timer);
+  }, [planSearch, docSearch]);
 
-  useEffect(() => {
-    if (!docDialogOpen) return;
-    let active = true;
-    setDocsLoading(true);
-    setDocsError('');
-    docsAPI
-      .list({ projectId, limit: 200, includeGlobal: false, sort: 'latest_edited' })
-      .then((items) => {
-        if (!active) return;
-        setProjectDocs(Array.isArray(items) ? items : []);
-        setDocsLoading(false);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setProjectDocs([]);
-        setDocsError(getApiErrorMessage(err, t('failedToLoadRequirementDocs')));
-        setDocsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [docDialogOpen, projectId, t]);
+  const planPicker = useInfiniteQuery({
+    queryKey: ['requirement-detail', requirementId, 'plan-picker', planQuery],
+    enabled: planDialogOpen && canWrite,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => requirementsAPI.searchTestPlans(requirementId, {
+      linked: false, search: planQuery || undefined, skip: pageParam, limit: PICKER_PAGE_SIZE,
+    }, signal),
+    getNextPageParam: ({ items, skip, total }) => items.length && skip + items.length < total ? skip + items.length : undefined,
+  });
+  const docPicker = useInfiniteQuery({
+    queryKey: ['requirement-detail', requirementId, 'doc-picker', docQuery],
+    enabled: docDialogOpen && canWrite,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => docsAPI.listPaged({
+      projectId, excludeRequirementId: requirementId, q: docQuery || undefined, skip: pageParam, limit: PICKER_PAGE_SIZE,
+    }, signal),
+    getNextPageParam: ({ items, total }, _pages, skip) => items.length && skip + items.length < total ? skip + items.length : undefined,
+  });
+  const availablePlans = planPicker.data?.pages.flatMap((page) => page.items) ?? [];
+  const availableDocs = docPicker.data?.pages.flatMap((page) => page.items) ?? [];
+  const plansLoading = planPicker.isLoading || planSearch.trim() !== planQuery;
+  const docsLoading = docPicker.isLoading || docSearch.trim() !== docQuery;
 
-  const availableDocs = useMemo(() => {
-    const term = docSearch.trim().toLowerCase();
-    return projectDocs.filter((doc) => {
-      if (linkedDocIds.has(doc.id)) return false;
-      return !term || doc.title.toLowerCase().includes(term);
-    });
-  }, [projectDocs, linkedDocIds, docSearch]);
+  const closePlanPicker = () => {
+    setPlanDialogOpen(false);
+    setSelectedPlanIds([]);
+    setPlanSearch('');
+    setPlanQuery('');
+  };
+  const closeDocPicker = () => {
+    setDocDialogOpen(false);
+    setSelectedDocIds([]);
+    setDocSearch('');
+    setDocQuery('');
+  };
 
   const togglePlan = (id: number, checked: boolean) => {
     setSelectedPlanIds((current) => (checked ? [...current, id] : current.filter((value) => value !== id)));
@@ -273,7 +251,7 @@ export function Requirement360Panel({
   };
 
   const handleLinkPlans = async () => {
-    if (!selectedPlanIds.length) return;
+    if (!canWrite || linkingPlans || !selectedPlanIds.length) return;
     setLinkingPlans(true);
     try {
       const result = await requirementsAPI.bulkUpdateTestPlans(requirementId, {
@@ -285,9 +263,7 @@ export function Requirement360Panel({
         title: t('success'),
         description: t('testPlansLinkedToRequirement', { count: linkedCount }),
       });
-      setPlanDialogOpen(false);
-      setSelectedPlanIds([]);
-      setPlanSearch('');
+      closePlanPicker();
       onChanged();
     } catch (err) {
       toast({
@@ -301,6 +277,7 @@ export function Requirement360Panel({
   };
 
   const handleUnlinkPlan = async (plan: RelationItem) => {
+    if (!canWrite || unlinkingPlanId !== null) return;
     const planId = Number(plan.id);
     setUnlinkingPlanId(planId);
     try {
@@ -325,7 +302,7 @@ export function Requirement360Panel({
   };
 
   const handleLinkDocs = async () => {
-    if (!selectedDocIds.length) return;
+    if (!canWrite || linkingDocs || !selectedDocIds.length) return;
     setLinkingDocs(true);
     try {
       const results = await Promise.allSettled(
@@ -341,16 +318,15 @@ export function Requirement360Panel({
         onChanged();
       }
       if (firstFailure && firstFailure.status === 'rejected') {
+        setSelectedDocIds(selectedDocIds.filter((_, index) => results[index].status === 'rejected'));
         toast({
           title: t('error'),
           description: getApiErrorMessage(firstFailure.reason, t('failedToLinkRequirement')),
           variant: 'destructive',
         });
       }
-      if (linkedCount > 0) {
-        setDocDialogOpen(false);
-        setSelectedDocIds([]);
-        setDocSearch('');
+      if (!firstFailure) {
+        closeDocPicker();
       }
     } finally {
       setLinkingDocs(false);
@@ -358,6 +334,7 @@ export function Requirement360Panel({
   };
 
   const handleUnlinkDoc = async (doc: RelationItem) => {
+    if (!canWrite || unlinkingDocId !== null) return;
     const docId = Number(doc.id);
     setUnlinkingDocId(docId);
     try {
@@ -377,9 +354,9 @@ export function Requirement360Panel({
 
   const showAllLinkedTestCases = () => {
     onViewLinkedTestCases();
-    window.setTimeout(() => {
+    window.requestAnimationFrame(() => {
       document.getElementById('linked-test-cases')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 0);
+    });
   };
 
   const linkButton = (label: string, onClick: () => void) => (
@@ -551,14 +528,10 @@ export function Requirement360Panel({
       <Dialog
         open={planDialogOpen}
         onOpenChange={(open) => {
-          setPlanDialogOpen(open);
-          if (!open) {
-            setSelectedPlanIds([]);
-            setPlanSearch('');
-          }
+          if (!open && !linkingPlans) closePlanPicker();
         }}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent isRTL={isRTL} className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('linkTestPlan')}</DialogTitle>
             <DialogDescription>{t('requirementScopeDesc')}</DialogDescription>
@@ -567,17 +540,16 @@ export function Requirement360Panel({
             value={planSearch}
             onChange={(event) => setPlanSearch(event.target.value)}
             placeholder={t('searchTestPlansToScope')}
+            aria-label={t('searchTestPlansToScope')}
+            maxLength={100}
+            disabled={linkingPlans}
           />
           <div className="max-h-72 space-y-2 overflow-y-auto pe-1">
             {plansLoading ? (
               <div className="flex items-center justify-center py-6 text-sm text-slate-500">
                 <Loader2 className="h-4 w-4 animate-spin" />
               </div>
-            ) : plansError ? (
-              <p className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">
-                {plansError}
-              </p>
-            ) : availablePlans.length === 0 ? (
+            ) : availablePlans.length === 0 && !planPicker.isError ? (
               <p className="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
                 {t('noTestPlansMatchSearch')}
               </p>
@@ -589,6 +561,7 @@ export function Requirement360Panel({
                 >
                   <Checkbox
                     checked={selectedPlanIds.includes(plan.id)}
+                    disabled={linkingPlans || (selectedPlanIds.length >= MAX_PLAN_LINK_SELECTION && !selectedPlanIds.includes(plan.id))}
                     onCheckedChange={(checked) => togglePlan(plan.id, checked === true)}
                   />
                   <span className="min-w-0 flex-1">
@@ -601,9 +574,20 @@ export function Requirement360Panel({
                 </label>
               ))
             )}
+            {planPicker.isError && !plansLoading && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+                {getApiErrorMessage(planPicker.error, t('failedToLoadRequirementTestPlans'))}
+                <Button type="button" variant="outline" size="sm" onClick={() => void planPicker.refetch()}>{t('retry')}</Button>
+              </div>
+            )}
+            {planPicker.hasNextPage && !plansLoading && (
+              <Button type="button" variant="outline" size="sm" disabled={planPicker.isFetching || linkingPlans} onClick={() => void planPicker.fetchNextPage()}>
+                {t(planPicker.isFetchingNextPage ? 'loading' : 'loadMore')}
+              </Button>
+            )}
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setPlanDialogOpen(false)}>
+            <Button type="button" variant="outline" disabled={linkingPlans} onClick={closePlanPicker}>
               {t('cancel')}
             </Button>
             <Button type="button" onClick={handleLinkPlans} disabled={linkingPlans || selectedPlanIds.length === 0}>
@@ -617,14 +601,10 @@ export function Requirement360Panel({
       <Dialog
         open={docDialogOpen}
         onOpenChange={(open) => {
-          setDocDialogOpen(open);
-          if (!open) {
-            setSelectedDocIds([]);
-            setDocSearch('');
-          }
+          if (!open && !linkingDocs) closeDocPicker();
         }}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent isRTL={isRTL} className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('linkDoc')}</DialogTitle>
             <DialogDescription>{t('docLinkedRequirementsHint')}</DialogDescription>
@@ -633,17 +613,15 @@ export function Requirement360Panel({
             value={docSearch}
             onChange={(event) => setDocSearch(event.target.value)}
             placeholder={t('docSearchPlaceholder')}
+            aria-label={t('docSearchPlaceholder')}
+            disabled={linkingDocs}
           />
           <div className="max-h-72 space-y-2 overflow-y-auto pe-1">
             {docsLoading ? (
               <div className="flex items-center justify-center py-6 text-sm text-slate-500">
                 <Loader2 className="h-4 w-4 animate-spin" />
               </div>
-            ) : docsError ? (
-              <p className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">
-                {docsError}
-              </p>
-            ) : availableDocs.length === 0 ? (
+            ) : availableDocs.length === 0 && !docPicker.isError ? (
               <p className="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
                 {t('noDocsAvailableToLink')}
               </p>
@@ -655,6 +633,7 @@ export function Requirement360Panel({
                 >
                   <Checkbox
                     checked={selectedDocIds.includes(doc.id)}
+                    disabled={linkingDocs}
                     onCheckedChange={(checked) => toggleDoc(doc.id, checked === true)}
                   />
                   <span className="min-w-0 flex-1">
@@ -667,9 +646,20 @@ export function Requirement360Panel({
                 </label>
               ))
             )}
+            {docPicker.isError && !docsLoading && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+                {getApiErrorMessage(docPicker.error, t('failedToLoadRequirementDocs'))}
+                <Button type="button" variant="outline" size="sm" onClick={() => void docPicker.refetch()}>{t('retry')}</Button>
+              </div>
+            )}
+            {docPicker.hasNextPage && !docsLoading && (
+              <Button type="button" variant="outline" size="sm" disabled={docPicker.isFetching || linkingDocs} onClick={() => void docPicker.fetchNextPage()}>
+                {t(docPicker.isFetchingNextPage ? 'loading' : 'loadMore')}
+              </Button>
+            )}
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDocDialogOpen(false)}>
+            <Button type="button" variant="outline" disabled={linkingDocs} onClick={closeDocPicker}>
               {t('cancel')}
             </Button>
             <Button type="button" onClick={handleLinkDocs} disabled={linkingDocs || selectedDocIds.length === 0}>

@@ -1,6 +1,6 @@
 import { Project, TestSuite, TestCase, TestRun, TestResult, User, TestRunStatistics, CustomFieldDefinition, CustomFieldValue, TestCaseWithCustomFields, JiraIntegration, JiraIssue, Notification, AuditTrail, AuditTrailList, AuditTrailFilters, ActivitySummary, EntityHistory, Requirement, RequirementCreate, RequirementUpdate, RequirementCoverageList, RequirementVersion, RequirementComment, RequirementFolder, Milestone, MilestoneCreate, MilestoneUpdate, MilestoneStats, SharedStep, SharedStepCreate, SharedStepUpdate, DocSpace, DocSpaceCreate, DocSpaceUpdate, DocFolder, Doc, DocListItem, DocCreate, DocUpdate, DocVersion, DocRequirementLink, DocConvertRequest, DocConvertPreview, DocConvertResult, DocConvertEnhanceRequest, DocConvertEnhanceResult, DocShareInfo, DocShareScope, DocShareGrantCreate, DocShareAuditEntry, DocPublicView, DocStats, DocStatsOverview, DocRelatedLink, DocSuggestion, DocFacets, DocListPage, DocFeedback, DocFeedbackSummary, DocReviewView, DocFeedbackType, DocDuplicateCandidate, DocMergeResult, DocImpactRequest, DocImpactAnalysis, ReleaseNotesGenerateRequest, ReleaseNotesPreview, ReleaseNote, ReleaseNoteListItem, ReleaseNoteCreate, ReleaseNoteUpdate, ReleaseNoteStatus, WatchStatus, WatchEntityType } from "@/types";
 import { api, resolveProjectSeq, seqAPI, getApiErrorMessage } from "./client";
-import type { RequirementLinkedTestCase, RequirementLinkedTestCaseHistoryItem, RequirementRelationshipSummary, RequirementTraceabilitySummary } from "@/types";
+import type { RequirementLinkedTestCase, RequirementLinkedTestCaseHistoryItem, RequirementLinkedTestPlan, RequirementRelationshipSummary, RequirementTraceabilitySummary } from "@/types";
 
 // Watch / change-notification subscriptions, shared by docs, requirements, and
 // work items. The backend exposes `/{collection}/{id}/watch` per entity kind.
@@ -201,7 +201,8 @@ export const requirementsAPI = {
       milestone_id?: number;
       skip?: number;
       limit?: number;
-    } = {}
+    } = {},
+    signal?: AbortSignal,
   ) => {
     const params = new URLSearchParams({
       skip: String(filters.skip ?? 0),
@@ -212,7 +213,9 @@ export const requirementsAPI = {
         params.append(key, String(value));
       }
     });
-    const response = await api.get(`/requirements/${id}/test-plans?${params}`);
+    const response = await api.get<{ items: RequirementLinkedTestPlan[]; total: number; skip: number }>(
+      `/requirements/${id}/test-plans?${params}`, { signal },
+    );
     return response.data;
   },
   bulkUpdateTestPlans: async (id: number, payload: { test_plan_ids: number[]; action: 'link' | 'unlink' }) => {
@@ -266,6 +269,7 @@ export interface DocListParams {
   tag?: string;
   q?: string;
   includeGlobal?: boolean;
+  excludeRequirementId?: number;
   pinnedOnly?: boolean;
   visitedOnly?: boolean;
   sort?: 'latest_edited' | 'latest_visited' | 'created' | 'title';
@@ -282,6 +286,7 @@ const docListQuery = (params: DocListParams) => ({
   tag: params.tag,
   q: params.q,
   include_global: params.includeGlobal,
+  exclude_requirement_id: params.excludeRequirementId,
   pinned_only: params.pinnedOnly,
   visited_only: params.visitedOnly,
   sort: params.sort,
@@ -342,8 +347,8 @@ export const docsAPI = {
     const response = await api.get('/docs', { params: docListQuery(params) });
     return response.data;
   },
-  listPaged: async (params: DocListParams = {}): Promise<DocListPage> => {
-    const response = await api.get('/docs', { params: docListQuery(params) });
+  listPaged: async (params: DocListParams = {}, signal?: AbortSignal): Promise<DocListPage> => {
+    const response = await api.get('/docs', { params: docListQuery(params), signal });
     const total = Number(response.headers['x-total-count'] ?? response.data.length);
     return { items: response.data, total: Number.isFinite(total) ? total : response.data.length };
   },
