@@ -1229,6 +1229,7 @@ function RequirementDetailPage() {
                   <FileText className="h-4 w-4 shrink-0 text-slate-400" />
                   <span className="truncate">{t('description')}</span>
                 </h2>
+                {hasRightSidebarCards && (
                 <Button
                   type="button"
                   variant="outline"
@@ -1241,6 +1242,7 @@ function RequirementDetailPage() {
                 >
                   <ToggleRightSidebarIcon className="h-4 w-4" />
                 </Button>
+                )}
               </div>
               {hasDescription ? (
                 <RichTextContent html={sourceDocument?.intro ?? descriptionHtml} />

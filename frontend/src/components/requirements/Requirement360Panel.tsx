@@ -55,6 +55,7 @@ type RelationItem = Record<string, any>;
 const RELATION_ITEM_LIMIT = 8;
 const PICKER_PAGE_SIZE = 25;
 const MAX_PLAN_LINK_SELECTION = 200;
+const MAX_DOC_LINK_SELECTION = 50;
 
 const humanize = (value?: string | null): string =>
   (value || '').replace(/[_-]+/g, ' ').trim();
@@ -255,7 +256,11 @@ export function Requirement360Panel({
   };
 
   const toggleDoc = (id: number, checked: boolean) => {
-    setSelectedDocIds((current) => (checked ? [...current, id] : current.filter((value) => value !== id)));
+    setSelectedDocIds((current) => (
+      checked
+        ? (current.includes(id) || current.length >= MAX_DOC_LINK_SELECTION ? current : [...current, id])
+        : current.filter((value) => value !== id)
+    ));
   };
 
   const handleUpdatePlans = async () => {
@@ -668,7 +673,8 @@ export function Requirement360Panel({
                 >
                   <Checkbox
                     checked={selectedDocIds.includes(doc.id)}
-                    disabled={linkingDocs}
+                    disabled={linkingDocs || (selectedDocIds.length >= MAX_DOC_LINK_SELECTION && !selectedDocIds.includes(doc.id))}
+                    title={t('selectionLimitReached', { count: MAX_DOC_LINK_SELECTION })}
                     onCheckedChange={(checked) => toggleDoc(doc.id, checked === true)}
                   />
                   <span className="min-w-0 flex-1">

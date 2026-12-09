@@ -1912,6 +1912,7 @@ export const fa = {
     linkDoc: 'لینک سند',
     manageRequirementLinks: 'مدیریت پیوندها',
     showOnlyLinked: 'فقط موارد پیوندشده نمایش داده شود',
+    selectionLimitReached: 'حداکثر {count} مورد را انتخاب کنید.',
     unlinkSelectedCount: 'حذف پیوند موارد انتخاب‌شده ({count})',
     requirementDocsUnlinked: 'پیوند {count} سند از این نیازمندی حذف شد.',
     linkSelectedDocs: 'لینک اسناد ({count})',

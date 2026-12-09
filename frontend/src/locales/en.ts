@@ -1676,6 +1676,7 @@ export const en = {
   linkDoc: 'Link doc',
   manageRequirementLinks: 'Manage links',
   showOnlyLinked: 'Show only linked items',
+  selectionLimitReached: 'Select at most {count} items.',
   unlinkSelectedCount: 'Unlink selected ({count})',
   requirementDocsUnlinked: '{count} document(s) unlinked from this requirement.',
   linkSelectedDocs: 'Link docs ({count})',

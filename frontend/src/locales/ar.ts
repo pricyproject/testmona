@@ -1881,6 +1881,7 @@ export const ar = {
     linkDoc: 'ربط مستند',
     manageRequirementLinks: 'إدارة الروابط',
     showOnlyLinked: 'عرض العناصر المرتبطة فقط',
+    selectionLimitReached: 'حدد {count} عنصرًا كحد أقصى.',
     unlinkSelectedCount: 'إلغاء ربط المحدد ({count})',
     requirementDocsUnlinked: 'تم إلغاء ربط {count} مستند من هذا المتطلب.',
     linkSelectedDocs: 'ربط المستندات ({count})',
