@@ -47,7 +47,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { testRunsAPI, testCasesAPI, sectionsAPI, usersAPI, testSuitesAPI, environmentsAPI, enumsAPI, testPlansAPI, getApiErrorMessage, type TestPlanTestCaseScope } from '@/lib/api';
-import { TestRun, TestCase } from '@/types';
+import { TestRun, TestCase, TestCaseSection } from '@/types';
 import { entityKey } from '@/lib/utils';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
@@ -65,17 +65,7 @@ interface User {
   is_active: boolean;
 }
 
-// Define Section interface to match backend TestCaseSection model
-interface Section {
-  id: number;
-  name: string;
-  description?: string;
-  test_suite_id: number;
-  parent_section_id?: number;
-  order_index: number;
-  is_active: boolean;
-  created_at: string;
-  updated_at?: string;
+interface Section extends TestCaseSection {
   subsections?: Section[];
 }
 
