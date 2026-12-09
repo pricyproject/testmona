@@ -253,7 +253,8 @@ const extractSourceDocument = (decoded: string): SourceDoc | null => {
     .reverse()
     .find((index) => lines[index].trim() && !/^Key:\s*/i.test(lines[index].trim()) && lines[index].trim() !== '---');
   const heading = headingIndex !== undefined ? lines[headingIndex].trim() : '';
-  const sourceUrl = getSourceUrl(lines[sourceIndex].replace(/^Source:\s*/i, '').trim());
+  const sourceLine = lines[sourceIndex].replace(/^Source:\s*/i, '').trim();
+  const sourceUrl = getSourceUrl(sourceLine.match(/https?:\/\/[^\s<>"']+/i)?.[0] ?? sourceLine);
   const body = lines.slice(sourceIndex + 1).join('\n').trim();
   const intro = lines.slice(0, headingIndex ?? sourceIndex).join('\n').replace(/---\s*$/g, '').trim();
   const markup = [
@@ -261,7 +262,7 @@ const extractSourceDocument = (decoded: string): SourceDoc | null => {
     heading ? `<h2>${escapeSourceHtml(heading)}</h2>` : '',
     `<p><strong>Source:</strong> ${sourceUrl
       ? `<a href="${escapeSourceHtml(sourceUrl)}">${escapeSourceHtml(sourceUrl)}</a>`
-      : escapeSourceHtml(lines[sourceIndex].replace(/^Source:\s*/i, '').trim())}</p>`,
+      : escapeSourceHtml(sourceLine)}</p>`,
     `<pre>${escapeSourceHtml(body)}</pre>`,
     '</section>',
   ].join('');
