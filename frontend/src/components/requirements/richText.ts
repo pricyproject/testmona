@@ -18,7 +18,10 @@ export const decodeEntitiesDeep = (value?: string | null): string => {
   return decoded;
 };
 
-export const isHtmlMarkup = (value: string): boolean => /<[a-z][\s\S]*>/i.test(value);
+// Treat only real HTML elements as markup. A bare placeholder like "<TBD>"
+// must stay visible text rather than being parsed away by the HTML pipeline.
+export const isHtmlMarkup = (value: string): boolean =>
+  /<\/?(?:a|abbr|audio|b|blockquote|body|br|caption|code|col|colgroup|dd|del|details|div|dl|dt|em|figcaption|figure|font|h[1-6]|head|hr|html|i|iframe|img|input|ins|kbd|li|mark|meta|ol|p|pre|s|samp|script|section|small|source|span|strong|style|sub|summary|sup|table|tbody|td|tfoot|th|thead|title|tr|tt|u|ul|var|video)\b[^>]*>/i.test(value);
 
 export const htmlToReadableText = (value?: string | null): string => {
   const decoded = decodeEntitiesDeep(value);
@@ -28,7 +31,7 @@ export const htmlToReadableText = (value?: string | null): string => {
   const template = document.createElement('template');
   template.innerHTML = decoded;
   template.content.querySelectorAll('script, style').forEach((element) => element.remove());
-  template.content.querySelectorAll('br, p, div, li, h1, h2, h3, h4, h5, h6, pre, tr').forEach((element) => {
+  template.content.querySelectorAll('br, p, div, li, h1, h2, h3, h4, h5, h6, pre, tr, td, th, dt, dd, blockquote, section, figcaption').forEach((element) => {
     element.after('\n');
   });
   return template.content.textContent?.replace(/\n{3,}/g, '\n\n').trim() ?? '';
