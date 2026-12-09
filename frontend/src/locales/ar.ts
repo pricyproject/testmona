@@ -1742,6 +1742,7 @@ export const ar = {
     versionHistory: 'سجل الإصدارات',
     versionsLoadFailed: 'فشل تحميل سجل الإصدارات.',
     versionRestored: 'تمت الاستعادة إلى الإصدار {n}',
+    versionRestoredFrom: 'تمت الاستعادة من الإصدار {n}',
     versionRestoreFailed: 'فشل استعادة هذا الإصدار.',
     noVersionsYet: 'لم يتم تسجيل أي إصدارات بعد.',
     noTextChanges: 'لا توجد تغييرات نصية',

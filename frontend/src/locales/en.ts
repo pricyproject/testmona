@@ -1537,6 +1537,7 @@ export const en = {
   versionHistory: 'Version history',
   versionsLoadFailed: 'Failed to load version history.',
   versionRestored: 'Restored to v{n}',
+  versionRestoredFrom: 'Restored from v{n}',
   versionRestoreFailed: 'Failed to restore this version.',
   noVersionsYet: 'No versions recorded yet.',
   noTextChanges: 'No text changes',

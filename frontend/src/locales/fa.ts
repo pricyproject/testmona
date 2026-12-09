@@ -1773,6 +1773,7 @@ export const fa = {
     versionHistory: 'تاریخچه نسخه‌ها',
     versionsLoadFailed: 'بارگذاری تاریخچه نسخه‌ها ناموفق بود.',
     versionRestored: 'به نسخه {n} بازگردانده شد',
+    versionRestoredFrom: 'از نسخه {n} بازگردانده شد',
     versionRestoreFailed: 'بازگردانی این نسخه ناموفق بود.',
     noVersionsYet: 'هنوز نسخه‌ای ثبت نشده است.',
     noTextChanges: 'بدون تغییر متنی',

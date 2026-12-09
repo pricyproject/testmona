@@ -146,6 +146,10 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
               ['tags', decodeHtmlEntities(prev.tags ?? ''), decodeHtmlEntities(version.tags ?? '')],
               ['estEffort', String(prev.estimated_effort ?? ''), String(version.estimated_effort ?? '')],
             ] as const).filter(([, from, to]) => from !== to) : [];
+            const restoredFrom = version.action === 'restored'
+              ? /^Restored from v(\d+)$/i.exec(version.change_note ?? '')
+              : null;
+            const changeNote = restoredFrom ? t('versionRestoredFrom', { n: restoredFrom[1] }) : version.change_note;
             return (
               <li key={version.id} className="relative sm:ps-8">
                 <span className={`absolute top-1.5 hidden h-6 w-6 items-center justify-center rounded-full ring-4 ring-white dark:ring-slate-900 sm:flex ${meta.tone}`} style={{ insetInlineStart: 0 }}>
@@ -180,8 +184,8 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
                     )}
                   </div>
 
-                  {version.change_note && (
-                    <p className="mt-1 text-xs italic text-muted-foreground">{version.change_note}</p>
+                  {changeNote && (
+                    <p className="mt-1 text-xs italic text-muted-foreground">{changeNote}</p>
                   )}
 
                   {compareMode && prev && (
@@ -201,10 +205,10 @@ export function RequirementVersionHistory({ requirementId, canEdit, onRestored, 
                   {isExpanded && (
                     <div className="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm dark:border-slate-700">
                       <div className="flex flex-wrap gap-2 text-xs">
-                        <Badge variant="outline">{t('status')}: {version.status || '—'}</Badge>
-                        <Badge variant="outline">{t('priority')}: {version.priority || '—'}</Badge>
+                        <Badge variant="outline">{t('status')}: {version.status ? t(version.status) : '—'}</Badge>
+                        <Badge variant="outline">{t('priority')}: {version.priority ? t(version.priority) : '—'}</Badge>
                         {version.estimated_effort != null && <Badge variant="outline">{t('estEffort')}: {version.estimated_effort}</Badge>}
-                        {version.tags && <Badge variant="outline">{version.tags}</Badge>}
+                        {version.tags && <Badge variant="outline">{decodeHtmlEntities(version.tags)}</Badge>}
                       </div>
                       <div>
                         <p className="text-xs font-semibold text-muted-foreground">{t('title')}</p>
