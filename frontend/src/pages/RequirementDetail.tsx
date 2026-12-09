@@ -1144,7 +1144,7 @@ function RequirementDetailPage() {
             <div className="flex shrink-0 flex-wrap gap-2">
               <WatchButton entityType="requirement" entityId={requirement.id} />
               {canWrite && (
-              <Button type="button" size="sm" variant="outline" onClick={() => setAiDialogOpen(true)}>
+              <Button type="button" size="sm" variant="outline" onClick={() => { setAiGenerationError(''); setAiDialogOpen(true); }}>
                 <Wand2 className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
                 {t('generateTestCases')}
               </Button>
