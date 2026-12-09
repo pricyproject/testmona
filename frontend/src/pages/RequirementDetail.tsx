@@ -225,6 +225,9 @@ const getSourceUrl = (value: string | null): string => {
   }
 };
 
+const escapeSourceHtml = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
 const extractSourceDocument = (decoded: string): SourceDoc | null => {
   if (typeof document !== 'undefined' && /data-requirement-source=/i.test(decoded)) {
     const template = document.createElement('template');
@@ -253,7 +256,16 @@ const extractSourceDocument = (decoded: string): SourceDoc | null => {
   const sourceUrl = getSourceUrl(lines[sourceIndex].replace(/^Source:\s*/i, '').trim());
   const body = lines.slice(sourceIndex + 1).join('\n').trim();
   const intro = lines.slice(0, headingIndex ?? sourceIndex).join('\n').replace(/---\s*$/g, '').trim();
-  return { heading, sourceUrl, body, intro };
+  const markup = [
+    `<section data-requirement-source="true" data-requirement-source-url="${escapeSourceHtml(sourceUrl)}">`,
+    heading ? `<h2>${escapeSourceHtml(heading)}</h2>` : '',
+    `<p><strong>Source:</strong> ${sourceUrl
+      ? `<a href="${escapeSourceHtml(sourceUrl)}">${escapeSourceHtml(sourceUrl)}</a>`
+      : escapeSourceHtml(lines[sourceIndex].replace(/^Source:\s*/i, '').trim())}</p>`,
+    `<pre>${escapeSourceHtml(body)}</pre>`,
+    '</section>',
+  ].join('');
+  return { heading, sourceUrl, body, intro, markup };
 };
 
 export function RequirementDetail() {
