@@ -1455,6 +1455,11 @@ def register_requirements_defects_plans_routes(app):
             if dataset is None or dataset.project_id != requirement.project_id:
                 raise HTTPException(status_code=400, detail="Dataset must belong to this requirement project")
 
+        # Mirror the regular create-case endpoint so the first case created from
+        # a requirement still seeds the project's default definitions.
+        crud.ensure_default_priority_and_test_type_definitions(db, requirement.project_id, current_user.id)
+        crud.ensure_default_environment_definitions(db, requirement.project_id, current_user.id)
+
         try:
             db_test_case = crud.create_test_case(
                 db=db, test_case=test_case, created_by=current_user.id, commit=False,
