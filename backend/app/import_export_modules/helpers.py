@@ -613,7 +613,14 @@ def get_external_key_field_ids(custom_fields: List[CustomFieldDefinition]) -> Se
 
 
 def build_duplicate_indexes(db: Session, test_suite_id: int, custom_fields: List[CustomFieldDefinition]) -> Dict[str, Dict[Any, TestCase]]:
-    existing_cases = db.query(TestCase).filter(TestCase.test_suite_id == test_suite_id).all()
+    # Soft-deleted cases are invisible everywhere else (list, export, duplicate
+    # summary). Matching imports against them reports phantom duplicates that
+    # block re-importing a CSV whose cases were deleted — the very cases a
+    # tester (who can delete test content) tends to hit in a reused suite.
+    existing_cases = db.query(TestCase).filter(
+        TestCase.test_suite_id == test_suite_id,
+        TestCase.is_deleted.is_not(True),
+    ).all()
     by_id = {case.id: case for case in existing_cases}
     by_reference = {normalize_match_value(case.reference): case for case in existing_cases if normalize_match_value(case.reference)}
     by_title_suite = {normalize_match_value(case.title): case for case in existing_cases if normalize_match_value(case.title)}
