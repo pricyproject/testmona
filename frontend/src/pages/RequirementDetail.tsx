@@ -2070,6 +2070,9 @@ function RequirementDetailPage() {
                     <label key={testCase.id} className="flex min-w-0 cursor-pointer items-start gap-3 border-b border-slate-100 p-3 text-sm last:border-b-0 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-950/50">
                       <Checkbox
                         disabled={bulkUpdating || (selectedAvailableTestCaseIds.length >= MAX_CASE_LINK_SELECTION && !selectedAvailableTestCaseIds.includes(testCase.id))}
+                        title={selectedAvailableTestCaseIds.length >= MAX_CASE_LINK_SELECTION && !selectedAvailableTestCaseIds.includes(testCase.id)
+                          ? t('selectionLimitReached', { count: MAX_CASE_LINK_SELECTION })
+                          : undefined}
                         checked={selectedAvailableTestCaseIds.includes(testCase.id)}
                         onCheckedChange={() => toggleAvailableSelection(testCase.id)}
                       />

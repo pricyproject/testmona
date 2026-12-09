@@ -252,7 +252,11 @@ export function Requirement360Panel({
   };
 
   const togglePlan = (id: number, checked: boolean) => {
-    setSelectedPlanIds((current) => (checked ? [...current, id] : current.filter((value) => value !== id)));
+    setSelectedPlanIds((current) => (
+      checked
+        ? (current.includes(id) || current.length >= MAX_PLAN_LINK_SELECTION ? current : [...current, id])
+        : current.filter((value) => value !== id)
+    ));
   };
 
   const toggleDoc = (id: number, checked: boolean) => {
@@ -595,6 +599,9 @@ export function Requirement360Panel({
                   <Checkbox
                     checked={selectedPlanIds.includes(plan.id)}
                     disabled={linkingPlans || (selectedPlanIds.length >= MAX_PLAN_LINK_SELECTION && !selectedPlanIds.includes(plan.id))}
+                    title={selectedPlanIds.length >= MAX_PLAN_LINK_SELECTION && !selectedPlanIds.includes(plan.id)
+                      ? t('selectionLimitReached', { count: MAX_PLAN_LINK_SELECTION })
+                      : undefined}
                     onCheckedChange={(checked) => togglePlan(plan.id, checked === true)}
                   />
                   <span className="min-w-0 flex-1">
@@ -674,7 +681,9 @@ export function Requirement360Panel({
                   <Checkbox
                     checked={selectedDocIds.includes(doc.id)}
                     disabled={linkingDocs || (selectedDocIds.length >= MAX_DOC_LINK_SELECTION && !selectedDocIds.includes(doc.id))}
-                    title={t('selectionLimitReached', { count: MAX_DOC_LINK_SELECTION })}
+                    title={selectedDocIds.length >= MAX_DOC_LINK_SELECTION && !selectedDocIds.includes(doc.id)
+                      ? t('selectionLimitReached', { count: MAX_DOC_LINK_SELECTION })
+                      : undefined}
                     onCheckedChange={(checked) => toggleDoc(doc.id, checked === true)}
                   />
                   <span className="min-w-0 flex-1">
