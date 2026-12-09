@@ -23,7 +23,7 @@ const STEP_LINE = /^(Given|When|Then|And|But|\*)[ \t]+(.*)$/i;
 const GHERKIN_HEADER = /^[ \t]*(Feature|Rule|Background|Scenario Outline|Scenario Template|Scenario|Example):/im;
 
 export const isGherkinText = (value?: string | null): boolean =>
-  Boolean(value && (GHERKIN_HEADER.test(value) || (value.match(/^[ \t]*(?:Given|When|Then)[ \t]+\S.*$/gim)?.length ?? 0) >= 2));
+  Boolean(value && (GHERKIN_HEADER.test(value) || /^[ \t]*(?:Given|When|Then)(?:[ \t]+|$)/im.test(value)));
 
 export const parseGherkin = (value: string): ParsedGherkin => {
   const parsed: ParsedGherkin = {
