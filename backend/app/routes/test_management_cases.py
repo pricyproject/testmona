@@ -12,6 +12,7 @@ from ..database import get_db
 from ..auth import get_current_active_user
 from ..models import TestCase, TestResult, TestRun, User, TestCaseRevision, ResultStatus, canonical_result_status
 from ..services import notification_engine, watch_service
+from ..services.test_case_service import initialize_created_test_case
 from .test_management_helpers import *
 
 logger = logging.getLogger(__name__)
@@ -284,48 +285,11 @@ def register_case_routes(app):
         # all test cases are assigned to projects through their test suite
         db_test_case = crud.create_test_case(db=db, test_case=test_case, created_by=current_user.id)
 
-        try:
-            initial_revision_data = {
-                "test_case_id": db_test_case.id,
-                "title": db_test_case.title,
-                "description": db_test_case.description,
-                "test_type": db_test_case.test_type,
-                "preconditions": db_test_case.preconditions,
-                "steps": db_test_case.steps,
-                "expected_result": db_test_case.expected_result,
-                "priority": db_test_case.priority,
-                "tags": db_test_case.tags_cache,  # snapshot the comma-joined tag names
-                "changed_fields": {"created": "created"},
-                "change_reason": "Initial version",
-                "created_by": current_user.id,
-            }
-            crud.create_test_case_revision(db, schemas.TestCaseRevisionCreate(**initial_revision_data))
-        except Exception as e:
-            logger.error("Failed to create initial revision for test case %s: %s", db_test_case.id, e)
-        
-        # Create audit trail
-        try:
-            from ..services.audit_service import get_audit_service
-            from ..schemas_audit import AuditTrailCreate
-            from ..models import AuditAction, EntityType
-            audit_service = get_audit_service(db)
-            project_id = test_suite.project_id if test_suite else None
-            audit_data = AuditTrailCreate(
-                user_id=current_user.id,
-                action=AuditAction.CREATE.value,
-                entity_type=EntityType.TEST_CASE.value,
-                entity_id=db_test_case.id,
-                project_id=project_id,
-                description=f"Test case created: {db_test_case.title or 'Untitled'}",
-            )
-            audit_service.create_audit_trail(audit_data)
-        except Exception as e:
-            logger.warning(f"Failed to create audit trail for test case creation: {e}")
-
-        # The author auto-watches the new test case for later change alerts.
-        watch_service.auto_watch(
-            db, entity_type=watch_service.TEST_CASE, entity_id=db_test_case.id,
-            user_ids=[db_test_case.created_by],
+        initialize_created_test_case(
+            db,
+            test_case=db_test_case,
+            project_id=test_suite.project_id,
+            actor_id=current_user.id,
         )
 
         return db_test_case

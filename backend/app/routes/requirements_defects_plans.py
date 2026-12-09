@@ -25,6 +25,7 @@ from ..services.tracker_import_service import fetch_requirement_from_tracker
 from ..services import feature_file_service
 from ..services import notification_engine
 from ..services import watch_service
+from ..services.test_case_service import initialize_created_test_case
 from ..services.doc_conversion_service import markdown_to_html
 from ..crud import (
     create_requirement, get_requirements, get_requirement, update_requirement, delete_requirement,
@@ -1482,6 +1483,12 @@ def register_requirements_defects_plans_routes(app):
             logger.exception("Failed to create and link test case for requirement %s", requirement.id)
             raise HTTPException(status_code=500, detail="Failed to create and link test case")
 
+        initialize_created_test_case(
+            db,
+            test_case=db_test_case,
+            project_id=requirement.project_id,
+            actor_id=current_user.id,
+        )
         _audit_requirement_tc_link(db, current_user, requirement, db_test_case, "link", entry.id)
         return _test_case_to_linked_response(db, db_test_case, link_id=entry.id, linked=True)
 
