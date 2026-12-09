@@ -511,6 +511,8 @@ def _doc_filter_conditions(
         link = models.DocRequirementLink
         linked = exists().where(link.doc_id == D.id, link.requirement_id == requirement_id)
         conds.append(linked if linked_requirement_id is not None else ~linked)
+        if project_id is not None:
+            conds.append(D.project_id == project_id)
     return conds
 
 
