@@ -1768,7 +1768,10 @@ def register_requirements_defects_plans_routes(app):
             models.Doc, models.Doc.id == models.DocRequirementLink.doc_id,
         ).options(
             joinedload(models.DocRequirementLink.doc),
-        ).filter(models.DocRequirementLink.requirement_id == requirement.id)
+        ).filter(
+            models.DocRequirementLink.requirement_id == requirement.id,
+            models.Doc.project_id == requirement.project_id,
+        )
         doc_links = doc_link_query.order_by(models.DocRequirementLink.id.desc()).limit(10).all()
 
         return schemas.RequirementRelationshipSummary(

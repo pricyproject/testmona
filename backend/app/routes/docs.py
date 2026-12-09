@@ -1217,8 +1217,12 @@ def register_docs_routes(app) -> None:
         requirement_filter = linked_requirement_id or exclude_requirement_id
         if requirement_filter is not None:
             requirement = db.get(models.Requirement, requirement_filter)
-            if requirement is None or project_id != requirement.project_id:
+            if requirement is None:
+                raise HTTPException(status_code=404, detail="Requirement not found")
+            if project_id is not None and project_id != requirement.project_id:
                 raise HTTPException(status_code=404, detail="Requirement not found in this project")
+            project_id = requirement.project_id
+            _require_feature_enabled(db, project_id, "doc_hub")
             _require(current_user, project_id, "read", db)
             include_global = False
 
