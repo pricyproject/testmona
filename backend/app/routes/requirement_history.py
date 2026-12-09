@@ -277,6 +277,7 @@ def register_requirement_history_routes(app) -> None:
 
         parent_author_id: Optional[int] = None
         parent_id: Optional[int] = None
+        parent_thread: Optional[models.RequirementComment] = None
         if payload.parent_id is not None:
             parent = (
                 db.query(models.RequirementComment)
@@ -290,6 +291,11 @@ def register_requirement_history_routes(app) -> None:
                 raise HTTPException(status_code=400, detail="Parent comment not found")
             parent_author_id = parent.user_id
             parent_id = parent.parent_id or parent.id
+            parent_thread = parent if parent.parent_id is None else db.get(models.RequirementComment, parent_id)
+            # Replying to a resolved thread reopens it; otherwise the new reply
+            # would be hidden by the default resolved-thread filter.
+            if parent_thread is not None and parent_thread.is_resolved:
+                parent_thread.is_resolved = False
 
         comment = models.RequirementComment(
             requirement_id=requirement_id,
