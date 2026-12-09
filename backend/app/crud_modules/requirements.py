@@ -207,15 +207,19 @@ def restore_requirement_version(
         requirement.priority = Priority(version.priority)
     requirement.tags = version.tags
     requirement.estimated_effort = version.estimated_effort
-    record_requirement_version(
-        db,
-        requirement,
-        action="restored",
-        actor_id=actor_id,
-        change_note=change_note or f"Restored from v{version.version_number}",
-        commit=False,
-    )
-    safe_commit(db)
+    try:
+        record_requirement_version(
+            db,
+            requirement,
+            action="restored",
+            actor_id=actor_id,
+            change_note=change_note or f"Restored from v{version.version_number}",
+            commit=False,
+        )
+        safe_commit(db)
+    except Exception:
+        db.rollback()
+        raise
     db.refresh(requirement)
     return requirement
 
@@ -538,10 +542,14 @@ def update_requirement(
         # Snapshot the new state for version history. When the caller threads a
         # notification batch, the watch broadcast queued here is collected into it
         # so it de-duplicates against the caller's assignment notification.
-        record_requirement_version(
-            db, db_requirement, action="updated", actor_id=actor_id, batch=batch, commit=False,
-        )
-        safe_commit(db)
+        try:
+            record_requirement_version(
+                db, db_requirement, action="updated", actor_id=actor_id, batch=batch, commit=False,
+            )
+            safe_commit(db)
+        except Exception:
+            db.rollback()
+            raise
         db.refresh(db_requirement)
     return db_requirement
 

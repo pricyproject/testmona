@@ -165,10 +165,12 @@ type AIDraftTestCase = {
   selected?: boolean;
 };
 
-const draftStepsText = (draft: AIDraftTestCase): string =>
-  draft.test_steps.length
-    ? draft.test_steps.filter((step) => step.action.trim()).map((step, index) => `${index + 1}. ${step.action.trim()}`).join('\n').slice(0, 8000)
+const draftStepsText = (draft: AIDraftTestCase): string => {
+  const steps = draft.test_steps.filter((step) => step.action.trim());
+  return steps.length
+    ? steps.map((step, index) => `${index + 1}. ${step.action.trim()}`).join('\n').slice(0, 8000)
     : draft.steps.trim();
+};
 
 async function loadCaseOptions<T>(loadPage: (offset: number, limit: number) => Promise<T[]>, signal: AbortSignal): Promise<T[]> {
   const pageSize = 100;
@@ -993,7 +995,10 @@ function RequirementDetailPage() {
       // before persisting, so edits or section changes since the last check are
       // honored and we never silently inject a duplicate.
       const { map: findingMap, result } = await runDuplicateCheck(aiDrafts, { selectedOnly: true });
-      if (!result) return;
+      if (!result) {
+        toast({ title: t('error'), description: t('failedToCheckDuplicates'), variant: 'destructive' });
+        return;
+      }
       let entriesToCreate = selectedEntries;
       let skippedDuplicates = 0;
       if (!allowDuplicates) {
