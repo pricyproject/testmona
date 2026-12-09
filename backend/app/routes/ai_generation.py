@@ -228,6 +228,20 @@ def _clean_text(value: Any, max_length: int = 4000) -> str:
     return clean_ai_text(value, max_length=max_length)
 
 
+def _normalize_warnings(raw: Any, *, limit: int = 20) -> List[str]:
+    """Accept a list or a single string; never iterate a warning character by character."""
+    if isinstance(raw, str):
+        items: List[Any] = [raw]
+    elif isinstance(raw, dict):
+        items = [f"{key}: {value}" for key, value in raw.items()]
+    elif isinstance(raw, (list, tuple, set)):
+        items = list(raw)
+    else:
+        return []
+    warnings = [str(item).strip() for item in items if str(item).strip()]
+    return warnings[:limit]
+
+
 def _extract_json_object(raw: str) -> dict[str, Any]:
     return extract_json_object(raw)
 
@@ -315,7 +329,7 @@ def _assistant_response_from_parsed(result: Any, action: str, parsed: dict[str, 
                 ))
             except Exception as exc:
                 logger.warning("Skipping malformed AI step expected result %s: %s", index, exc)
-    warnings = [str(item) for item in parsed.get("warnings", []) if item]
+    warnings = _normalize_warnings(parsed.get("warnings"))
     if isinstance(raw_drafts, list) and len(drafts) < len(raw_drafts):
         warnings.append("Some AI draft items were ignored because they were incomplete or malformed.")
     if isinstance(raw_steps, list) and len(response_steps) < min(len(raw_steps), 30):
@@ -503,7 +517,7 @@ def register_ai_generation_routes(app):
             parsed = _extract_json_object(result.content)
             raw_drafts = parsed.get("drafts")
             drafts = _normalize_drafts(raw_drafts, limit=count)
-            warnings = [str(item) for item in parsed.get("warnings", []) if item]
+            warnings = _normalize_warnings(parsed.get("warnings"))
             if isinstance(raw_drafts, list) and len(drafts) < min(len(raw_drafts), count):
                 warnings.append("Some AI draft items were ignored because they were incomplete or malformed.")
         except Exception as exc:
