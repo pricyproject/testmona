@@ -1182,6 +1182,9 @@ def register_docs_routes(app) -> None:
         exclude_requirement_id: Optional[int] = Query(
             None, ge=1, description="Only return documents in this requirement's project that are not linked to it.",
         ),
+        linked_requirement_id: Optional[int] = Query(
+            None, ge=1, description="Only return documents linked to this requirement in the same project.",
+        ),
         pinned_only: bool = Query(False),
         visited_only: bool = Query(False),
         sort: str = Query("latest_edited", pattern="^(latest_edited|latest_visited|created|title)$"),
@@ -1209,8 +1212,11 @@ def register_docs_routes(app) -> None:
         else:
             project_id = None
 
-        if exclude_requirement_id is not None:
-            requirement = db.get(models.Requirement, exclude_requirement_id)
+        if exclude_requirement_id is not None and linked_requirement_id is not None:
+            raise HTTPException(status_code=400, detail="Choose one requirement link filter")
+        requirement_filter = linked_requirement_id or exclude_requirement_id
+        if requirement_filter is not None:
+            requirement = db.get(models.Requirement, requirement_filter)
             if requirement is None or project_id != requirement.project_id:
                 raise HTTPException(status_code=404, detail="Requirement not found in this project")
             _require(current_user, project_id, "read", db)
@@ -1232,6 +1238,7 @@ def register_docs_routes(app) -> None:
             visited_only=visited_only,
             user_id=current_user.id,
             exclude_requirement_id=exclude_requirement_id,
+            linked_requirement_id=linked_requirement_id,
         )
         # Total for pagination — exposed as a header so the body stays a plain list.
         total = crud_docs.count_docs(db, **filter_kwargs)

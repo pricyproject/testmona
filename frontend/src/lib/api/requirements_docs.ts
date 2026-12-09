@@ -270,6 +270,7 @@ export interface DocListParams {
   q?: string;
   includeGlobal?: boolean;
   excludeRequirementId?: number;
+  linkedRequirementId?: number;
   pinnedOnly?: boolean;
   visitedOnly?: boolean;
   sort?: 'latest_edited' | 'latest_visited' | 'created' | 'title';
@@ -287,6 +288,7 @@ const docListQuery = (params: DocListParams) => ({
   q: params.q,
   include_global: params.includeGlobal,
   exclude_requirement_id: params.excludeRequirementId,
+  linked_requirement_id: params.linkedRequirementId,
   pinned_only: params.pinnedOnly,
   visited_only: params.visitedOnly,
   sort: params.sort,

@@ -472,6 +472,7 @@ def _list_columns():
 def _doc_filter_conditions(
     space_id, project_id, folder_id, classification, status, tag, q, include_global, global_only,
     exclude_requirement_id: Optional[int] = None,
+    linked_requirement_id: Optional[int] = None,
 ):
     """Build the WHERE conditions shared by the list and count queries."""
     D = models.Doc
@@ -505,9 +506,11 @@ def _doc_filter_conditions(
     if q:
         like = f"%{q.strip()}%"
         conds.append(or_(D.title.ilike(like), D.content_markdown.ilike(like)))
-    if exclude_requirement_id is not None:
+    requirement_id = linked_requirement_id or exclude_requirement_id
+    if requirement_id is not None:
         link = models.DocRequirementLink
-        conds.append(~exists().where(link.doc_id == D.id, link.requirement_id == exclude_requirement_id))
+        linked = exists().where(link.doc_id == D.id, link.requirement_id == requirement_id)
+        conds.append(linked if linked_requirement_id is not None else ~linked)
     return conds
 
 
@@ -529,12 +532,13 @@ def list_docs(
     skip: int = 0,
     limit: int = 200,
     exclude_requirement_id: Optional[int] = None,
+    linked_requirement_id: Optional[int] = None,
 ):
     """Return lightweight list rows (full body replaced by a short excerpt)."""
     D = models.Doc
     conds = _doc_filter_conditions(
         space_id, project_id, folder_id, classification, status, tag, q, include_global, global_only,
-        exclude_requirement_id,
+        exclude_requirement_id, linked_requirement_id,
     )
     query = db.query(*_list_columns()).filter(*conds)
     if user_id is not None and (sort == "latest_visited" or visited_only):
@@ -575,10 +579,11 @@ def count_docs(
     visited_only: bool = False,
     user_id: Optional[int] = None,
     exclude_requirement_id: Optional[int] = None,
+    linked_requirement_id: Optional[int] = None,
 ) -> int:
     conds = _doc_filter_conditions(
         space_id, project_id, folder_id, classification, status, tag, q, include_global, global_only,
-        exclude_requirement_id,
+        exclude_requirement_id, linked_requirement_id,
     )
     query = db.query(func.count(models.Doc.id)).filter(*conds)
     if user_id is not None and pinned_only:

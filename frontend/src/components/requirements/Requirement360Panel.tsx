@@ -26,6 +26,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { docsAPI, getApiErrorMessage, requirementsAPI } from '@/lib/api';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useToast } from '@/hooks/use-toast';
@@ -179,6 +180,7 @@ export function Requirement360Panel({
   const { toast } = useToast();
 
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
+  const [showLinkedPlans, setShowLinkedPlans] = useState(false);
   const [planSearch, setPlanSearch] = useState('');
   const [planQuery, setPlanQuery] = useState('');
   const [selectedPlanIds, setSelectedPlanIds] = useState<number[]>([]);
@@ -186,6 +188,7 @@ export function Requirement360Panel({
   const [unlinkingPlanId, setUnlinkingPlanId] = useState<number | null>(null);
 
   const [docDialogOpen, setDocDialogOpen] = useState(false);
+  const [showLinkedDocs, setShowLinkedDocs] = useState(false);
   const [docSearch, setDocSearch] = useState('');
   const [docQuery, setDocQuery] = useState('');
   const [selectedDocIds, setSelectedDocIds] = useState<number[]>([]);
@@ -207,20 +210,25 @@ export function Requirement360Panel({
   }, [planSearch, docSearch]);
 
   const planPicker = useInfiniteQuery({
-    queryKey: ['requirement-detail', requirementId, 'plan-picker', planQuery],
+    queryKey: ['requirement-detail', requirementId, 'plan-picker', showLinkedPlans, planQuery],
     enabled: planDialogOpen && canWrite,
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => requirementsAPI.searchTestPlans(requirementId, {
-      linked: false, search: planQuery || undefined, skip: pageParam, limit: PICKER_PAGE_SIZE,
+      linked: showLinkedPlans, search: planQuery || undefined, skip: pageParam, limit: PICKER_PAGE_SIZE,
     }, signal),
     getNextPageParam: ({ items, skip, total }) => items.length && skip + items.length < total ? skip + items.length : undefined,
   });
   const docPicker = useInfiniteQuery({
-    queryKey: ['requirement-detail', requirementId, 'doc-picker', docQuery],
+    queryKey: ['requirement-detail', requirementId, 'doc-picker', showLinkedDocs, docQuery],
     enabled: docDialogOpen && canWrite,
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => docsAPI.listPaged({
-      projectId, excludeRequirementId: requirementId, q: docQuery || undefined, skip: pageParam, limit: PICKER_PAGE_SIZE,
+      projectId,
+      linkedRequirementId: showLinkedDocs ? requirementId : undefined,
+      excludeRequirementId: showLinkedDocs ? undefined : requirementId,
+      q: docQuery || undefined,
+      skip: pageParam,
+      limit: PICKER_PAGE_SIZE,
     }, signal),
     getNextPageParam: ({ items, total }, _pages, skip) => items.length && skip + items.length < total ? skip + items.length : undefined,
   });
@@ -250,18 +258,19 @@ export function Requirement360Panel({
     setSelectedDocIds((current) => (checked ? [...current, id] : current.filter((value) => value !== id)));
   };
 
-  const handleLinkPlans = async () => {
+  const handleUpdatePlans = async () => {
     if (!canWrite || linkingPlans || !selectedPlanIds.length) return;
     setLinkingPlans(true);
     try {
       const result = await requirementsAPI.bulkUpdateTestPlans(requirementId, {
         test_plan_ids: selectedPlanIds,
-        action: 'link',
+        action: showLinkedPlans ? 'unlink' : 'link',
       });
-      const linkedCount = Number(result?.linked_count ?? selectedPlanIds.length);
       toast({
         title: t('success'),
-        description: t('testPlansLinkedToRequirement', { count: linkedCount }),
+        description: showLinkedPlans
+          ? t('testPlansUnlinkedFromRequirement', { count: result.unlinked_count })
+          : t('testPlansLinkedToRequirement', { count: result.linked_count }),
       });
       closePlanPicker();
       onChanged();
@@ -301,31 +310,29 @@ export function Requirement360Panel({
     }
   };
 
-  const handleLinkDocs = async () => {
+  const handleUpdateDocs = async () => {
     if (!canWrite || linkingDocs || !selectedDocIds.length) return;
     setLinkingDocs(true);
     try {
       const results = await Promise.allSettled(
-        selectedDocIds.map((docId) => docsAPI.addRequirementLink(docId, requirementId)),
+        selectedDocIds.map((docId) => showLinkedDocs
+          ? docsAPI.removeRequirementLink(docId, requirementId)
+          : docsAPI.addRequirementLink(docId, requirementId)),
       );
-      const linkedCount = results.filter((result) => result.status === 'fulfilled').length;
+      const updatedCount = results.filter((result) => result.status === 'fulfilled').length;
       const firstFailure = results.find((result) => result.status === 'rejected');
-      if (linkedCount > 0) {
-        toast({
-          title: t('success'),
-          description: t('docsLinkedToRequirement', { count: linkedCount }),
-        });
-        onChanged();
-      }
+      const successMessage = t(showLinkedDocs ? 'requirementDocsUnlinked' : 'docsLinkedToRequirement', { count: updatedCount });
+      if (updatedCount > 0) onChanged();
       if (firstFailure && firstFailure.status === 'rejected') {
         setSelectedDocIds(selectedDocIds.filter((_, index) => results[index].status === 'rejected'));
+        const failure = getApiErrorMessage(firstFailure.reason, t(showLinkedDocs ? 'failedToUnlinkRequirement' : 'failedToLinkRequirement'));
         toast({
           title: t('error'),
-          description: getApiErrorMessage(firstFailure.reason, t('failedToLinkRequirement')),
+          description: updatedCount > 0 ? `${successMessage} ${failure}` : failure,
           variant: 'destructive',
         });
-      }
-      if (!firstFailure) {
+      } else {
+        toast({ title: t('success'), description: successMessage });
         closeDocPicker();
       }
     } finally {
@@ -359,9 +366,9 @@ export function Requirement360Panel({
     });
   };
 
-  const linkButton = (label: string, onClick: () => void) => (
+  const linkButton = (label: string, onClick: () => void, manage: boolean) => (
     <Button type="button" variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={onClick}>
-      <Plus className={`h-3.5 w-3.5 ${isRTL ? 'ml-1' : 'mr-1'}`} />
+      {manage ? <Link2 className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
       {label}
     </Button>
   );
@@ -430,7 +437,14 @@ export function Requirement360Panel({
           icon={<ClipboardList className="h-4 w-4" />}
           count={relationships?.test_plans.total ?? 0}
           emptyLabel={t('noRelatedTestPlans')}
-          action={canWrite ? linkButton(t('linkTestPlan'), () => setPlanDialogOpen(true)) : undefined}
+          action={canWrite ? linkButton(
+            t(plans.length ? 'manageRequirementLinks' : 'linkTestPlan'),
+            () => {
+              setShowLinkedPlans((relationships?.test_plans.total ?? 0) > RELATION_ITEM_LIMIT);
+              setPlanDialogOpen(true);
+            },
+            plans.length > 0,
+          ) : undefined}
         >
           {plans.slice(0, RELATION_ITEM_LIMIT).map((plan) => (
             <RelationLink
@@ -484,7 +498,14 @@ export function Requirement360Panel({
           icon={<FileText className="h-4 w-4" />}
           count={relationships?.docs?.total ?? 0}
           emptyLabel={t('noRelatedDocs')}
-          action={canWrite ? linkButton(t('linkDoc'), () => setDocDialogOpen(true)) : undefined}
+          action={canWrite ? linkButton(
+            t(docs.length ? 'manageRequirementLinks' : 'linkDoc'),
+            () => {
+              setShowLinkedDocs((relationships?.docs?.total ?? 0) > RELATION_ITEM_LIMIT);
+              setDocDialogOpen(true);
+            },
+            docs.length > 0,
+          ) : undefined}
         >
           {docs.slice(0, RELATION_ITEM_LIMIT).map((doc) => (
             <RelationLink
@@ -533,7 +554,7 @@ export function Requirement360Panel({
       >
         <DialogContent isRTL={isRTL} className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{t('linkTestPlan')}</DialogTitle>
+            <DialogTitle>{t(showLinkedPlans ? 'relatedTestPlans' : 'linkTestPlan')}</DialogTitle>
             <DialogDescription>{t('requirementScopeDesc')}</DialogDescription>
           </DialogHeader>
           <Input
@@ -544,6 +565,13 @@ export function Requirement360Panel({
             maxLength={100}
             disabled={linkingPlans}
           />
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={showLinkedPlans} disabled={linkingPlans} onCheckedChange={(checked) => {
+              setSelectedPlanIds([]);
+              setShowLinkedPlans(checked);
+            }} />
+            {t('showOnlyLinked')}
+          </label>
           <div className="max-h-72 space-y-2 overflow-y-auto pe-1">
             {plansLoading ? (
               <div className="flex items-center justify-center py-6 text-sm text-slate-500">
@@ -590,9 +618,9 @@ export function Requirement360Panel({
             <Button type="button" variant="outline" disabled={linkingPlans} onClick={closePlanPicker}>
               {t('cancel')}
             </Button>
-            <Button type="button" onClick={handleLinkPlans} disabled={linkingPlans || selectedPlanIds.length === 0}>
+            <Button type="button" onClick={handleUpdatePlans} disabled={linkingPlans || selectedPlanIds.length === 0 || !canWrite}>
               {linkingPlans && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
-              {t('linkSelectedTestPlans', { count: selectedPlanIds.length })}
+              {t(showLinkedPlans ? 'unlinkSelectedCount' : 'linkSelectedTestPlans', { count: selectedPlanIds.length })}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -606,7 +634,7 @@ export function Requirement360Panel({
       >
         <DialogContent isRTL={isRTL} className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{t('linkDoc')}</DialogTitle>
+            <DialogTitle>{t(showLinkedDocs ? 'relatedDocs' : 'linkDoc')}</DialogTitle>
             <DialogDescription>{t('docLinkedRequirementsHint')}</DialogDescription>
           </DialogHeader>
           <Input
@@ -616,6 +644,13 @@ export function Requirement360Panel({
             aria-label={t('docSearchPlaceholder')}
             disabled={linkingDocs}
           />
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={showLinkedDocs} disabled={linkingDocs} onCheckedChange={(checked) => {
+              setSelectedDocIds([]);
+              setShowLinkedDocs(checked);
+            }} />
+            {t('showOnlyLinked')}
+          </label>
           <div className="max-h-72 space-y-2 overflow-y-auto pe-1">
             {docsLoading ? (
               <div className="flex items-center justify-center py-6 text-sm text-slate-500">
@@ -623,7 +658,7 @@ export function Requirement360Panel({
               </div>
             ) : availableDocs.length === 0 && !docPicker.isError ? (
               <p className="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
-                {t('noDocsAvailableToLink')}
+                {t(showLinkedDocs ? 'noRelatedDocs' : 'noDocsAvailableToLink')}
               </p>
             ) : (
               availableDocs.map((doc) => (
@@ -662,9 +697,9 @@ export function Requirement360Panel({
             <Button type="button" variant="outline" disabled={linkingDocs} onClick={closeDocPicker}>
               {t('cancel')}
             </Button>
-            <Button type="button" onClick={handleLinkDocs} disabled={linkingDocs || selectedDocIds.length === 0}>
+            <Button type="button" onClick={handleUpdateDocs} disabled={linkingDocs || selectedDocIds.length === 0 || !canWrite}>
               {linkingDocs && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
-              {t('linkSelectedDocs', { count: selectedDocIds.length })}
+              {t(showLinkedDocs ? 'unlinkSelectedCount' : 'linkSelectedDocs', { count: selectedDocIds.length })}
             </Button>
           </DialogFooter>
         </DialogContent>
