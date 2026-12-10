@@ -2772,6 +2772,8 @@ export const fa = {
     entityDashboardWidget: 'ابزارک داشبورد',
     entityTraceabilityEntry: 'ورودی ردیابی',
     entityCoverageReport: 'گزارش پوشش',
+    entityJiraIssue: 'مشکل جیرا',
+    entityExecutionEnvironment: 'محیط اجرا',
 
     // Password Change Dialog
     oldPassword: 'رمز عبور قدیمی',

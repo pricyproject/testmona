@@ -2737,6 +2737,8 @@ export const ar = {
     entityDashboardWidget: 'عنصر لوحة المعلومات',
     entityTraceabilityEntry: 'إدخال التتبع',
     entityCoverageReport: 'تقرير التغطية',
+    entityJiraIssue: 'مشكلة جيرا',
+    entityExecutionEnvironment: 'بيئة التنفيذ',
 
     // Password Change Dialog
     oldPassword: 'كلمة المرور القديمة',

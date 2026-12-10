@@ -2270,6 +2270,8 @@ export const en = {
   entityDashboardWidget: 'Dashboard Widget',
   entityTraceabilityEntry: 'Traceability Entry',
   entityCoverageReport: 'Coverage Report',
+  entityJiraIssue: 'Jira Issue',
+  entityExecutionEnvironment: 'Execution Environment',
   profileBeingEdited: 'Your profile is being edited in another tab. Changes may be overwritten.',
   cannotChangePasswordOffline: 'Cannot change password while offline. Please check your internet connection.',
   passwordChanged: 'Password changed successfully!',

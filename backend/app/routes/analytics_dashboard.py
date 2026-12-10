@@ -1128,6 +1128,7 @@ def register_analytics_dashboard_routes(app):
                 total_passed = total_failed = total_blocked = total_skipped = total_not_started = 0
                 open_critical_defects = untested_requirements = stale_tests = 0
                 readiness_pass_rate = readiness_executed = readiness_failed = 0
+                readiness_not_passed = 0
                 readiness_requirement_ids = readiness_test_case_ids = []
             else:
                 # Batch-fetch all active test case IDs across all projects in one query
@@ -1299,14 +1300,19 @@ def register_analytics_dashboard_routes(app):
                 # Keep a decimal: rounding to a whole number can turn 99.5% into
                 # 100% and make the release gate pass with failing tests.
                 readiness_pass_rate = round((readiness_passed / readiness_executed) * 100, 1) if readiness_executed > 0 else 0
+                # Executed but not passed (failed/blocked/skipped) are all release
+                # blockers — counting only failures let blocked/skipped-only scopes
+                # report as ready with a 0% pass rate.
+                readiness_not_passed = readiness_executed - readiness_passed
                 untested_requirements = len([
                     requirement for requirement in readiness_requirements
                     if not linked_test_case_ids.get(requirement.id, set()).intersection(executed_test_case_ids)
                 ])
             
-            # Calculate pass rate
+            # Calculate pass rate (one decimal, like readiness, so the top card
+            # and the readiness ring never disagree by rounding)
             total_executed = total_passed + total_failed + total_blocked + total_skipped
-            pass_rate = round((total_passed / total_executed) * 100) if total_executed > 0 else 0
+            pass_rate = round((total_passed / total_executed) * 100, 1) if total_executed > 0 else 0
             
             return {
                 "totalTestCases": total_test_cases,
@@ -1336,6 +1342,7 @@ def register_analytics_dashboard_routes(app):
                     "activeTestCases": len(readiness_test_case_ids),
                     "executedTestCases": readiness_executed,
                     "failedTestCases": readiness_failed,
+                    "notPassedTestCases": readiness_not_passed,
                 }
             }
         except HTTPException:

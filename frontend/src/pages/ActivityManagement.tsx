@@ -95,7 +95,10 @@ const ENTITY_LABELS: Record<EntityType, string> = {
   root_cause_analysis: 'entityRootCauseAnalysis',
   dashboard_widget: 'entityDashboardWidget',
   traceability_entry: 'entityTraceabilityEntry',
-  coverage_report: 'entityCoverageReport'
+  coverage_report: 'entityCoverageReport',
+  doc: 'entityDoc',
+  jira_issue: 'entityJiraIssue',
+  execution_environment: 'entityExecutionEnvironment'
 };
 
 const ACTION_ICONS: Record<AuditAction, React.ReactNode> = {
@@ -146,7 +149,10 @@ const ENTITY_ICONS: Record<EntityType, React.ReactNode> = {
   root_cause_analysis: <AlertTriangle className="h-4 w-4" />,
   dashboard_widget: <Settings className="h-4 w-4" />,
   traceability_entry: <GitBranch className="h-4 w-4" />,
-  coverage_report: <FileText className="h-4 w-4" />
+  coverage_report: <FileText className="h-4 w-4" />,
+  doc: <FileText className="h-4 w-4" />,
+  jira_issue: <AlertTriangle className="h-4 w-4" />,
+  execution_environment: <Settings className="h-4 w-4" />
 };
 
 const ENTITY_TYPES = Object.keys(ENTITY_LABELS) as EntityType[];
@@ -385,7 +391,10 @@ function ActivityLog({ projectId }: { projectId?: number }) {
       root_cause_analysis: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
       dashboard_widget: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-400',
       traceability_entry: 'bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-400',
-      coverage_report: 'bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-400'
+      coverage_report: 'bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-400',
+      doc: 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400',
+      jira_issue: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
+      execution_environment: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400'
     };
     return variants[entityType] || 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400';
   };

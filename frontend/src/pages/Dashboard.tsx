@@ -16,6 +16,7 @@ import { AuditAction, AuditTrail, EntityType } from '@/types';
 import { buildListUrl, type ListUrlStateInput } from '@/lib/urlState';
 import { isFeatureEnabled, type ProjectFeatureKey } from '@/lib/projectFeatures';
 import { resolveEntityTarget } from '@/lib/notificationNavigation';
+import { formatNumber } from '@/utils/datetime';
 
 // Calm, cohesive icon-chip tones shared across stat cards and quick actions.
 // Soft tint in light mode, low-opacity fill in dark mode — reads modern and
@@ -64,10 +65,13 @@ interface DashboardStatistics {
     activeTestCases?: number;
     executedTestCases?: number;
     failedTestCases?: number;
+    notPassedTestCases?: number;
   };
 }
 
 const StatCard = ({ title, value, icon: Icon, color, trend, onClick }: StatCardProps) => {
+  const { language } = useTranslation();
+  const displayValue = typeof value === 'number' ? formatNumber(value, language) : value;
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!onClick) return;
     if (event.key === 'Enter' || event.key === ' ') {
@@ -85,13 +89,13 @@ const StatCard = ({ title, value, icon: Icon, color, trend, onClick }: StatCardP
     onKeyDown={handleKeyDown}
   >
     <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-      <CardTitle className="text-sm font-medium text-gray-600">{title}</CardTitle>
-      <Icon className={`h-4 w-4 ${color}`} />
+      <CardTitle className="text-sm font-medium text-gray-600 dark:text-gray-400">{title}</CardTitle>
+      <Icon className={`h-4 w-4 ${color}`} aria-hidden="true" />
     </CardHeader>
     <CardContent>
-      <div className="text-2xl font-bold">{value}</div>
+      <div className="text-2xl font-bold">{displayValue}</div>
       {trend && (
-        <p className="text-xs text-gray-500 mt-1">{trend}</p>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{trend}</p>
       )}
     </CardContent>
   </Card>
@@ -164,11 +168,12 @@ const ENTITY_LABEL_KEYS: Partial<Record<EntityType, string>> = {
   dashboard_widget: 'entityDashboardWidget',
   traceability_entry: 'entityTraceabilityEntry',
   coverage_report: 'entityCoverageReport',
+  doc: 'entityDoc',
+  jira_issue: 'entityJiraIssue',
+  execution_environment: 'entityExecutionEnvironment',
 };
 
 const humanizeToken = (value?: string) => value ? value.replace(/[-_]/g, ' ') : '';
-
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const formatActivityToken = (value: string | undefined, t: (key: any, params?: Record<string, string | number>) => string) => {
   if (!value) return '';
@@ -178,11 +183,22 @@ const formatActivityToken = (value: string | undefined, t: (key: any, params?: R
   return actionKey ? t(actionKey as any) : statusKey ? t(statusKey as any) : humanizeToken(value);
 };
 
+const ACTIVITY_DESCRIPTION_ACTIONS = /\b(created|updated|deleted|executed|restored|imported|exported|assigned|unassigned|approved|rejected|archived|synced)\b/i;
+
 const formatActivityDescription = (description: string | undefined, t: (key: any, params?: Record<string, string | number>) => string) => {
   if (!description) return '';
-  return Object.entries(STATUS_LABEL_KEYS).reduce((text, [token, labelKey]) => {
-    return text.replace(new RegExp(`\\b${escapeRegExp(token)}\\b`, 'gi'), t(labelKey as any));
-  }, description);
+  // Backend descriptions look like "Test case created: {title}" or
+  // "Test result created: {status}". The action/entity prefix duplicates the
+  // labels already rendered next to it, so keep only the detail. The detail
+  // is user data (a title) except when it is exactly a status token, which
+  // is translated whole — replacing status words anywhere in the text would
+  // corrupt titles that happen to contain words like "passed" or "failed".
+  const separatorIndex = description.indexOf(': ');
+  const detail = separatorIndex > 0 && ACTIVITY_DESCRIPTION_ACTIONS.test(description.slice(0, separatorIndex))
+    ? description.slice(separatorIndex + 2).trim()
+    : description.trim();
+  const statusKey = STATUS_LABEL_KEYS[detail.toLowerCase()];
+  return statusKey ? t(statusKey as any) : detail;
 };
 
 const formatEntityLabel = (entityType: EntityType | undefined, t: (key: any, params?: Record<string, string | number>) => string) => {
@@ -208,7 +224,10 @@ const ActivityIcon = ({ activity }: { activity: AuditTrail }) => {
 };
 
 export function Dashboard() {
-  const { t, isRTL } = useTranslation();
+  const { t, isRTL, language } = useTranslation();
+  const n = (value: number) => formatNumber(value, language);
+  const percent = (value: number) =>
+    formatNumber(value / 100, language, { style: 'percent', minimumFractionDigits: 0, maximumFractionDigits: 1 });
   const { formatDateTime } = useDateFormat();
   const navigate = useNavigate();
   const selectedProject = useProjectStore((state) => state.selectedProject);
@@ -247,17 +266,20 @@ export function Dashboard() {
     activityNavigation.current?.abort();
     setOpeningActivity(null);
 
-    if (activity.entity_type === 'user') {
+    const entityType = activity.entity_type?.toLowerCase();
+    const action = activity.action?.toLowerCase();
+
+    if (entityType === 'user') {
       navigate('/settings');
       return;
     }
 
-    if (activity.entity_type === 'project') {
+    if (entityType === 'project') {
       navigate('/projects');
       return;
     }
 
-    if (activity.action === 'delete' || !activity.entity_id) {
+    if (action === 'delete' || !activity.entity_id) {
       navigate(activityLogPath);
       return;
     }
@@ -300,13 +322,17 @@ export function Dashboard() {
         activeTestCases: dashboardStats?.releaseReadiness?.activeTestCases ?? 0,
         executedTestCases: dashboardStats?.releaseReadiness?.executedTestCases ?? 0,
         failedTestCases: dashboardStats?.releaseReadiness?.failedTestCases ?? 0,
+        // Older cached payloads lack this; failed-only counts understate blockers.
+        notPassedTestCases: dashboardStats?.releaseReadiness?.notPassedTestCases ?? dashboardStats?.releaseReadiness?.failedTestCases ?? 0,
       },
   };
 
   const readinessPassRate = Math.max(0, Math.min(100, stats.releaseReadiness.passRate));
   // Failed and not-yet-executed cases are release blockers too. Without them a
   // scope with one passing execution could be declared ready to ship.
-  const readinessFailedTests = stats.releaseReadiness.failedTestCases;
+  // Every executed-but-not-passed case (failed, blocked or skipped) blocks the
+  // release — counting failures only declared a scope "ready" at a 0% pass rate.
+  const readinessNotPassedTests = stats.releaseReadiness.notPassedTestCases;
   const readinessUnexecutedTests = Math.max(
     stats.releaseReadiness.activeTestCases - stats.releaseReadiness.executedTestCases,
     0,
@@ -315,7 +341,7 @@ export function Dashboard() {
     stats.releaseReadiness.openCriticalDefects +
     stats.releaseReadiness.untestedRequirements +
     stats.releaseReadiness.staleTests +
-    readinessFailedTests +
+    readinessNotPassedTests +
     readinessUnexecutedTests;
   const hasReadinessScope = stats.releaseReadiness.activeRequirements > 0 || stats.releaseReadiness.activeTestCases > 0;
   const hasReadinessExecutions = stats.releaseReadiness.executedTestCases > 0;
@@ -324,7 +350,7 @@ export function Dashboard() {
   // signal panel and gives the pass rate context (a high pass rate over few
   // executions is weaker evidence than over the full scope).
   const executionProgress = stats.releaseReadiness.activeTestCases > 0
-    ? Math.round((stats.releaseReadiness.executedTestCases / stats.releaseReadiness.activeTestCases) * 100)
+    ? Math.max(0, Math.min(100, Math.round((stats.releaseReadiness.executedTestCases / stats.releaseReadiness.activeTestCases) * 100)))
     : 0;
   // Ring colour tracks the pass rate so the signal reads at a glance.
   const ringColor = readinessPassRate >= 90 ? '#10b981' : readinessPassRate >= 60 ? '#f59e0b' : '#ef4444';
@@ -439,7 +465,7 @@ export function Dashboard() {
       {statsQuery.isPending && (
         <div role="status" className="flex items-center justify-center py-8">
           <Loader2 className={`h-8 w-8 animate-spin text-blue-600 ${isRTL ? 'ml-2' : 'mr-2'}`} />
-          <span className="text-gray-600">{t('loadingDashboardStats')}</span>
+          <span className="text-gray-600 dark:text-gray-400">{t('loadingDashboardStats')}</span>
         </div>
       )}
 
@@ -491,7 +517,7 @@ export function Dashboard() {
         />
         <StatCard
           title={t('passRate')}
-          value={`${stats.passRate}%`}
+          value={percent(stats.passRate)}
           icon={TrendingUp}
           color="text-purple-600"
           trend={t('overallSuccessRate')}
@@ -593,7 +619,7 @@ export function Dashboard() {
                           dir="ltr"
                         >
                           <div className="grid h-20 w-20 place-items-center rounded-full bg-white text-center dark:bg-gray-950">
-                            <span className="text-xl font-bold text-gray-900 dark:text-white">{readinessPassRate}%</span>
+                            <span className="text-xl font-bold text-gray-900 dark:text-white">{percent(readinessPassRate)}</span>
                           </div>
                         </div>
                       </div>
@@ -602,15 +628,15 @@ export function Dashboard() {
                           ? t('releaseReadinessNoExecutionSummary')
                           : readinessBlockers === 0
                             ? t('releaseReadinessClearSummary')
-                            : t('releaseReadinessBlockerSummary', { count: readinessBlockers })}
+                            : t('releaseReadinessBlockerSummary', { count: n(readinessBlockers) })}
                       </p>
                       {/* Execution coverage — fills the panel and contextualises the pass rate */}
                       <div className="mt-5">
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-medium text-gray-500 dark:text-gray-400">
-                            {t('reports_testsExecutedOf', { executed: stats.releaseReadiness.executedTestCases, total: stats.releaseReadiness.activeTestCases })}
+                            {t('reports_testsExecutedOf', { executed: n(stats.releaseReadiness.executedTestCases), total: n(stats.releaseReadiness.activeTestCases) })}
                           </span>
-                          <span className="font-semibold text-gray-700 tabular-nums dark:text-gray-300">{executionProgress}%</span>
+                          <span className="font-semibold text-gray-700 tabular-nums dark:text-gray-300">{percent(executionProgress)}</span>
                         </div>
                         <div className="mt-2 h-2 overflow-hidden rounded-full bg-gray-100 dark:bg-gray-800" dir="ltr">
                           <div
@@ -622,11 +648,11 @@ export function Dashboard() {
                       <div className="mt-auto grid grid-cols-2 gap-3 pt-5">
                         <div className="rounded-xl bg-gray-50 p-3 dark:bg-gray-900">
                           <p className="text-xs text-gray-500 dark:text-gray-400">{t('activeRequirementsScope')}</p>
-                          <p className="mt-1 text-lg font-semibold text-gray-900 dark:text-white">{stats.releaseReadiness.activeRequirements}</p>
+                          <p className="mt-1 text-lg font-semibold text-gray-900 dark:text-white">{n(stats.releaseReadiness.activeRequirements)}</p>
                         </div>
                         <div className="rounded-xl bg-gray-50 p-3 dark:bg-gray-900">
                           <p className="text-xs text-gray-500 dark:text-gray-400">{t('activeTestCasesScope')}</p>
-                          <p className="mt-1 text-lg font-semibold text-gray-900 dark:text-white">{stats.releaseReadiness.activeTestCases}</p>
+                          <p className="mt-1 text-lg font-semibold text-gray-900 dark:text-white">{n(stats.releaseReadiness.activeTestCases)}</p>
                         </div>
                       </div>
                     </>
@@ -654,7 +680,7 @@ export function Dashboard() {
                       <p className="mt-0.5 text-xs leading-5 text-gray-500 dark:text-gray-400">{metric.detail}</p>
                     </div>
                     <span className={`text-2xl font-bold tabular-nums ${hasIssue ? 'text-gray-900 dark:text-white' : 'text-gray-300 dark:text-gray-600'}`}>
-                      {metric.value}
+                      {n(metric.value)}
                     </span>
                     {metric.onClick && <ChevronRight className={`h-4 w-4 shrink-0 text-gray-300 transition-transform group-hover:translate-x-0.5 dark:text-gray-600 ${isRTL ? 'rotate-180' : ''}`} />}
                   </Metric>
