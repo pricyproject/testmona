@@ -339,12 +339,13 @@ export const advancedSearchAPI = {
     projectId: number,
     question: string,
     entity?: string,
+    signal?: AbortSignal,
   ): Promise<TqlBuildResult> => {
     const response = await api.post('/advanced-search/ai-build', {
       project_id: projectId,
       question,
       ...(entity ? { entity } : {}),
-    });
+    }, { signal, timeout: 70000 });
     return response.data;
   },
   // Distinct existing values of a field, for value autocomplete (e.g. tags).

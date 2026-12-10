@@ -1,5 +1,7 @@
+import ipaddress
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -48,6 +50,44 @@ AI_LIMIT_WARNING_THRESHOLD = 80
 # recorded usage still reflects actual tokens.
 REASONING_TOKEN_HEADROOM = 2048
 
+# Serializes usage read-modify-write within a worker (multi-worker deployments
+# can still race on the shared settings row, but single-worker is the norm).
+_USAGE_LOCK = threading.Lock()
+
+BASE_URL_ERROR = "Base URL must be an http(s) URL with a host"
+_BLOCKED_BASE_HOSTS = {"metadata.google.internal", "metadata"}
+
+
+def _clean_base_url(value: Any) -> Optional[str]:
+    """Validated provider base URL, or None when unsafe/unusable.
+
+    Scheme+host required, no whitespace/userinfo/query/fragment. Cloud
+    metadata endpoints (link-local IPs, metadata hostnames) are blocked so a
+    base_url cannot be pointed at instance credentials. Private/loopback
+    addresses stay allowed: self-hosted LiteLLM/local gateways are a
+    supported deployment and setting a base_url is already admin-only.
+    """
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip().rstrip("/")
+    if not stripped or any(ch.isspace() for ch in stripped):
+        return None
+    parsed = urlparse(stripped)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None
+    host = parsed.hostname.lower()
+    if host in _BLOCKED_BASE_HOSTS:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None  # a DNS hostname, not an IP literal
+    if ip is not None and (ip.is_link_local or ip.is_multicast or ip.is_unspecified):
+        return None
+    return stripped
+
 
 class AIProviderConfigPayload(BaseModel):
     provider: str = Field(..., description="Supported values: openai, openrouter, anthropic, huggingface, litellm, deepseek")
@@ -57,6 +97,7 @@ class AIProviderConfigPayload(BaseModel):
     base_url: Optional[str] = Field(default=None, max_length=500)
     request_timeout_seconds: int = Field(default=DEFAULT_AI_REQUEST_TIMEOUT_SECONDS, ge=5, le=MAX_AI_REQUEST_TIMEOUT_SECONDS)
     monthly_token_limit: Optional[int] = Field(default=None, ge=1, le=1_000_000_000)
+    clear_api_key: bool = False
 
     @field_validator("provider")
     @classmethod
@@ -65,6 +106,16 @@ class AIProviderConfigPayload(BaseModel):
         if normalized not in SUPPORTED_AI_PROVIDERS:
             raise ValueError("Unsupported AI provider")
         return normalized
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not str(value).strip():
+            return None
+        cleaned = _clean_base_url(value)
+        if cleaned is None:
+            raise ValueError(BASE_URL_ERROR)
+        return cleaned
 
     @field_validator("model", "base_url", "api_key")
     @classmethod
@@ -255,6 +306,16 @@ class AITestRequest(BaseModel):
             raise ValueError(PROXY_URL_ERROR)
         return cleaned
 
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not str(value).strip():
+            return None
+        cleaned = _clean_base_url(value)
+        if cleaned is None:
+            raise ValueError(BASE_URL_ERROR)
+        return cleaned
+
 
 class AICompletionRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=12000)
@@ -366,6 +427,13 @@ def _safe_json_loads(value: Optional[str], fallback: Dict[str, Any]) -> Dict[str
         return fallback
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _coerce_positive_int(value: Any) -> Optional[int]:
     try:
         normalized = int(value)
@@ -382,7 +450,11 @@ def _persist_setting(db: Session, key: str, value: Dict[str, Any], description: 
     if existing:
         crud.update_system_setting(db, key, schemas.SystemSettingsUpdate(value=payload, description=description))
     else:
-        crud.create_system_setting(db, schemas.SystemSettingsCreate(key=key, value=payload, description=description))
+        created = crud.create_system_setting(db, schemas.SystemSettingsCreate(key=key, value=payload, description=description))
+        if created is None:
+            # Lost a concurrent first-create race: the row now exists, update it
+            # instead of silently dropping this write.
+            crud.update_system_setting(db, key, schemas.SystemSettingsUpdate(value=payload, description=description))
 
 
 def _load_ai_config(db: Session) -> Dict[str, Any]:
@@ -457,9 +529,21 @@ def _provider_is_usable(provider: str, provider_config: Dict[str, Any]) -> bool:
     return True
 
 
+def _token_is_configured(provider_config: Dict[str, Any]) -> bool:
+    """True only when a stored key exists *and decrypts* (a rotated SECRET_KEY
+    leaves ciphertext that would otherwise look healthy in status/settings)."""
+    encrypted = provider_config.get("api_key")
+    if not encrypted:
+        return False
+    try:
+        return bool(decrypt_data(encrypted))
+    except Exception:
+        return False
+
+
 def _public_provider_config(provider_config: Dict[str, Any]) -> Dict[str, Any]:
     public_config = {key: value for key, value in provider_config.items() if key != "api_key"}
-    public_config["token_configured"] = bool(provider_config.get("api_key"))
+    public_config["token_configured"] = _token_is_configured(provider_config)
     public_config["api_key_masked"] = _mask_key(provider_config.get("api_key"))
     public_config["api_key_required"] = _provider_requires_api_key(str(provider_config.get("provider") or ""))
     return public_config
@@ -593,17 +677,37 @@ def get_ai_manager_status(db: Session) -> Dict[str, Any]:
     active_provider = settings["active_provider"]
     provider = next((item for item in settings["providers"] if item["provider"] == active_provider), None)
     token_required = bool(provider and provider.get("api_key_required", True))
-    available = bool(provider and provider.get("enabled") and (provider.get("token_configured") or not token_required))
+    # Availability must reflect what a call would actually use: the active
+    # provider, any task-routed provider, or a fallback provider. Gating on
+    # the active provider alone hid routed/fallback-only setups and showed
+    # "available" for broken routed setups.
+    usable_names = {
+        item["provider"]
+        for item in settings["providers"]
+        if item.get("enabled") and (item.get("token_configured") or not item.get("api_key_required", True))
+    }
+    routed_names = {
+        target.get("provider")
+        for target in (settings.get("routing") or {}).values()
+        if isinstance(target, dict) and target.get("provider")
+    }
+    fallback_names = set((settings.get("fallback") or {}).get("order") or []) if (settings.get("fallback") or {}).get("enabled") else set()
+    available = bool(usable_names & ({active_provider} | routed_names | fallback_names)) if usable_names else False
     reason = None
-    if not provider:
-        reason = "active_provider_not_configured"
-    elif not provider.get("enabled"):
-        reason = "active_provider_disabled"
-    elif token_required and not provider.get("token_configured"):
-        reason = "token_missing"
+    if not available:
+        if not provider:
+            reason = "active_provider_not_configured"
+        elif not provider.get("enabled"):
+            reason = "active_provider_disabled"
+        elif token_required and not provider.get("token_configured"):
+            reason = "token_missing"
+        else:
+            reason = "active_provider_disabled"
     safe_provider = None
     if provider:
-        safe_provider = {key: value for key, value in provider.items() if key != "api_key_masked"}
+        # Status is readable by any authenticated user: never expose the
+        # (possibly credential-bearing/internal) base_url there.
+        safe_provider = {key: value for key, value in provider.items() if key not in ("api_key_masked", "base_url")}
     chat = _normalize_requirement_chat(settings.get("requirement_chat"))
     return {
         "active_provider": active_provider,
@@ -623,7 +727,10 @@ def update_ai_manager_settings(db: Session, payload: AIManagerSettingsPayload) -
     config = _load_ai_config(db)
 
     config["active_provider"] = payload.active_provider
-    config["per_project_monthly_token_limit"] = payload.per_project_monthly_token_limit
+    # Partial PUTs omit this field; only an explicit value (including null to
+    # clear) changes it, matching the other optional sections below.
+    if "per_project_monthly_token_limit" in payload.model_fields_set:
+        config["per_project_monthly_token_limit"] = payload.per_project_monthly_token_limit
     if payload.requirement_chat is not None:
         config["requirement_chat"] = _normalize_requirement_chat(payload.requirement_chat.model_dump())
     if payload.system_prompt is not None:
@@ -649,7 +756,9 @@ def update_ai_manager_settings(db: Session, payload: AIManagerSettingsPayload) -
                 "monthly_token_limit": provider_payload.monthly_token_limit,
             }
         )
-        if provider_payload.api_key:
+        if provider_payload.clear_api_key:
+            provider_config["api_key"] = None
+        elif provider_payload.api_key:
             provider_config["api_key"] = encrypt_data(provider_payload.api_key)
 
     # Fresh-install convenience: the active provider defaults to "openai", so a
@@ -702,11 +811,11 @@ def _build_usage_limits(db: Session, usage: Dict[str, Any]) -> Dict[str, Any]:
         monthly_provider_usage = provider_usage.get(provider) if isinstance(provider_usage.get(provider), dict) else {}
         provider_limits[provider] = {
             **_usage_limit_entry(
-                int(monthly_provider_usage.get("total_tokens") or 0),
+                _safe_int(monthly_provider_usage.get("total_tokens") or 0),
                 config["providers"].get(provider, {}).get("monthly_token_limit"),
             ),
-            "requests": int(monthly_provider_usage.get("requests") or 0),
-            "failures": int(monthly_provider_usage.get("failures") or 0),
+            "requests": _safe_int(monthly_provider_usage.get("requests") or 0),
+            "failures": _safe_int(monthly_provider_usage.get("failures") or 0),
         }
 
     project_limit = _coerce_positive_int(config.get("per_project_monthly_token_limit"))
@@ -717,9 +826,9 @@ def _build_usage_limits(db: Session, usage: Dict[str, Any]) -> Dict[str, Any]:
             continue
         project_entries.append({
             "project_id": str(project_id),
-            **_usage_limit_entry(int(project_usage.get("total_tokens") or 0), project_limit),
-            "requests": int(project_usage.get("requests") or 0),
-            "failures": int(project_usage.get("failures") or 0),
+            **_usage_limit_entry(_safe_int(project_usage.get("total_tokens") or 0), project_limit),
+            "requests": _safe_int(project_usage.get("requests") or 0),
+            "failures": _safe_int(project_usage.get("failures") or 0),
         })
     project_entries.sort(key=lambda item: item["used_tokens"], reverse=True)
 
@@ -727,11 +836,11 @@ def _build_usage_limits(db: Session, usage: Dict[str, Any]) -> Dict[str, Any]:
     by_operation = [
         {
             "operation": str(op),
-            "requests": int(stats.get("requests") or 0),
-            "failures": int(stats.get("failures") or 0),
-            "total_tokens": int(stats.get("total_tokens") or 0),
-            "prompt_tokens": int(stats.get("prompt_tokens") or 0),
-            "completion_tokens": int(stats.get("completion_tokens") or 0),
+            "requests": _safe_int(stats.get("requests")),
+            "failures": _safe_int(stats.get("failures")),
+            "total_tokens": _safe_int(stats.get("total_tokens")),
+            "prompt_tokens": _safe_int(stats.get("prompt_tokens")),
+            "completion_tokens": _safe_int(stats.get("completion_tokens")),
         }
         for op, stats in operations.items()
         if isinstance(stats, dict)
@@ -834,7 +943,7 @@ def _ensure_monthly_usage(usage: Dict[str, Any]) -> str:
     return current_month
 
 
-def _record_usage(
+def _record_usage_unlocked(
     db: Session,
     provider: str,
     model: str,
@@ -850,6 +959,8 @@ def _record_usage(
 ) -> None:
     usage = get_ai_usage(db, include_limits=False)
     current_month = _ensure_monthly_usage(usage)
+    prompt_tokens = _safe_int(prompt_tokens)
+    completion_tokens = _safe_int(completion_tokens)
     total_tokens = max(0, prompt_tokens) + max(0, completion_tokens)
     bucket = usage["providers"].setdefault(provider, _empty_usage()["providers"][provider])
     monthly_bucket = usage["monthly"][current_month]
@@ -881,12 +992,12 @@ def _record_usage(
     if user_bucket is not None:
         targets.append(user_bucket)
     for target in targets:
-        target["requests"] = int(target.get("requests") or 0) + 1
-        target["prompt_tokens"] = int(target.get("prompt_tokens") or 0) + max(0, prompt_tokens)
-        target["completion_tokens"] = int(target.get("completion_tokens") or 0) + max(0, completion_tokens)
-        target["total_tokens"] = int(target.get("total_tokens") or 0) + total_tokens
+        target["requests"] = _safe_int(target.get("requests")) + 1
+        target["prompt_tokens"] = _safe_int(target.get("prompt_tokens")) + max(0, _safe_int(prompt_tokens))
+        target["completion_tokens"] = _safe_int(target.get("completion_tokens")) + max(0, _safe_int(completion_tokens))
+        target["total_tokens"] = _safe_int(target.get("total_tokens")) + total_tokens
         if not success:
-            target["failures"] = int(target.get("failures") or 0) + 1
+            target["failures"] = _safe_int(target.get("failures")) + 1
 
     usage["recent_events"] = [
         {
@@ -907,6 +1018,11 @@ def _record_usage(
         *list(usage.get("recent_events") or []),
     ][:MAX_RECENT_USAGE_EVENTS]
     _persist_usage(db, usage, "AI token usage rollups and recent connection events")
+
+
+def _record_usage(db: Session, *args: Any, **kwargs: Any) -> None:
+    with _USAGE_LOCK:
+        _record_usage_unlocked(db, *args, **kwargs)
 
 
 def _get_private_config(
@@ -956,15 +1072,37 @@ def _get_private_config(
         current_month = _ensure_monthly_usage(usage)
         monthly_bucket = usage["monthly"][current_month]
         project_usage = monthly_bucket.get("projects", {}).get(str(project_id), {})
-        used_tokens = int(project_usage.get("total_tokens") or 0)
+        used_tokens = _safe_int(project_usage.get("total_tokens") or 0)
         if used_tokens >= project_limit:
             raise HTTPException(status_code=429, detail="Project monthly AI token limit reached")
+    # Defense in depth for rows written before base_url validation existed.
+    if provider_config.get("base_url") and _clean_base_url(str(provider_config["base_url"])) is None:
+        raise HTTPException(status_code=400, detail="AI provider base URL is invalid")
     return provider_config
 
 
 def _usage_from_openai_payload(data: Dict[str, Any]) -> tuple[int, int]:
-    usage = data.get("usage") or {}
-    return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return 0, 0
+    return _safe_int(usage.get("prompt_tokens")), _safe_int(usage.get("completion_tokens"))
+
+
+def _openai_message_content(message: Any) -> str:
+    """Text content from an OpenAI-compatible message (string or parts list)."""
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            str(part.get("text") or "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") in (None, "text", "output_text")
+        ]
+        return "".join(parts).strip()
+    return ""
 
 
 def _extract_provider_detail(data: Any, fallback: str) -> str:
@@ -1059,7 +1197,9 @@ async def generate_ai_completion(
     # falls back, so a failure surfaces instead of being masked by another.
     fallback = _normalize_fallback(config.get("fallback"))
     candidates = [chosen_provider]
-    if fallback["enabled"] and not request.provider:
+    # Unsaved test overrides (connection test) pin the tested provider: falling
+    # back to a saved provider with its saved key would mask a bad unsaved key.
+    if fallback["enabled"] and not request.provider and not provider_overrides:
         for prov in fallback["order"]:
             if prov not in candidates:
                 candidates.append(prov)
@@ -1072,12 +1212,12 @@ async def generate_ai_completion(
         provider = provider_config["provider"]
         model = model_override or provider_config.get("model") or DEFAULT_MODELS[provider]
         base_url = str(provider_config.get("base_url") or DEFAULT_BASE_URLS[provider]).rstrip("/")
-        provider_timeout = int(provider_config.get("request_timeout_seconds") or DEFAULT_AI_REQUEST_TIMEOUT_SECONDS)
+        provider_timeout = _safe_int(provider_config.get("request_timeout_seconds"), DEFAULT_AI_REQUEST_TIMEOUT_SECONDS) or DEFAULT_AI_REQUEST_TIMEOUT_SECONDS
         provider_timeout = min(MAX_AI_REQUEST_TIMEOUT_SECONDS, max(5, provider_timeout))
         # Explicit per-request timeout wins (clamped); otherwise provider config.
         requested_timeout = request.timeout_seconds if request.timeout_seconds is not None else provider_timeout
-        timeout = min(MAX_AI_REQUEST_TIMEOUT_SECONDS, max(5, int(requested_timeout)))
-        api_key = provider_config["api_key_plain"]
+        timeout = min(MAX_AI_REQUEST_TIMEOUT_SECONDS, max(5, _safe_int(requested_timeout, provider_timeout) or provider_timeout))
+        api_key = provider_config.get("api_key_plain") or ""
         prompt_tokens = 0
         completion_tokens = 0
         # Saved proxy applies everywhere; either test-override key pins the
@@ -1108,14 +1248,23 @@ async def generate_ai_completion(
                     if system_prompt:
                         messages.append({"role": "system", "content": system_prompt})
                     messages.append({"role": "user", "content": prompt})
+                    # Newer OpenAI reasoning models reject `max_tokens` and
+                    # non-default temperature; they require the newer names.
+                    is_openai_reasoning = provider == "openai" and str(model).lower().startswith(("o1", "o3", "o4", "gpt-5"))
+                    completion_params: Dict[str, Any] = (
+                        {"max_completion_tokens": request.max_tokens + REASONING_TOKEN_HEADROOM}
+                        if provider == "openai"
+                        else {"max_tokens": request.max_tokens + REASONING_TOKEN_HEADROOM}
+                    )
+                    if not is_openai_reasoning:
+                        completion_params["temperature"] = request.temperature
                     response = await client.post(
                         f"{base_url}/chat/completions",
                         headers=headers,
                         json={
                             "model": model,
                             "messages": messages,
-                            "max_tokens": request.max_tokens + REASONING_TOKEN_HEADROOM,
-                            "temperature": request.temperature,
+                            **completion_params,
                         },
                     )
                     response.raise_for_status()
@@ -1123,14 +1272,24 @@ async def generate_ai_completion(
                         data = response.json()
                     except Exception as exc:
                         raise HTTPException(status_code=502, detail="AI provider returned an invalid response") from exc
+                    if not isinstance(data, dict):
+                        raise HTTPException(status_code=502, detail="AI provider returned an invalid response")
                     choices = data.get("choices") or []
-                    content = (((choices[0] if choices else {}).get("message") or {}).get("content") or "").strip()
+                    first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+                    content = _openai_message_content(first_choice.get("message"))
                     prompt_tokens, completion_tokens = _usage_from_openai_payload(data)
+                    finish_reason = str(first_choice.get("finish_reason") or "")
+                    if finish_reason == "length" and content:
+                        _record_usage(
+                            db, provider, model, operation, prompt_tokens, completion_tokens, False, "truncated_response",
+                            project_id=project_id, user_id=user_id, entity_type=entity_type, entity_id=entity_id,
+                        )
+                        raise HTTPException(status_code=502, detail="AI response was truncated (token limit reached). Try again with fewer items or a larger max token budget.")
                 elif provider == "anthropic":
                     body = {
                         "model": model,
                         "messages": [{"role": "user", "content": prompt}],
-                        "max_tokens": request.max_tokens,
+                        "max_tokens": request.max_tokens + REASONING_TOKEN_HEADROOM,
                         "temperature": request.temperature,
                     }
                     if system_prompt:
@@ -1149,15 +1308,23 @@ async def generate_ai_completion(
                         data = response.json()
                     except Exception as exc:
                         raise HTTPException(status_code=502, detail="AI provider returned an invalid response") from exc
+                    if not isinstance(data, dict):
+                        raise HTTPException(status_code=502, detail="AI provider returned an invalid response")
                     content_blocks = data.get("content") or []
                     content = "\n".join(
                         str(block.get("text") or "")
                         for block in content_blocks
                         if isinstance(block, dict) and block.get("type") == "text"
                     ).strip()
-                    usage = data.get("usage") or {}
-                    prompt_tokens = int(usage.get("input_tokens") or 0)
-                    completion_tokens = int(usage.get("output_tokens") or 0)
+                    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                    prompt_tokens = _safe_int(usage.get("input_tokens"))
+                    completion_tokens = _safe_int(usage.get("output_tokens"))
+                    if str(data.get("stop_reason") or "") == "max_tokens" and content:
+                        _record_usage(
+                            db, provider, model, operation, prompt_tokens, completion_tokens, False, "truncated_response",
+                            project_id=project_id, user_id=user_id, entity_type=entity_type, entity_id=entity_id,
+                        )
+                        raise HTTPException(status_code=502, detail="AI response was truncated (token limit reached). Try again with fewer items or a larger max token budget.")
                 else:
                     raise HTTPException(status_code=400, detail="Unsupported AI provider")
 

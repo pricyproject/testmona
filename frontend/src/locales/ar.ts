@@ -4011,6 +4011,7 @@ export const ar = {
   activeAIProviderStatus: 'حالة المزوّد النشط',
   testAIProvider: 'اختبار المزوّد',
   leaveBlankToKeepToken: 'اتركه فارغًا للاحتفاظ بالرمز الحالي',
+  clearApiToken: 'مسح الرمز المحفوظ عند الحفظ',
   model: 'النموذج',
   requestTimeoutSeconds: 'مهلة الطلب بالثواني',
   monthlyTokenLimit: 'حد الرموز الشهري',

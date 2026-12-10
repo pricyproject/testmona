@@ -157,11 +157,14 @@ def _encode_toon_list(key: str, value: list, indent: int) -> str:
 def _requirement_payload(requirement: Any) -> dict[str, Any]:
     return {
         "key": requirement.requirement_id,
-        "title": requirement.title,
+        "title": clean_ai_text(requirement.title, 500),
         "priority": getattr(requirement.priority, "value", requirement.priority),
         "status": getattr(requirement.status, "value", requirement.status),
-        "description": strip_html(requirement.description),
-        "acceptance_criteria": strip_html(requirement.acceptance_criteria),
+        # Cap each field so a very long requirement can never overflow the
+        # 12k AICompletionRequest prompt limit (QA prompts self-truncate;
+        # this builder previously did not).
+        "description": strip_html(requirement.description)[:4000],
+        "acceptance_criteria": strip_html(requirement.acceptance_criteria)[:4000],
         "tags": requirement.tags or "",
     }
 
@@ -229,9 +232,10 @@ def build_requirement_test_case_prompt(
         *([schema_block] if schema_block else []),
         "",
         requirement_block,
-        f"Additional instructions: {instructions or 'None'}",
+        f"Additional instructions: {clean_ai_text(instructions or 'None', 2000)}",
     ]
-    return "\n".join(parts).strip()
+    # Hard backstop: never exceed the completion prompt cap.
+    return "\n".join(parts).strip()[:11500]
 
 
 # The AICompletionRequest prompt field is capped at 12000 chars; stay safely
@@ -274,7 +278,7 @@ _QA_INSTRUCTIONS = (
     "requirement's values in that order). If the answer is not contained in these "
     "requirements, say so plainly. Put the requirement keys you relied on ONLY in the "
     "`sources` array — do not list or repeat them inside the answer text.\n"
-    'Return JSON only: {"answer": "string (concise, may use GitHub-flavored markdown)", "sources": [{"key": "REQ-x"}]}'
+    'Return JSON only: {"answer": "string (concise, may use GitHub-flavored markdown)", "sources": [{"key": "REQ-x", "type": "requirement|defect|test_plan|test_case|doc"}]}'
 )
 
 
@@ -368,7 +372,7 @@ _DOC_QA_INSTRUCTIONS = (
     "that order; `type` is requirement/defect/test_plan/test_case). If the answer is "
     "not contained in these items, say so plainly. Put the keys you relied on ONLY in "
     "the `sources` array — do not list or repeat them inside the answer text.\n"
-    'Return JSON only: {"answer": "string (concise, may use GitHub-flavored markdown)", "sources": [{"key": "REQ-x"}]}'
+    'Return JSON only: {"answer": "string (concise, may use GitHub-flavored markdown)", "sources": [{"key": "REQ-x", "type": "requirement|defect|test_plan|test_case|doc"}]}'
 )
 
 
@@ -453,8 +457,8 @@ def build_doc_impact_prompt(
     title = clean_ai_text(doc_title, 200)
     summary_lines = [f"Document: {title}", f"Change: {clean_ai_text(change_summary.get('note'), 300)}"]
     if change_summary.get("changed"):
-        added = ", ".join(str(h) for h in (change_summary.get("headings_added") or [])[:15])
-        removed = ", ".join(str(h) for h in (change_summary.get("headings_removed") or [])[:15])
+        added = ", ".join(clean_ai_text(str(h), 100) for h in (change_summary.get("headings_added") or [])[:15])
+        removed = ", ".join(clean_ai_text(str(h), 100) for h in (change_summary.get("headings_removed") or [])[:15])
         if added:
             summary_lines.append(f"Sections added: {added}")
         if removed:
@@ -695,39 +699,45 @@ def build_tql_builder_prompt(
     ).strip()
 
 
+def _truncate_step_block(step_text: str, steps_text: str, cap: int = 6000) -> str:
+    """Legacy steps text wins; otherwise the structured steps, capped so the
+    assembled prompt stays under the 12k completion limit."""
+    return (steps_text or step_text)[:cap]
+
+
 def build_test_case_context(test_case: Any, steps: list[Any]) -> str:
     step_text = "\n".join(
-        f"{step.step_number}. {step.action} => {step.expected_result}"
-        for step in steps
+        f"{step.step_number}. {clean_ai_text(step.action, 500)} => {clean_ai_text(step.expected_result, 500)}"
+        for step in steps[:30]
     )
     return f"""
-Title: {test_case.title}
-Description: {strip_html(test_case.description)}
-Preconditions: {strip_html(test_case.preconditions)}
-Steps: {strip_html(test_case.steps) or step_text}
-Expected result: {strip_html(test_case.expected_result)}
+Title: {clean_ai_text(test_case.title, 500)}
+Description: {strip_html(test_case.description)[:2000]}
+Preconditions: {strip_html(test_case.preconditions)[:1000]}
+Steps: {_truncate_step_block(step_text, strip_html(test_case.steps))}
+Expected result: {strip_html(test_case.expected_result)[:1000]}
 Priority: {test_case.priority}
 Type: {test_case.test_type}
-Tags: {test_case.tags or ""}
-Reference: {test_case.reference or ""}
+Tags: {clean_ai_text(test_case.tags or "", 300)}
+Reference: {clean_ai_text(test_case.reference or "", 200)}
 """.strip()
 
 
 def build_test_case_draft_context(payload: Any) -> str:
     step_text = "\n".join(
-        f"{step.step_number}. {step.action} => {step.expected_result}"
-        for step in payload.test_steps
+        f"{step.step_number}. {clean_ai_text(step.action, 500)} => {clean_ai_text(step.expected_result, 500)}"
+        for step in payload.test_steps[:30]
     )
     return f"""
-Title: {payload.title}
-Description: {strip_html(payload.description)}
-Preconditions: {strip_html(payload.preconditions)}
-Steps: {strip_html(payload.steps) or step_text}
-Expected result: {strip_html(payload.expected_result)}
+Title: {clean_ai_text(payload.title, 500)}
+Description: {strip_html(payload.description)[:2000]}
+Preconditions: {strip_html(payload.preconditions)[:1000]}
+Steps: {_truncate_step_block(step_text, strip_html(payload.steps))}
+Expected result: {strip_html(payload.expected_result)[:1000]}
 Priority: {payload.priority}
 Type: {payload.test_type}
-Tags: {payload.tags or ""}
-Reference: {payload.reference or ""}
+Tags: {clean_ai_text(payload.tags or "", 300)}
+Reference: {clean_ai_text(payload.reference or "", 200)}
 """.strip()
 
 

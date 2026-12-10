@@ -592,7 +592,12 @@ export function AdvancedSearch() {
     setShowAiBuilder(true);
     requestAnimationFrame(() => nlInputRef.current?.focus());
   };
+  const buildAbortRef = useRef<AbortController | null>(null);
+  const buildSeqRef = useRef(0);
   const closeAiBuilder = () => {
+    buildSeqRef.current += 1;
+    buildAbortRef.current?.abort();
+    setBuilding(false);
     setShowAiBuilder(false);
     setBuildError(null);
     setBuildExplanation(null);
@@ -605,13 +610,18 @@ export function AdvancedSearch() {
   // AI couldn't turn into a filter) switches the entity and shows the explanation
   // without auto-running, so the user decides whether to view everything.
   const buildFromNaturalLanguage = async () => {
-    if (!projectId || !nlQuestion.trim() || building) return;
+    const pid = Number(projectId);
+    if (!projectId || !Number.isSafeInteger(pid) || pid <= 0 || !nlQuestion.trim() || building) return;
+    const seq = ++buildSeqRef.current;
+    const controller = new AbortController();
+    buildAbortRef.current = controller;
     setBuilding(true);
     setBuildError(null);
     setBuildExplanation(null);
     setSuggestOpen(false);
     try {
-      const res = await advancedSearchAPI.aiBuild(parseInt(projectId), nlQuestion.trim());
+      const res = await advancedSearchAPI.aiBuild(pid, nlQuestion.trim(), undefined, controller.signal);
+      if (seq !== buildSeqRef.current || controller.signal.aborted) return;
       // Adopt the AI-detected entity (guard against one not in the enabled list).
       const detected = entities.some((e) => e.key === res.entity) ? res.entity : entityKey;
       setEntityKey(detected);
@@ -629,9 +639,11 @@ export function AdvancedSearch() {
         setError(null);
       }
     } catch (err) {
+      if (seq !== buildSeqRef.current || controller.signal.aborted) return;
       setBuildError(getApiErrorMessage(err, t('advancedSearchAiBuilderError')));
     } finally {
-      setBuilding(false);
+      if (seq === buildSeqRef.current) setBuilding(false);
+      if (buildAbortRef.current === controller) buildAbortRef.current = null;
     }
   };
 

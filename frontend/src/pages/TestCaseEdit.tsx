@@ -125,7 +125,7 @@ export function TestCaseEdit() {
   const [loadingAIStatus, setLoadingAIStatus] = useState(false);
   const [creatingDraftIndex, setCreatingDraftIndex] = useState<number | null>(null);
   const [creatingAllDrafts, setCreatingAllDrafts] = useState(false);
-  const [createdDraftInfo, setCreatedDraftInfo] = useState<Record<number, { id: number; title: string }>>({});
+  const [createdDraftInfo, setCreatedDraftInfo] = useState<Record<number, { id: number; project_seq?: number | null; title: string }>>({});
   const [draftTitleOverrides, setDraftTitleOverrides] = useState<Record<number, string>>({});
   // Suggest Steps: how to apply (replace vs append) and which steps are selected.
   const [aiStepMode, setAiStepMode] = useState<'replace' | 'append'>('replace');
@@ -737,10 +737,10 @@ export function TestCaseEdit() {
         is_multistep: draftSteps.length > 0,
         test_steps: draftSteps.length > 0 ? draftSteps : undefined,
       });
-      setCreatedDraftInfo((prev) => ({ ...prev, [index]: { id: created.id, title } }));
+      setCreatedDraftInfo((prev) => ({ ...prev, [index]: { id: created.id, project_seq: (created as any).project_seq ?? null, title } }));
       if (currentProjectId) void queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(currentProjectId) });
       toast({ title: t('aiDraftCreated'), description: title });
-      return { id: created.id, title };
+      return { id: created.id, project_seq: (created as any).project_seq ?? null, title };
     } catch (error: any) {
       console.error('Failed to create draft test case:', error);
       toast({
@@ -796,7 +796,16 @@ export function TestCaseEdit() {
             test_type: formData.test_type,
             tags: formData.tags.join(', '),
             reference: formData.reference,
-            test_steps: testSteps,
+            // Backend caps steps at 30 and requires non-empty action+expected.
+            test_steps: testSteps
+              .filter((step: any) => String(step?.action ?? '').trim() && String(step?.expected_result ?? '').trim())
+              .slice(0, 30)
+              .map((step: any) => ({
+                step_number: step.step_number,
+                action: String(step.action).slice(0, 2000),
+                expected_result: String(step.expected_result).slice(0, 2000),
+                step_type: step.step_type || 'manual',
+              })),
           })
         : await testCasesAPI.assist(numericId, {
             action,
@@ -1092,7 +1101,7 @@ export function TestCaseEdit() {
     );
   }
 
-  const aiActionsDisabled = loadingAIStatus || aiStatus?.available === false || !canWrite;
+  const aiActionsDisabled = loadingAIStatus || aiStatus?.available === false || !canWrite || !currentProjectId;
 
   return (
     <div className="container mx-auto p-6" dir={isRTL ? 'rtl' : 'ltr'}>
@@ -1856,7 +1865,7 @@ export function TestCaseEdit() {
                         </Button>
                         {created && currentProjectId && (
                           <a
-                            href={`/projects/${currentProjectId}/test-cases/${createdInfo.id}/edit`}
+                            href={`/projects/${currentProjectId}/test-cases/${createdInfo.project_seq ?? createdInfo.id}/edit`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:underline dark:text-indigo-400"

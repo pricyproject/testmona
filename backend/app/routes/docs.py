@@ -743,6 +743,7 @@ def _impact_item(item: doc_impact_service.ImpactItem) -> schemas.DocImpactItem:
     return schemas.DocImpactItem(
         type=item.type, id=item.id, key=item.key, title=item.title,
         reason=item.reason, score=item.score, status=item.status,
+        project_seq=getattr(item, "project_seq", None),
         severity=item.severity, is_open=item.is_open, via=item.via,
     )
 
@@ -756,7 +757,8 @@ def _parse_impact_ai(content: str) -> tuple[str, str, List[schemas.DocImpactRisk
     if recommendation not in _IMPACT_RECOMMENDATIONS:
         recommendation = "review"
     risks: List[schemas.DocImpactRisk] = []
-    for raw in (parsed.get("risks") or [])[:20]:
+    raw_risks = parsed.get("risks")
+    for raw in (raw_risks[:20] if isinstance(raw_risks, list) else []):
         if not isinstance(raw, dict):
             continue
         title = clean_ai_text(raw.get("title"), 200)
@@ -805,7 +807,8 @@ def _parse_convert_enhance(
     summary = clean_ai_text(parsed.get("summary"), 600)
 
     items: List[schemas.DocConvertEnhanceItem] = []
-    for raw in (parsed.get("items") or [])[:50]:
+    raw_items = parsed.get("items")
+    for raw in (raw_items[:50] if isinstance(raw_items, list) else []):
         if not isinstance(raw, dict):
             continue
         try:
@@ -829,7 +832,8 @@ def _parse_convert_enhance(
         ))
 
     suggested: List[schemas.DocConvertSuggestedRequirement] = []
-    for raw in (parsed.get("suggested_requirements") or [])[:10]:
+    raw_suggested = parsed.get("suggested_requirements")
+    for raw in (raw_suggested[:10] if isinstance(raw_suggested, list) else []):
         if not isinstance(raw, dict):
             continue
         title = clean_ai_text(raw.get("title"), 255)
@@ -2926,6 +2930,11 @@ def register_docs_routes(app) -> None:
         best-effort and degrades gracefully when AI is off/unavailable."""
         doc = _get_doc_or_404(db, doc_id)
         _require(current_user, doc.project_id, "read", db)
+        # The AI risk block spends provider tokens (when requested), so it
+        # requires write like ask/TQL-build; the deterministic graph stays
+        # available to readers via include_ai=false.
+        if payload.include_ai:
+            _require(current_user, doc.project_id, "write", db)
 
         # The ``require_project_feature`` dependency can't resolve a project from
         # this route (no project_id in the path/body), so enforce the Doc Hub

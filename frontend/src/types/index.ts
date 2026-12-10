@@ -703,6 +703,7 @@ export interface RequirementChatSource {
   type?: RequirementChatSourceType;
   id?: number | null;
   requirement_id?: number | null; // legacy rows
+  project_seq?: number | null; // per-project seq: detail URLs resolve this slot
   key: string;
   title: string;
   excerpt?: string | null;
@@ -1387,6 +1388,7 @@ export interface DocImpactRequest {
 export interface DocImpactItem {
   type: 'requirement' | 'test_case' | 'defect';
   id: number;
+  project_seq?: number | null; // per-project seq for URL resolution
   key: string;
   title: string;
   reason: 'linked' | 'similar';

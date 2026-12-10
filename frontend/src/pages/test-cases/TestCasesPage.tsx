@@ -1396,7 +1396,15 @@ export function TestCases() {
         test_type: testCaseForm.test_type || 'manual',
         tags: testCaseForm.tags.join(', '),
         reference: testCaseForm.reference,
-        test_steps: testSteps,
+        test_steps: testSteps
+          .filter((step: any) => String(step?.action ?? '').trim() && String(step?.expected_result ?? '').trim())
+          .slice(0, 30)
+          .map((step: any) => ({
+            step_number: step.step_number,
+            action: String(step.action).slice(0, 2000),
+            expected_result: String(step.expected_result).slice(0, 2000),
+            step_type: step.step_type || 'manual',
+          })),
       });
       if (request !== aiDraftRequest.current) return;
       setAiAssistantResult(result);

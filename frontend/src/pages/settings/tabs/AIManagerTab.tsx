@@ -174,6 +174,7 @@ export function AIManagerTab() {
   const [docRoutingExpanded, setDocRoutingExpanded] = useState(false);
   const [aiUsage, setAIUsage] = useState<AIUsageSummary | null>(null);
   const [loadingAIManager, setLoadingAIManager] = useState(false);
+  const [aiSettingsLoaded, setAISettingsLoaded] = useState(false);
   const [savingAIManager, setSavingAIManager] = useState(false);
   const [resettingAIUsage, setResettingAIUsage] = useState(false);
   const [clearingAIRecentActions, setClearingAIRecentActions] = useState(false);
@@ -216,8 +217,12 @@ export function AIManagerTab() {
 
   const loadAIManager = async () => {
     setLoadingAIManager(true);
+    // Settings and usage load independently: a usage failure must never leave
+    // the form on defaults, where Save would overwrite the real config.
+    const [settingsResult, usageResult] = await Promise.allSettled([aiManagerAPI.getSettings(), aiManagerAPI.getUsage()]);
     try {
-      const [settings, usage] = await Promise.all([aiManagerAPI.getSettings(), aiManagerAPI.getUsage()]);
+      if (settingsResult.status === 'rejected') throw settingsResult.reason;
+      const settings = settingsResult.value;
       setAIManagerSettings({
         active_provider: settings.active_provider,
         per_project_monthly_token_limit: settings.per_project_monthly_token_limit ?? null,
@@ -234,8 +239,10 @@ export function AIManagerTab() {
           api_key: '',
         })),
       });
-      setAIUsage(usage);
+      setAISettingsLoaded(true);
+      if (usageResult.status === 'fulfilled') setAIUsage(usageResult.value);
     } catch (error) {
+      setAISettingsLoaded(false);
       console.error('Failed to load AI manager:', error);
       showErrorToast(getErrorDetail(error, t('failedToLoadAIManager')));
     } finally {
@@ -255,6 +262,7 @@ export function AIManagerTab() {
   };
 
   const handleSaveAIManager = async () => {
+    if (!aiSettingsLoaded) return;
     const proxyUrl = aiManagerSettings.proxy?.url?.trim() || '';
     if (aiManagerSettings.proxy?.enabled && !isValidProxyUrl(proxyUrl)) {
       showErrorToast(t('aiProxyInvalidUrl'));
@@ -275,6 +283,8 @@ export function AIManagerTab() {
         providers: aiManagerSettings.providers.map((provider) => ({
           ...provider,
           api_key: provider.api_key?.trim() || undefined,
+          clear_api_key: provider.clear_api_key || undefined,
+          request_timeout_seconds: Math.min(300, Math.max(5, provider.request_timeout_seconds || 60)),
           monthly_token_limit: normalizeMonthlyTokenLimit(provider.monthly_token_limit),
         })),
       };
@@ -327,8 +337,10 @@ export function AIManagerTab() {
         },
       );
       setAITestResult(result);
-      const usage = await aiManagerAPI.getUsage();
-      setAIUsage(usage);
+      try {
+        const usage = await aiManagerAPI.getUsage();
+        setAIUsage(usage);
+      } catch { /* a usage-refresh failure must not misreport the test result */ }
       showSuccessToast(t('aiConnectionTestPassed', { provider: aiProviderLabels[provider] }));
     } catch (error) {
       console.error('AI connection test failed:', error);
@@ -436,7 +448,7 @@ export function AIManagerTab() {
                       {resettingAIUsage ? <Loader2 className="h-4 w-4 mr-2 rtl:mr-0 rtl:ml-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2 rtl:mr-0 rtl:ml-2" />}
                       {t('resetAIUsage')}
                     </Button>
-                    <Button className="w-full" onClick={handleSaveAIManager} disabled={savingAIManager}>
+                    <Button className="w-full" onClick={handleSaveAIManager} disabled={savingAIManager || !aiSettingsLoaded}>
                       {savingAIManager ? <Loader2 className="h-4 w-4 mr-2 rtl:mr-0 rtl:ml-2 animate-spin" /> : <KeyRound className="h-4 w-4 mr-2 rtl:mr-0 rtl:ml-2" />}
                       {savingAIManager ? t('saving') : t('saveAIManager')}
                     </Button>
@@ -970,6 +982,16 @@ export function AIManagerTab() {
                               onChange={(event) => updateAIProvider(provider.provider, { api_key: event.target.value })}
                               placeholder={provider.token_configured ? t('leaveBlankToKeepToken') : provider.api_key_required === false ? t('optionalApiToken') : t('enterApiToken')}
                             />
+                            {provider.token_configured && (
+                              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                                <input
+                                  type="checkbox"
+                                  checked={!!provider.clear_api_key}
+                                  onChange={(event) => updateAIProvider(provider.provider, { clear_api_key: event.target.checked })}
+                                />
+                                {t('clearApiToken')}
+                              </label>
+                            )}
                           </div>
                           <div className="space-y-2">
                             <Label>{t('model')}</Label>

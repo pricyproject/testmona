@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from .. import crud, schemas, rbac
 from ..auth import get_current_active_user
+from ..features import is_feature_enabled
 from ..database import get_db
 from ..services.ai_manager import (
     AICompletionRequest,
@@ -222,6 +223,12 @@ class DuplicateCheckResponse(BaseModel):
     existing_truncated: bool = False
     scope: str = "suite"
     thresholds: dict = Field(default_factory=dict)
+
+
+def _require_project_feature(db: Session, project_id: int, feature: str) -> None:
+    project = crud.get_project(db, project_id)
+    if project is not None and not is_feature_enabled(project, feature):
+        raise HTTPException(status_code=403, detail=f"The '{feature}' feature is disabled for this project")
 
 
 def _clean_text(value: Any, max_length: int = 4000) -> str:
@@ -485,6 +492,7 @@ def register_ai_generation_routes(app):
             raise HTTPException(status_code=404, detail="Requirement not found")
         if not rbac.has_permission(current_user, "write", requirement.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _require_project_feature(db, requirement.project_id, "test_cases")
 
         # Resolve defaults from AI Manager settings when the client omits them.
         gen_settings = get_test_case_generation_settings(db)
@@ -565,6 +573,7 @@ def register_ai_generation_routes(app):
             raise HTTPException(status_code=404, detail="Requirement not found")
         if not rbac.has_permission(current_user, "write", requirement.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _require_project_feature(db, requirement.project_id, "test_cases")
 
         test_suite = crud.get_test_suite(db, test_suite_id=payload.test_suite_id)
         if not test_suite or test_suite.project_id != requirement.project_id:
@@ -672,11 +681,12 @@ def register_ai_generation_routes(app):
         current_user: schemas.User = Depends(get_current_active_user),
     ):
         test_case = crud.get_test_case(db, test_case_id)
-        if not test_case:
+        if not test_case or getattr(test_case, "is_deleted", False):
             raise HTTPException(status_code=404, detail="Test case not found")
         project_id = test_case.project_id
         if not project_id or not rbac.has_permission(current_user, "write", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _require_project_feature(db, project_id, "test_cases")
 
         steps = crud.get_test_case_steps(db, test_case_id)
         result = await generate_ai_completion(
@@ -720,6 +730,7 @@ def register_ai_generation_routes(app):
     ):
         if not rbac.has_permission(current_user, "write", payload.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _require_project_feature(db, payload.project_id, "test_cases")
 
         result = await generate_ai_completion(
             db,

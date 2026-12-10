@@ -152,6 +152,7 @@ class RetrievedDoc:
     title: str
     content: str       # full plain text used for both ranking and packing
     score: float = 0.0
+    project_seq: Optional[int] = None  # per-project seq for URL resolution
 
 
 @dataclass
@@ -173,7 +174,7 @@ def _load_requirement_docs(db, project_id: int) -> List[RetrievedDoc]:
     for r in crud.get_requirements(db, project_id=project_id, skip=0, limit=_PER_TYPE_HARD_CAP):
         docs.append(RetrievedDoc(
             type="requirement", id=r.id, key=r.requirement_id or f"REQ-{r.id}",
-            title=_clean(r.title),
+            title=_clean(r.title), project_seq=getattr(r, "project_seq", None),
             content=_join(r.requirement_id, r.title, r.description, r.acceptance_criteria, r.tags),
         ))
     return docs
@@ -184,7 +185,7 @@ def _load_defect_docs(db, project_id: int) -> List[RetrievedDoc]:
     for d in crud.get_defects(db, project_id=project_id, skip=0, limit=_PER_TYPE_HARD_CAP):
         docs.append(RetrievedDoc(
             type="defect", id=d.id, key=d.defect_id or f"DEF-{d.id}",
-            title=_clean(d.title),
+            title=_clean(d.title), project_seq=getattr(d, "project_seq", None),
             content=_join(d.defect_id, d.title, d.description, d.steps_to_reproduce,
                           d.expected_result, d.actual_result, d.root_cause, d.resolution,
                           getattr(d.status, "value", d.status), getattr(d.severity, "value", d.severity)),
@@ -197,7 +198,7 @@ def _load_test_plan_docs(db, project_id: int) -> List[RetrievedDoc]:
     for p in crud.get_test_plans(db, project_id=project_id, skip=0, limit=_PER_TYPE_HARD_CAP):
         docs.append(RetrievedDoc(
             type="test_plan", id=p.id, key=f"PLAN-{p.id}",
-            title=_clean(p.title),
+            title=_clean(p.title), project_seq=getattr(p, "project_seq", None),
             content=_join(p.title, p.description, p.test_objectives, p.scope_inclusions,
                           p.scope_exclusions, p.entry_criteria, p.exit_criteria, p.risks_assumptions),
         ))
@@ -214,15 +215,30 @@ def _load_test_case_docs(db, project_id: int) -> List[RetrievedDoc]:
             TestSuite.project_id == project_id,
             ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))),
         )
+        .order_by(TestCase.id.desc())
         .limit(_PER_TYPE_HARD_CAP)
         .all()
     )
+    # Include structured step text: many cases have empty legacy `steps`.
+    from ..models import TestCaseStep
+    steps_by_case: dict = {}
+    if rows:
+        step_rows = (
+            db.query(TestCaseStep.test_case_id, TestCaseStep.action, TestCaseStep.expected_result)
+            .filter(TestCaseStep.test_case_id.in_([tc.id for tc in rows]))
+            .order_by(TestCaseStep.test_case_id, TestCaseStep.step_number)
+            .all()
+        )
+        for case_id, action, expected in step_rows:
+            if action or expected:
+                steps_by_case.setdefault(case_id, []).append(f"{action or ''} {expected or ''}".strip())
     return [
         RetrievedDoc(
             type="test_case", id=tc.id, key=tc.reference or f"TC-{tc.id}",
-            title=_clean(tc.title),
+            title=_clean(tc.title), project_seq=getattr(tc, "project_seq", None),
             content=_join(tc.reference, tc.title, tc.description, tc.preconditions,
-                          tc.steps, tc.expected_result, tc.tags),
+                          tc.steps, tc.expected_result, tc.tags,
+                          " ".join(steps_by_case.get(tc.id, []))),
         )
         for tc in rows
     ]
@@ -237,6 +253,7 @@ def _load_doc_hub_docs(db, project_id: int) -> List[RetrievedDoc]:
     rows = (
         db.query(Doc)
         .filter(or_(Doc.project_id == project_id, Doc.project_id.is_(None)))
+        .order_by(Doc.id.desc())
         .limit(_PER_TYPE_HARD_CAP)
         .all()
     )
@@ -245,7 +262,7 @@ def _load_doc_hub_docs(db, project_id: int) -> List[RetrievedDoc]:
         body = _MD_STRIP_RE.sub(" ", d.content_markdown or "")
         docs.append(RetrievedDoc(
             type="doc", id=d.id, key=d.slug or f"DOC-{d.id}",
-            title=_clean(d.title),
+            title=_clean(d.title), project_seq=getattr(d, "project_seq", None),
             content=_join(d.title, body, d.tags, d.classification),
         ))
     return docs

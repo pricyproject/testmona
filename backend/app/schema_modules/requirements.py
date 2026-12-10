@@ -303,6 +303,8 @@ class RequirementChatSource(BaseModel):
     type: str = "requirement"
     id: Optional[int] = None
     requirement_id: Optional[int] = None  # legacy field (pre multi-source rows)
+    # Per-project sequence: detail URLs resolve this slot, not the global id.
+    project_seq: Optional[int] = None
     key: str
     title: str
     excerpt: Optional[str] = None

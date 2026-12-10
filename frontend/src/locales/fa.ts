@@ -3985,6 +3985,7 @@ export const fa = {
   activeAIProviderStatus: 'وضعیت ارائه‌دهنده فعال',
   testAIProvider: 'تست ارائه‌دهنده',
   leaveBlankToKeepToken: 'برای نگه داشتن توکن فعلی خالی بگذارید',
+  clearApiToken: 'پاک کردن توکن ذخیره‌شده هنگام ذخیره',
   model: 'مدل',
   requestTimeoutSeconds: 'مهلت زمانی بر حسب ثانیه',
   monthlyTokenLimit: 'سقف توکن ماهانه',

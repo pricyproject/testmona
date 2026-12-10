@@ -47,6 +47,7 @@ export interface AIProviderConfig {
   provider: AIProviderName;
   enabled: boolean;
   api_key?: string;
+  clear_api_key?: boolean; // when true, the stored key is revoked on save
   model: string;
   base_url: string;
   request_timeout_seconds: number;

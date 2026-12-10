@@ -122,31 +122,36 @@ def _backfill_source_excerpts(db, project_id: int, view):
     needed_scopes: set[str] = set()
     for message in view.messages:
         for source in message.sources:
-            if not source.excerpt and ref_id(source) is not None:
+            if (not source.excerpt or getattr(source, "project_seq", None) is None) and ref_id(source) is not None:
                 scope = _SOURCE_TYPE_TO_SCOPE.get(source.type or "requirement")
                 if scope:
                     needed_scopes.add(scope)
     if not needed_scopes:
         return view
 
-    content_by_ref: dict[tuple, str] = {}
+    doc_by_ref: dict[tuple, object] = {}
     for scope in needed_scopes:
         loader = _LOADERS.get(scope)
         if loader is None:
             continue
         try:
             for doc in loader(db, project_id):
-                content_by_ref[(doc.type, doc.id)] = doc.content
+                doc_by_ref[(doc.type, doc.id)] = doc
         except Exception:  # pragma: no cover - a missing source must not 500 the fetch
             continue
 
     for message in view.messages:
         for source in message.sources:
             rid = ref_id(source)
-            if not source.excerpt and rid is not None:
-                content = content_by_ref.get((source.type or "requirement", rid))
-                if content:
-                    source.excerpt = _source_excerpt(content)
+            if rid is None:
+                continue
+            doc = doc_by_ref.get((source.type or "requirement", rid))
+            if doc is None:
+                continue
+            if getattr(source, "project_seq", None) is None:
+                source.project_seq = getattr(doc, "project_seq", None)
+            if not source.excerpt and doc.content:
+                source.excerpt = _source_excerpt(doc.content)
     return view
 
 
@@ -234,12 +239,20 @@ def _share_not_expired(conversation) -> bool:
     return expires_at is None or expires_at > _utcnow()
 
 
-def _validate_share_update(db: Session, project_id: int, payload: schemas.RequirementChatConversationUpdate) -> None:
+def _validate_share_update(db: Session, project_id: int, payload: schemas.RequirementChatConversationUpdate, conversation=None) -> None:
     if payload.share_expires_at is not None and _as_aware(payload.share_expires_at) <= _utcnow():
         raise HTTPException(status_code=400, detail="Share expiry must be in the future")
-    if payload.share_scope == "restricted" and not payload.share_allowed_user_ids:
+    # Validate against the *effective* post-update state, so a PATCH that only
+    # touches e.g. the title of an already-restricted thread is not rejected,
+    # and switching scope to restricted without recipients is.
+    effective_scope = payload.share_scope or (getattr(conversation, "share_scope", None) if conversation else None)
+    if "share_allowed_user_ids" in payload.model_fields_set:
+        effective_recipients = payload.share_allowed_user_ids or []
+    else:
+        effective_recipients = list(getattr(conversation, "share_allowed_user_ids", None) or []) if conversation else []
+    if effective_scope == "restricted" and not effective_recipients:
         raise HTTPException(status_code=400, detail="Restricted sharing requires at least one recipient")
-    if payload.share_allowed_user_ids:
+    if "share_allowed_user_ids" in payload.model_fields_set and payload.share_allowed_user_ids:
         for user_id in payload.share_allowed_user_ids:
             user = crud.get_user(db, user_id)
             if not user or not rbac.has_permission(user, "read", project_id, db):
@@ -315,20 +328,28 @@ async def _produce_answer(db: Session, project_id: int, current_user, question: 
     if not answer:
         raise HTTPException(status_code=502, detail="AI did not return an answer")
 
-    # Map cited keys back to docs (first/most-relevant wins on key collisions).
+    # Map cited keys back to docs. Prefer (type, key) so a doc slug colliding
+    # with a requirement key cannot misattribute the citation; fall back to
+    # key-only (first/most-relevant wins) for models that omit the type.
+    by_typed_key: dict = {}
     by_key: dict = {}
     for doc in retrieval.selected:
+        by_typed_key.setdefault((doc.type, doc.key), doc)
         by_key.setdefault(doc.key, doc)
     sources: list = []
     seen = set()
     for item in raw_sources:
         key = (item or {}).get("key") if isinstance(item, dict) else None
-        doc = by_key.get(key)
+        cited_type = (item or {}).get("type") if isinstance(item, dict) else None
+        doc = by_typed_key.get((cited_type, key)) if cited_type else None
+        if doc is None:
+            doc = by_key.get(key)
         if doc is not None and (doc.type, doc.id) not in seen:
             seen.add((doc.type, doc.id))
             sources.append({
                 "type": doc.type,
                 "id": doc.id,
+                "project_seq": getattr(doc, "project_seq", None),
                 "key": doc.key,
                 "title": doc.title,
                 "excerpt": _source_excerpt(doc.content),
@@ -399,6 +420,7 @@ def register_project_ai_chat_routes(app):
     @app.get(
         "/projects/{project_id}/ai/conversations/{conversation_id}",
         response_model=schemas.RequirementChatConversationView,
+        dependencies=[Depends(require_project_feature("ask_ai"))],
     )
     def get_conversation(
         project_id: int,
@@ -414,6 +436,7 @@ def register_project_ai_chat_routes(app):
     @app.patch(
         "/projects/{project_id}/ai/conversations/{conversation_id}",
         response_model=schemas.RequirementChatConversationView,
+        dependencies=[Depends(require_project_feature("ask_ai"))],
     )
     def update_conversation(
         project_id: int,
@@ -423,8 +446,11 @@ def register_project_ai_chat_routes(app):
         current_user: schemas.User = Depends(get_current_active_user),
     ):
         _require_project_read(current_user, project_id, db)
-        _conversation_or_404(db, conversation_id, project_id, current_user)
-        _validate_share_update(db, project_id, payload)
+        conversation = _conversation_or_404(db, conversation_id, project_id, current_user)
+        # Widening/changing sharing is a write act; title/pin/archive stay read-level.
+        if payload.model_fields_set & {"share_scope", "share_expires_at", "share_allowed_user_ids"}:
+            _require_project_permission(current_user, project_id, db, "write")
+        _validate_share_update(db, project_id, payload, conversation)
         update_kwargs = {
             "title": payload.title,
             "archived": payload.archived,
@@ -439,7 +465,10 @@ def register_project_ai_chat_routes(app):
             db, conversation_id, **update_kwargs,
         )
 
-    @app.delete("/projects/{project_id}/ai/conversations/{conversation_id}")
+    @app.delete(
+        "/projects/{project_id}/ai/conversations/{conversation_id}",
+        dependencies=[Depends(require_project_feature("ask_ai"))],
+    )
     def delete_conversation(
         project_id: int,
         conversation_id: int,
@@ -479,6 +508,8 @@ def register_project_ai_chat_routes(app):
         prior_messages: list = []
         if payload.conversation_id is not None:
             existing = _conversation_or_404(db, payload.conversation_id, project_id, current_user)
+            if getattr(existing, "archived", False):
+                raise HTTPException(status_code=409, detail="Conversation is archived")
             prior_messages = list(existing.messages)
 
         source_types = _effective_source_types(payload.source_types, chat_settings["source_types"])
@@ -521,6 +552,7 @@ def register_project_ai_chat_routes(app):
     @app.post(
         "/projects/{project_id}/ai/conversations/{conversation_id}/regenerate",
         response_model=schemas.RequirementChatAskResponse,
+        dependencies=[Depends(require_project_feature("ask_ai"))],
     )
     async def regenerate_answer(
         project_id: int,
@@ -536,6 +568,8 @@ def register_project_ai_chat_routes(app):
             raise HTTPException(status_code=403, detail="The project AI assistant is disabled.")
 
         conversation = _conversation_or_404(db, conversation_id, project_id, current_user)
+        if getattr(conversation, "archived", False):
+            raise HTTPException(status_code=409, detail="Conversation is archived")
         messages = list(conversation.messages)
         last_user_idx = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].role == "user"), None)
         if last_user_idx is None:

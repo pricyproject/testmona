@@ -163,8 +163,8 @@ export const requirementsAPI = {
     const response = await api.post(`/requirements/${id}/test-cases`, payload);
     return response.data;
   },
-  generateTestCases: async (id: number, payload: { count?: number; instructions?: string; payload_format?: 'text' | 'toon' }) => {
-    const response = await api.post(`/requirements/${id}/ai/test-cases`, payload);
+  generateTestCases: async (id: number, payload: { count?: number; instructions?: string; payload_format?: 'text' | 'toon' }, signal?: AbortSignal) => {
+    const response = await api.post(`/requirements/${id}/ai/test-cases`, payload, { signal, timeout: 190000 });
     return response.data;
   },
   checkTestCaseDuplicates: async (

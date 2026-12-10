@@ -994,6 +994,7 @@ class DocImpactRequest(BaseModel):
 class DocImpactItem(BaseModel):
     type: str                       # requirement | test_case | defect
     id: int
+    project_seq: Optional[int] = None  # per-project seq for URL resolution
     key: str
     title: str
     reason: str                     # linked | similar

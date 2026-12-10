@@ -99,8 +99,8 @@ export function DocImpactDialog({ doc, open, onOpenChange, candidateMarkdown }: 
     if (!pid) return null;
     // Requirement keys (REQ-NNN) resolve project-first; the detail page maps the key to the row.
     if (item.type === 'requirement') return `/projects/${pid}/requirements/${item.key || item.id}`;
-    if (item.type === 'test_case') return `/projects/${pid}/test-cases/${item.id}`;
-    if (item.type === 'defect') return `/projects/${pid}/defects/${item.id}`;
+    if (item.type === 'test_case') return `/projects/${pid}/test-cases/${item.project_seq ?? item.id}`;
+    if (item.type === 'defect') return `/projects/${pid}/defects/${item.project_seq ?? item.id}`;
     return null;
   };
 

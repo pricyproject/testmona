@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -166,7 +166,18 @@ def _collect_changed_docs(
             .first()
         )
         baseline_headings = set(_headings(baseline[0]) if baseline else [])
-        current_headings = _headings(doc.content_markdown)
+        # Snapshot at `until`, not today's content, so sections added after
+        # the window don't leak into a historical release.
+        snapshot = (
+            db.query(models.DocVersion.content_markdown)
+            .filter(
+                models.DocVersion.doc_id == doc_id,
+                models.DocVersion.created_at <= until,
+            )
+            .order_by(models.DocVersion.created_at.desc())
+            .first()
+        )
+        current_headings = _headings(snapshot[0] if snapshot else doc.content_markdown)
         entry.headings_added = [h for h in current_headings if h not in baseline_headings][:15]
 
     return sorted(
@@ -194,9 +205,11 @@ def _collect_requirements(
 
     linked_ids = set(via.keys())
     # Requirements linked to changed docs OR created/changed within the window.
+    # The in-window branch is bounded by `until` so a historical release does
+    # not absorb requirements edited after the window closed.
     conditions = [
-        models.Requirement.created_at > since,
-        models.Requirement.updated_at > since,
+        and_(models.Requirement.created_at > since, models.Requirement.created_at <= until),
+        and_(models.Requirement.updated_at > since, models.Requirement.updated_at <= until),
     ]
     if linked_ids:
         conditions.append(models.Requirement.id.in_(linked_ids))

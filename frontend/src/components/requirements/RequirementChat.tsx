@@ -125,6 +125,8 @@ export function RequirementChat({
   const [membersLoading, setMembersLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Closing the modal / navigating away must cancel the paid request.
+  useEffect(() => () => abortRef.current?.abort(), []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Monotonic id so a slow open-response can't overwrite a newer selection.
   const openSeqRef = useRef(0);
@@ -334,7 +336,8 @@ export function RequirementChat({
 
   const submit = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || aiUnavailable || activeConvObj?.archived) return;
+    openSeqRef.current += 1; // invalidate any in-flight conversation open
     setSending(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -368,7 +371,8 @@ export function RequirementChat({
   const handleStop = () => abortRef.current?.abort();
 
   const handleRegenerate = async () => {
-    if (sending || activeId == null) return;
+    if (sending || activeId == null || aiUnavailable || activeConvObj?.archived) return;
+    openSeqRef.current += 1;
     setSending(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -584,8 +588,10 @@ export function RequirementChat({
     }
   };
 
-  const sourceHref = (s: { type?: string; id?: number | null; requirement_id?: number | null }) => {
-    const id = s.id ?? s.requirement_id;
+  const sourceHref = (s: { type?: string; id?: number | null; requirement_id?: number | null; project_seq?: number | null }) => {
+    // Detail URLs resolve the segment as per-project seq first; the global id
+    // in that slot can silently open a different entity.
+    const id = s.project_seq ?? s.id ?? s.requirement_id;
     if (id == null) return null;
     const segment = ({ defect: 'defects', test_plan: 'test-plans', test_case: 'test-cases', doc: 'docs' } as Record<string, string>)[s.type || 'requirement'] || 'requirements';
     return `/projects/${projectId}/${segment}/${id}`;
@@ -833,7 +839,7 @@ export function RequirementChat({
                   </button>
                 )}
                 {!readOnly && (
-                  <button type="button" disabled={sending || messages.length === 0} onClick={handleRegenerate} className="inline-flex h-8 items-center justify-center gap-1 rounded px-2 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200" title={t('reqChatRegenerate')}>
+                  <button type="button" disabled={sending || messages.length === 0 || aiUnavailable || !!activeConvObj?.archived} onClick={handleRegenerate} className="inline-flex h-8 items-center justify-center gap-1 rounded px-2 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200" title={t('reqChatRegenerate')}>
                     <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                     <span className="hidden xl:inline">{t('reqChatRegenerate')}</span>
                   </button>
@@ -1040,7 +1046,7 @@ export function RequirementChat({
                     onChange={(e) => setQuestion(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(question); } }}
                     placeholder={placeholder}
-                    disabled={sending || aiUnavailable}
+                    disabled={sending || aiUnavailable || !!activeConvObj?.archived}
                     rows={1}
                     maxLength={2000}
                     className="max-h-40 min-h-[28px] flex-1 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"

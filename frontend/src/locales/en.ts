@@ -4207,6 +4207,7 @@ export const en = {
   activeAIProviderStatus: 'Active provider status',
   testAIProvider: 'Test Provider',
   leaveBlankToKeepToken: 'Leave blank to keep existing token',
+  clearApiToken: 'Clear saved token on save',
   model: 'Model',
   requestTimeoutSeconds: 'Timeout Seconds',
   monthlyTokenLimit: 'Monthly Token Limit',

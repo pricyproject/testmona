@@ -403,6 +403,8 @@ function RequirementDetailPage() {
   const aiStatus = aiStatusQuery.data;
   const useToonPayload = toonPreference ?? aiStatus?.compact_payload_default ?? true;
   const aiBusy = generatingAI || checkingDuplicates || savingAIDrafts;
+  const aiAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => aiAbortRef.current?.abort(), []);
   const aiDraftCount = aiGenerationForm.count ? Number(aiGenerationForm.count) : undefined;
   const aiDraftCountInvalid = aiDraftCount !== undefined && (!Number.isInteger(aiDraftCount) || aiDraftCount < 1 || aiDraftCount > MAX_AI_DRAFTS);
   const linkedFiltersActive = Boolean(linkedSearchQuery.trim()) || linkedStatusFilter !== 'all' || linkedPriorityFilter !== 'all';
@@ -993,6 +995,8 @@ function RequirementDetailPage() {
       });
       return;
     }
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
     setGeneratingAI(true);
     setAiGenerationError('');
     setAiWarnings([]);
@@ -1002,7 +1006,8 @@ function RequirementDetailPage() {
         count: aiDraftCount,
         instructions: aiGenerationForm.instructions.trim() || undefined,
         payload_format: useToonPayload ? 'toon' : 'text',
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       const generatedDrafts: AIDraftTestCase[] = (result.drafts || []).map((draft: AIDraftTestCase) => ({ ...draft, selected: true }));
       setAiDrafts(generatedDrafts);
       setLastPromptTokens(typeof result.prompt_tokens === 'number' ? result.prompt_tokens : null);
@@ -1024,10 +1029,12 @@ function RequirementDetailPage() {
         });
       }
     } catch (error) {
+      if (controller.signal.aborted) return;
       console.error('Failed to generate requirement test cases:', error);
       setAiGenerationError(getApiErrorMessage(error, t('failedToGenerateAITestCases')));
     } finally {
       setGeneratingAI(false);
+      if (aiAbortRef.current === controller) aiAbortRef.current = null;
     }
   };
 
@@ -1647,7 +1654,7 @@ function RequirementDetailPage() {
           )}
         </div>
 
-        <Dialog open={aiDialogOpen} onOpenChange={(open) => { if (!aiBusy) setAiDialogOpen(open); }}>
+        <Dialog open={aiDialogOpen} onOpenChange={(open) => { if (!open && generatingAI) aiAbortRef.current?.abort(); if (!aiBusy || !open) setAiDialogOpen(open); }}>
           <DialogContent isRTL={isRTL} className="max-w-6xl">
             <DialogHeader>
               <DialogTitle>{t('generateTestCases')}</DialogTitle>

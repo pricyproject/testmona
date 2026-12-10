@@ -137,6 +137,7 @@ class ImpactItem:
     # For test cases / defects: the requirement key(s) this item was pulled in
     # through, so the reader can see *why* it is here (e.g. ["REQ-001"]).
     via: List[str] = field(default_factory=list)
+    project_seq: Optional[int] = None  # per-project seq for URL resolution
 
 
 @dataclass
@@ -318,7 +319,7 @@ def analyze_doc_impact(
         impacted_requirements.append(ImpactItem(
             type="requirement", id=req.id,
             key=req.requirement_id or f"REQ-{req.id}",
-            title=_req_clean(req.title), reason="linked",
+            title=_req_clean(req.title), reason="linked", project_seq=getattr(req, "project_seq", None),
             score=round(_similarity(req.id), 4),
         ))
     remaining = max(0, max_requirements - len(impacted_requirements))
@@ -326,7 +327,7 @@ def analyze_doc_impact(
         impacted_requirements.append(ImpactItem(
             type="requirement", id=req.id,
             key=req.requirement_id or f"REQ-{req.id}",
-            title=_req_clean(req.title), reason="similar", score=round(score, 4),
+            title=_req_clean(req.title), reason="similar", score=round(score, 4), project_seq=getattr(req, "project_seq", None),
         ))
 
     impacted_req_ids = [item.id for item in impacted_requirements]
@@ -370,7 +371,7 @@ def analyze_doc_impact(
             # The test case's own identifier — NOT ``tc.reference``, which in this
             # schema is a free-text field that often holds the requirement code.
             key=f"TC-{tc.id}",
-            title=tc.title or "", reason=reason, via=via,
+            title=tc.title or "", reason=reason, via=via, project_seq=getattr(tc, "project_seq", None),
         ))
 
     # Requirements / test cases → defects.
@@ -406,7 +407,7 @@ def analyze_doc_impact(
             impacted_defects.append(ImpactItem(
                 type="defect", id=d.id, key=d.defect_id or f"DEF-{d.id}",
                 title=d.title or "", reason=reason,
-                status=status, severity=severity, is_open=is_open, via=via,
+                status=status, severity=severity, is_open=is_open, via=via, project_seq=getattr(d, "project_seq", None),
             ))
         # Open + high-severity first, so the most actionable defects lead.
         impacted_defects.sort(key=lambda i: (not i.is_open, i.severity != "critical", i.severity != "high"))

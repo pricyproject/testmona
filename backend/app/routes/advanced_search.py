@@ -15,7 +15,7 @@ import logging
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from .. import models, rbac, schemas
@@ -91,6 +91,14 @@ class TqlBuildRequest(BaseModel):
     # to that one entity.
     entity: Optional[str] = None
     question: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("Question must not be empty")
+        return cleaned
 
 
 def _saved_search_view(row: models.SavedFilter) -> dict:
