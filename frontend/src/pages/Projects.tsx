@@ -223,6 +223,12 @@ export function Projects() {
         setStoreProjects(result.data);
         setIsBackendDown(false);
         setError(null);
+        if (result.data.length === 0) {
+          // An all-archived portfolio must not present as "no projects yet":
+          // learn whether archived projects exist so the empty state can say so.
+          const archived = await projectsAPI.getAllPaged({ status: 'archived' }).catch(() => null);
+          if (!cancelled && archived) setArchivedProjects(archived);
+        }
       } else {
         console.error('Failed to fetch projects:', result.error);
         setIsBackendDown(true);
@@ -318,6 +324,9 @@ export function Projects() {
         const updatedProjects = [...projects, result.data];
         setProjects(updatedProjects);
         setStoreProjects(updatedProjects);
+        // Select the new project so the switcher, sidebar, and dashboard scope
+        // follow it instead of staying on "All projects".
+        setSelectedProject(result.data);
 
         toast({
           title: t('success'),
@@ -988,6 +997,9 @@ export function Projects() {
       if (refreshResult.data) {
         setProjects(refreshResult.data);
         setStoreProjects(refreshResult.data);
+        if (projects.length === 0 && refreshResult.data.length > 0) {
+          setSelectedProject(refreshResult.data[0]);
+        }
       }
       if (showArchivedProjects) {
         fetchArchivedProjects();
@@ -1292,6 +1304,7 @@ export function Projects() {
             </div>
           </div>
 
+          {projects.length > 0 && (
           <div className="mt-8 grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
             <div className="rounded-2xl border border-border bg-background/70 p-4 backdrop-blur-sm">
               <div className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground">{t('allProjects')}</div>
@@ -1318,6 +1331,7 @@ export function Projects() {
               <div className="mt-2 text-3xl font-black text-primary">{n(projectSummary.runs)}</div>
             </div>
           </div>
+          )}
         </div>
       </section>
 
@@ -1716,8 +1730,38 @@ export function Projects() {
                     <FolderOpen className="h-10 w-10" />
                   </div>
                    <h3 className="text-3xl font-black tracking-tight text-foreground">
-                     {t(canCreateProject ? 'startFirstProject' : 'noProjectsAvailable')}
+                     {archivedProjects.length > 0
+                       ? t('noActiveProjects')
+                       : t(canCreateProject ? 'startFirstProject' : 'noProjectsAvailable')}
                    </h3>
+                   {archivedProjects.length > 0 && (
+                     <>
+                       <p className="mt-4 leading-7 text-muted-foreground">{t('noActiveProjectsDesc')}</p>
+                       <div className="mt-6">
+                         <Button variant="outline" onClick={() => setShowArchivedProjects(true)} disabled={!isOnline || isBackendDown}>
+                           <Archive className="me-2 h-4 w-4" />
+                           {t('showArchivedProjects')}
+                         </Button>
+                       </div>
+                     </>
+                   )}
+                   {!canCreateProject && archivedProjects.length === 0 && (
+                     <>
+                       <p className="mt-4 leading-7 text-muted-foreground">{t('noProjectsAvailableDesc')}</p>
+                       {canImportExport && (
+                         <div className="mt-6">
+                           <Button
+                             variant="outline"
+                             disabled={!isOnline || isBackendDown}
+                             onClick={() => setIsImportDialogOpen(true)}
+                           >
+                             <Upload className="me-2 h-4 w-4" />
+                             {t('importProjects')}
+                           </Button>
+                         </div>
+                       )}
+                     </>
+                   )}
                    {canCreateProject && (
                      <>
                        <p className="mt-4 leading-7 text-muted-foreground">{t('startFirstProjectDesc', { appName })}</p>

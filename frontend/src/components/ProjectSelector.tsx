@@ -1,14 +1,12 @@
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronsUpDown, FolderOpen, FolderPlus, RefreshCw, Search, X } from 'lucide-react';
+import { Check, ChevronsUpDown, FolderOpen, RefreshCw, Search, X } from 'lucide-react';
 import { useProjectStore, type Project } from '@/stores/projectStore';
 import { projectsAPI } from '@/lib/api';
 import { useTranslation } from '@/hooks/useTranslation';
 
 interface ProjectSelectorProps {
   onProjectSelected: (project: Project | null) => void;
-  showCreateButton?: boolean;
-  onCreateClick?: () => void;
 }
 
 // Deterministic gradient per project so each avatar is recognisable at a glance
@@ -42,8 +40,6 @@ function ProjectAvatar({ project, large = false }: { project: Project; large?: b
 
 export function ProjectSelector({
   onProjectSelected,
-  showCreateButton = false,
-  onCreateClick,
 }: ProjectSelectorProps) {
   const { selectedProject, projects, setSelectedProject, setProjects } = useProjectStore();
   const { t } = useTranslation();
@@ -148,7 +144,7 @@ export function ProjectSelector({
           </span>
         )}
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-gray-900 dark:text-white">
-          {selectedProject?.name || t('allProjects')}
+          {selectedProject?.name || (!isLoading && projects.length === 0 ? t('noProjectSelected') : t('allProjects'))}
         </span>
         <ChevronsUpDown className="h-4 w-4 shrink-0 text-gray-400 transition-colors group-hover:text-gray-600 dark:group-hover:text-gray-300" />
       </button>
@@ -247,16 +243,6 @@ export function ProjectSelector({
                 })}
             </div>
 
-            {showCreateButton && (
-              <button
-                type="button"
-                onClick={() => { closeMenu(); onCreateClick?.(); }}
-                className="flex w-full items-center gap-2.5 border-t border-gray-100 px-3.5 py-2.5 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50 dark:border-gray-800 dark:text-blue-300 dark:hover:bg-blue-950/30"
-              >
-                <FolderPlus className="h-4 w-4" />
-                {t('createProject')}
-              </button>
-            )}
         </div>
       )}
     </div>

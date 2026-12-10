@@ -1113,8 +1113,13 @@ def register_analytics_dashboard_routes(app):
                 projects = [project]
             else:
                 # Fetch exactly the projects the user may read instead of taking
-                # an arbitrary first-500 slice and re-checking each one.
-                projects = rbac.get_accessible_projects(current_user, db)
+                # an arbitrary first-500 slice and re-checking each one. Archived
+                # projects are excluded to match the project lists/switcher,
+                # which hide them; an explicit project_id still resolves below.
+                projects = [
+                    p for p in rbac.get_accessible_projects(current_user, db)
+                    if str(getattr(p.status, "value", p.status) or "").lower() != "archived"
+                ]
 
             projects = [p for p in projects if p is not None]
             total_projects = len(projects)

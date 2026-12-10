@@ -567,9 +567,10 @@ export function DocHub() {
   // UX gating only — the backend enforces permissions. Global spaces are
   // writable only by admins; project spaces follow the project write role.
   const canManageSpace = (space: DocSpace) => (space.project_id == null ? isAdmin : canWrite);
-  // Creating a space follows the space's scope: project spaces need project write,
-  // global spaces are admin-only. Doc creation follows the active space's rule.
-  const canCreateSpace = projectId ? canWrite : isAdmin;
+  // Creating a space follows the space's scope: project spaces need project
+  // write, global spaces need global write (the backend rule). Doc creation
+  // follows the active space's rule.
+  const canCreateSpace = canWrite;
   const canWriteActiveSpace = activeSpace ? canManageSpace(activeSpace) : canCreateSpace;
 
   const openCreateSpace = () => {
@@ -1004,7 +1005,7 @@ export function DocHub() {
                 </li>
               ))}
             </ul>
-          ) : spaces.length === 0 ? (
+          ) : spaces.length === 0 && canCreateSpace ? (
             <button
               type="button"
               onClick={openCreateSpace}
@@ -1012,6 +1013,10 @@ export function DocHub() {
             >
               {t('docCreateFirstSpace')}
             </button>
+          ) : spaces.length === 0 ? (
+            <div className="w-full rounded-lg border border-dashed border-slate-300 p-4 text-center text-sm text-muted-foreground dark:border-slate-700">
+              {t('docNoSpacesYet')}
+            </div>
           ) : (
             <ul className="space-y-1">
               {spaces.map((space, index) => {

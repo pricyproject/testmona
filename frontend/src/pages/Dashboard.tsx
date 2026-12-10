@@ -480,9 +480,12 @@ export function Dashboard() {
 
       {hasNoProjects && (
         <Card>
-          <CardContent className="flex items-center gap-3 py-6 text-muted-foreground">
+          <CardContent className="flex flex-wrap items-center gap-3 py-6 text-muted-foreground">
             <FileCheck aria-hidden="true" className="h-5 w-5 shrink-0" />
-            {t('noProjectsFound')}
+            <span className="flex-1">{t('noProjectsFound')}</span>
+            <Button variant="outline" size="sm" onClick={() => navigate('/projects')}>
+              {t('goToProjects')}
+            </Button>
           </CardContent>
         </Card>
       )}
@@ -693,7 +696,9 @@ export function Dashboard() {
         </>
       )}
 
-      {/* Recent Activity + Quick Actions */}
+      {/* Recent Activity + Quick Actions — hidden with zero projects, where
+          they would only show the user's own sign-in noise and a lone button. */}
+      {!hasNoProjects && (
       <div className={`grid grid-cols-1 gap-6 ${showQuickActions ? 'lg:grid-cols-3' : ''}`}>
         <Card className="rounded-2xl border-gray-200/80 shadow-xs lg:col-span-2 dark:border-gray-800">
           <CardHeader className="border-b border-gray-200 dark:border-gray-800">
@@ -798,6 +803,7 @@ export function Dashboard() {
           </CardContent>
         </Card>}
       </div>
+      )}
     </div>
   );
 }
