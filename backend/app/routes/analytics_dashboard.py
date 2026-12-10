@@ -652,10 +652,20 @@ def _optional_user_from_request(request: Request, db: Session):
         from jose import JWTError, jwt
         from ..config import settings
         payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
+        # Same checks as auth.get_current_user: a refresh token, a token from
+        # before a password change/session revocation, or an inactive account
+        # must not open a restricted report.
+        if payload.get("type") != "access":
+            return None
         username = payload.get("sub")
         if not username:
             return None
-        return crud.get_user_by_username(db, username)
+        user = crud.get_user_by_username(db, username)
+        if user is None or not user.is_active:
+            return None
+        if int(payload.get("sv") or 0) != int(getattr(user, "session_version", 0) or 0):
+            return None
+        return user
     except Exception:
         return None
 
@@ -678,6 +688,9 @@ def _csv_scalar(value):
         return ""
     if isinstance(value, bool):
         return "true" if value else "false"
+    # Defang spreadsheet formula injection (leading =, +, -, @, tab, CR).
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
     return value
 
 

@@ -967,8 +967,11 @@ def get_import_template(
     include_custom_fields: Optional[bool] = False,
     project_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(auth.get_current_active_user),
 ):
     """Get CSV import template with optional custom fields"""
+    if project_id is not None and not rbac.has_permission(current_user, "read", project_id, db):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
     fieldnames = [
         'title', 'description', 'test_type', 'preconditions', 'steps', 'expected_result',
         'reference', 'priority', 'status', 'tags', 'section_id', 'order_index', 'is_multistep', 'multistep_data',

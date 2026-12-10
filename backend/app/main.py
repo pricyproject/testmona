@@ -36,11 +36,15 @@ async def lifespan(app: FastAPI):
     yield
 
 
+# Swagger/OpenAPI disclose the full API surface; only serve them outside
+# production-like deployments.
+_is_production = settings.environment.strip().lower() in {"production", "prod", "staging", "stage"}
 app = FastAPI(
     **get_openapi_config(),
-    docs_url="/api-docs",
-    redoc_url="/api-redoc",
-    swagger_ui_oauth2_redirect_url="/api-docs/oauth2-redirect",
+    docs_url=None if _is_production else "/api-docs",
+    redoc_url=None if _is_production else "/api-redoc",
+    swagger_ui_oauth2_redirect_url=None if _is_production else "/api-docs/oauth2-redirect",
+    openapi_url=None if _is_production else "/openapi.json",
     lifespan=lifespan,
 )
 

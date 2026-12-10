@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 from datetime import timedelta
 import logging
+import time
 
 from .. import crud, schemas, auth
 from ..database import get_db
@@ -16,13 +17,21 @@ from ..models import User, Role, EntityType
 logger = logging.getLogger(__name__)
 
 
+def _cookie_secure() -> bool:
+    # Secure is mandatory in production-like deployments even if the operator
+    # forgot AUTH_COOKIE_SECURE; otherwise session cookies travel over HTTP.
+    if settings.environment.strip().lower() in {"production", "prod", "staging", "stage"}:
+        return True
+    return settings.auth_cookie_secure
+
+
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
     response.set_cookie(
         key="access_token",
         value=access_token,
         max_age=settings.access_token_expire_minutes * 60,
         httponly=True,
-        secure=settings.auth_cookie_secure,
+        secure=_cookie_secure(),
         samesite=settings.auth_cookie_samesite,
         path="/",
     )
@@ -31,7 +40,7 @@ def _set_auth_cookies(response: Response, access_token: str, refresh_token: str)
         value=refresh_token,
         max_age=settings.refresh_token_expire_days * 24 * 60 * 60,
         httponly=True,
-        secure=settings.auth_cookie_secure,
+        secure=_cookie_secure(),
         samesite=settings.auth_cookie_samesite,
         path="/",
     )
@@ -41,10 +50,49 @@ def _clear_auth_cookies(response: Response) -> None:
     for cookie_name in ("access_token", "refresh_token"):
         response.delete_cookie(
             key=cookie_name,
-            secure=settings.auth_cookie_secure,
+            secure=_cookie_secure(),
             samesite=settings.auth_cookie_samesite,
             path="/",
         )
+
+
+# Per-identifier login throttling: the global per-IP rate limiter is far too
+# permissive to stop credential stuffing against a single account. In-memory
+# per process (the default single-process SQLite deployment); a shared store
+# would be needed for multi-replica deployments.
+_LOGIN_FAILURES: dict = {}
+_LOGIN_MAX_FAILURES = 10
+_LOGIN_WINDOW_SECONDS = 15 * 60
+
+
+def _login_throttle_key(request: Request, identifier: str) -> str:
+    from ..services.request_context import get_rate_limit_key
+    return f"{get_rate_limit_key(request, settings.trusted_proxy_ips)}:{identifier.strip().lower()}"
+
+
+def _check_login_throttle(key: str) -> None:
+    entry = _LOGIN_FAILURES.get(key)
+    if entry and entry["locked_until"] > time.monotonic():
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Try again later.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _record_login_failure(key: str) -> None:
+    now = time.monotonic()
+    entry = _LOGIN_FAILURES.get(key)
+    if entry is None or now - entry["window_start"] > _LOGIN_WINDOW_SECONDS:
+        _LOGIN_FAILURES[key] = {"count": 1, "window_start": now, "locked_until": 0.0}
+        return
+    entry["count"] += 1
+    if entry["count"] >= _LOGIN_MAX_FAILURES:
+        entry["locked_until"] = now + _LOGIN_WINDOW_SECONDS
+
+
+def _clear_login_failures(key: str) -> None:
+    _LOGIN_FAILURES.pop(key, None)
 
 
 def _disable_public_signup(db, actor_user) -> None:
@@ -168,10 +216,14 @@ def register_auth_routes(app):
     async def login_for_access_token_json(
         login_data: schemas.LoginRequest,
         response: Response,
+        request: Request,
         db: Session = Depends(get_db),
     ):
+        throttle_key = _login_throttle_key(request, login_data.username_or_email)
+        _check_login_throttle(throttle_key)
         user = auth.authenticate_user(db, login_data.username_or_email, login_data.password)
         if not user:
+            _record_login_failure(throttle_key)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect username/email or password",
@@ -195,8 +247,11 @@ def register_auth_routes(app):
                 user.two_factor_secret = encrypt_totp_secret(secret)
                 db.commit()
 
+            # Verify exactly once and consume the code so it cannot be replayed
+            # within its validity window.
+            totp_ok = verify_totp(secret, login_data.two_factor_code, consume=True)
             recovery_code_used = False
-            if not verify_totp(secret, login_data.two_factor_code):
+            if not totp_ok:
                 recovery_code_used, updated_recovery_codes = verify_and_consume_recovery_code(
                     user.two_factor_recovery_codes,
                     login_data.two_factor_code,
@@ -205,7 +260,8 @@ def register_auth_routes(app):
                     user.two_factor_recovery_codes = updated_recovery_codes
                     db.commit()
 
-            if not verify_totp(secret, login_data.two_factor_code) and not recovery_code_used:
+            if not totp_ok and not recovery_code_used:
+                _record_login_failure(throttle_key)
                 logger.warning("Login rejected due to invalid two-factor code for user_id=%s", user.id)
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -213,6 +269,8 @@ def register_auth_routes(app):
                     headers={"WWW-Authenticate": "Bearer"},
                 )
         
+        _clear_login_failures(throttle_key)
+
         # Create audit trail for successful login
         try:
             from ..services.audit_service import get_audit_service

@@ -110,6 +110,7 @@ class BaseClient(ABC):
         ``tracker_retry`` policy lets them propagate immediately.
         """
         try:
+            kwargs.setdefault("allow_redirects", False)
             response = requests.request(method, url, timeout=self.timeout, **kwargs)
         except requests.exceptions.Timeout:
             raise RetryableTrackerError(f"Request timeout after {self.timeout} seconds")

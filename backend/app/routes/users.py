@@ -11,7 +11,7 @@ import logging
 
 from .. import crud, schemas, auth, crud_rbac, models, rbac
 from ..database import get_db
-from ..auth import get_current_active_user, check_password_change_required, verify_password, get_password_hash
+from ..auth import get_current_active_user, check_password_change_required, verify_password, get_password_hash, validate_password_strength
 from ..security_utils import validate_file_size, validate_file_type, MAX_AVATAR_SIZE
 
 
@@ -98,9 +98,12 @@ def register_user_routes(app):
         if not verify_password(old_password, current_user.hashed_password):
             raise HTTPException(status_code=400, detail="Incorrect old password")
         
-        # Validate new password
-        if len(new_password) < 8:
-            raise HTTPException(status_code=400, detail="New password must be at least 8 characters")
+        # Same policy as registration/setup — this endpoint is how forced
+        # default passwords get replaced, so it must not accept weaker ones.
+        try:
+            validate_password_strength(new_password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         
         if old_password == new_password:
             raise HTTPException(status_code=400, detail="New password must be different from old password")
@@ -194,7 +197,7 @@ def register_user_routes(app):
             current_user.two_factor_secret = encrypt_totp_secret(secret)
             db.commit()
 
-        if not verify_totp(secret, payload.code):
+        if not verify_totp(secret, payload.code, consume=True):
             logger.warning("Two-factor enable rejected due to invalid code for user_id=%s", current_user.id)
             raise HTTPException(status_code=400, detail="Invalid two-factor authentication code")
 
@@ -233,8 +236,9 @@ def register_user_routes(app):
             current_user.two_factor_secret = encrypt_totp_secret(secret)
             db.commit()
 
+        totp_ok = verify_totp(secret, payload.code, consume=True)
         recovery_code_used = False
-        if not verify_totp(secret, payload.code):
+        if not totp_ok:
             recovery_code_used, updated_recovery_codes = verify_and_consume_recovery_code(
                 current_user.two_factor_recovery_codes,
                 payload.code,
@@ -242,7 +246,7 @@ def register_user_routes(app):
             if recovery_code_used:
                 current_user.two_factor_recovery_codes = updated_recovery_codes
 
-        if not verify_totp(secret, payload.code) and not recovery_code_used:
+        if not totp_ok and not recovery_code_used:
             logger.warning("Two-factor disable rejected due to invalid code for user_id=%s", current_user.id)
             raise HTTPException(status_code=400, detail="Invalid two-factor authentication code")
 
@@ -274,10 +278,11 @@ def register_user_routes(app):
             current_user.two_factor_secret = encrypt_totp_secret(secret)
             db.commit()
 
+        totp_ok = verify_totp(secret, payload.code, consume=True)
         recovery_code_used = False
-        if not verify_totp(secret, payload.code):
+        if not totp_ok:
             recovery_code_used, _ = verify_and_consume_recovery_code(current_user.two_factor_recovery_codes, payload.code)
-        if not verify_totp(secret, payload.code) and not recovery_code_used:
+        if not totp_ok and not recovery_code_used:
             logger.warning("Two-factor recovery code regeneration rejected due to invalid code for user_id=%s", current_user.id)
             raise HTTPException(status_code=400, detail="Invalid two-factor authentication code")
 
@@ -301,7 +306,18 @@ def register_user_routes(app):
         
         # Validate file size
         content = await validate_file_size(file, MAX_AVATAR_SIZE, "Avatar")
-        
+
+        # Verify magic bytes match the declared type (content_type is
+        # client-controlled and must not be trusted on its own).
+        _magic_ok = {
+            "image/jpeg": content[:3] == b"\xff\xd8\xff",
+            "image/png": content[:8] == b"\x89PNG\r\n\x1a\n",
+            "image/gif": content[:6] in (b"GIF87a", b"GIF89a"),
+            "image/webp": len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP",
+        }
+        if not _magic_ok.get(file.content_type, False):
+            raise HTTPException(status_code=400, detail="Avatar file content does not match its declared type")
+
         # In a real implementation, you would save to cloud storage or file system
         # For now, we'll store as base64 in the database
         import base64

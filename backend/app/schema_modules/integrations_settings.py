@@ -54,6 +54,14 @@ class JiraIntegration(JiraIntegrationBase):
     project_id: int
     created_at: datetime
     updated_at: Optional[datetime] = None
+    # Never disclose the (decrypted) credential in API responses; it is only
+    # accepted on create/update. Blank on update means "keep existing".
+    api_token: Optional[str] = None
+
+    @field_validator("api_token", mode="after")
+    @classmethod
+    def _mask_api_token(cls, _value: Optional[str]) -> Optional[str]:
+        return None
 
     class Config:
         from_attributes = True

@@ -657,7 +657,20 @@ def register_system_settings_routes(app):
             if not rbac.has_permission(current_user, "read", project_id, db):
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        return crud.get_global_parameters(db, project_id=project_id, skip=skip, limit=limit)
+        # Encrypted values are only disclosed to project writers/admins;
+        # read-only users see a mask (the UI already renders them as bullets).
+        can_read_secrets = (
+            rbac.has_global_permission(current_user, "manage_users")
+            if project_id is None
+            else rbac.has_permission(current_user, "write", project_id, db)
+        )
+        results = []
+        for param in crud.get_global_parameters(db, project_id=project_id, skip=skip, limit=limit):
+            view = schemas.GlobalParameter.model_validate(param)
+            if param.is_encrypted and not can_read_secrets:
+                view = view.model_copy(update={"value": "••••••"})
+            results.append(view)
+        return results
 
     @app.get("/global-parameters/{param_id}", response_model=schemas.GlobalParameter)
     def read_global_parameter(
@@ -677,7 +690,15 @@ def register_system_settings_routes(app):
             if not rbac.has_permission(current_user, "read", parameter.project_id, db):
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        return parameter
+        view = schemas.GlobalParameter.model_validate(parameter)
+        can_read_secret = (
+            rbac.has_global_permission(current_user, "manage_users")
+            if parameter.project_id is None
+            else rbac.has_permission(current_user, "write", parameter.project_id, db)
+        )
+        if parameter.is_encrypted and not can_read_secret:
+            view = view.model_copy(update={"value": "••••••"})
+        return view
 
     @app.put("/global-parameters/{param_id}", response_model=schemas.GlobalParameter)
     def update_global_parameter(

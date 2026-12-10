@@ -82,6 +82,8 @@ def register_definitions_routes(app):
         test_type = crud.get_test_type_definition(db, test_type_id=test_type_id)
         if test_type is None:
             raise HTTPException(status_code=404, detail="Test type definition not found")
+        if test_type.project_id is not None and not rbac.has_permission(current_user, "read", test_type.project_id, db):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
         return test_type
 
     @app.put("/test-type-definitions/{test_type_id}", response_model=schemas.TestTypeDefinition)
@@ -151,6 +153,8 @@ def register_definitions_routes(app):
         priority = crud.get_priority_definition(db, priority_id=priority_id)
         if priority is None:
             raise HTTPException(status_code=404, detail="Priority definition not found")
+        if priority.project_id is not None and not rbac.has_permission(current_user, "read", priority.project_id, db):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
         return priority
 
     @app.put("/priority-definitions/{priority_id}", response_model=schemas.PriorityDefinition)

@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, date
 from ..database import get_db
 from .. import crud, schemas, auth, rbac
-from ..models import Priority, Status, CustomFieldDefinition, CustomFieldValue, CustomFieldType, TestCase, TestCaseStep, TestSuite, TestCaseSection, Project, User, ImportOperation
+from ..models import Priority, Status, CustomFieldDefinition, CustomFieldValue, CustomFieldType, TestCase, TestCaseStep, TestSuite, TestCaseSection, TestRun, Project, User, ImportOperation
 from ..security_utils import validate_file_size, validate_file_extension, MAX_CSV_IMPORT_SIZE
 from ..services.import_export_utils import (
     DuplicateAction,
@@ -62,11 +62,23 @@ def export_test_results(
     test_run_id: int = None,
     format: str = "csv",
     db: Session = Depends(get_db),
+    current_user: User = Depends(auth.get_current_active_user),
 ):
     if format.lower() != "csv":
         raise HTTPException(status_code=400, detail="Only CSV format is supported")
 
-    test_results = crud.get_test_results(db, test_run_id=test_run_id)
+    if test_run_id is not None:
+        run = db.query(TestRun).filter(TestRun.id == test_run_id).first()
+        if run is not None and not rbac.has_permission(current_user, "read", run.project_id, db):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        test_results = crud.get_test_results(db, test_run_id=test_run_id)
+    else:
+        # No run scoped: never dump other projects' results to this caller.
+        accessible_ids = {p.id for p in rbac.get_accessible_projects(current_user, db)}
+        test_results = [
+            r for r in crud.get_test_results(db)
+            if r.test_run is not None and r.test_run.project_id in accessible_ids
+        ]
 
     fieldnames = [
         'id', 'test_case_id', 'test_case_title', 'test_run_id', 'status',
@@ -82,13 +94,13 @@ def export_test_results(
         writer.writerow({
             'id': result.id,
             'test_case_id': result.test_case_id,
-            'test_case_title': result.test_case.title if result.test_case else '',
+            'test_case_title': sanitize_csv_field(result.test_case.title if result.test_case else ''),
             'test_run_id': result.test_run_id,
             'status': result.status.value,
-            'actual_result': result.actual_result or '',
-            'comments': result.comments or '',
+            'actual_result': sanitize_csv_field(result.actual_result or ''),
+            'comments': sanitize_csv_field(result.comments or ''),
             'execution_time': result.execution_time or 0,
-            'executed_by': result.executed_by or '',
+            'executed_by': sanitize_csv_field(result.executed_by or ''),
             'executed_at': result.executed_at,
             'created_at': result.created_at,
         })

@@ -533,6 +533,13 @@ class IssueTrackerIntegrationUpdate(BaseModel):
 class IssueTrackerIntegration(IssueTrackerIntegrationBase):
     id: int
     project_id: int
+    # Never disclose the (decrypted) credential in API responses.
+    api_token: Optional[str] = None
+
+    @field_validator("api_token", mode="after")
+    @classmethod
+    def _mask_api_token(cls, _value: Optional[str]) -> Optional[str]:
+        return None
     last_sync: Optional[datetime] = None
     sync_status: Optional[str] = "not_synced"
     sync_error: Optional[str] = None

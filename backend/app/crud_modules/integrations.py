@@ -76,6 +76,9 @@ def update_jira_integration(db: Session, integration_id: int, integration: JiraI
     db_integration = db.query(JiraIntegration).filter(JiraIntegration.id == integration_id).first()
     if db_integration:
         for key, value in integration.model_dump(exclude_unset=True).items():
+            # Blank token on update means "keep the stored credential".
+            if key == "api_token" and not value:
+                continue
             setattr(db_integration, key, value)
         safe_commit(db)
         db.refresh(db_integration)

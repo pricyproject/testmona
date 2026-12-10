@@ -11,6 +11,9 @@ venv/
 *.db
 *.sqlite
 *.sqlite3
+.secret_key
+.setup_token
+seed/
 .cache/
 .pytest_cache/
 .mypy_cache/

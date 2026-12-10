@@ -23,6 +23,24 @@ def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
 
 
+_DUMMY_HASH: Optional[str] = None
+
+
+def _verify_dummy(password: str) -> None:
+    """Run a bcrypt verify against a dummy hash.
+
+    Keeps login latency indistinguishable for unknown/inactive accounts, so
+    response timing cannot be used to enumerate valid usernames.
+    """
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = pwd_context.hash("timing-equalizer-not-a-real-password")
+    try:
+        pwd_context.verify(password, _DUMMY_HASH)
+    except Exception:
+        pass
+
+
 def get_password_hash(password):
     return pwd_context.hash(password)
 
@@ -65,8 +83,10 @@ def authenticate_user(db: Session, username_or_email: str, password: str):
         user = get_user_by_email(db, identifier)
     
     if not user:
+        _verify_dummy(password)
         return False
     if not user.is_active:
+        _verify_dummy(password)
         return False
     if not verify_password(password, user.hashed_password):
         return False

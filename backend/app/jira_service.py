@@ -9,6 +9,7 @@ import re
 from urllib.parse import urlparse
 import ipaddress
 import logging
+import socket
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,16 @@ def is_safe_url(url: str) -> bool:
             # Not an IP address, check hostname
             pass
         
+        # Resolve the hostname: a public name pointing at a private/loopback
+        # address must not bypass the literal-IP check above.
+        try:
+            for _info in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM):
+                _ip = ipaddress.ip_address(_info[4][0])
+                if _ip.is_private or _ip.is_loopback or _ip.is_link_local or _ip.is_reserved or _ip.is_multicast or _ip.is_unspecified:
+                    return False
+        except Exception:
+            pass
+
         # Block metadata services
         if 'metadata' in hostname or '169.254.169.254' in url:
             return False
@@ -88,6 +99,9 @@ class JiraService:
         ``path`` is relative to ``base_url`` (e.g. ``/rest/api/3/myself``).
         """
         kwargs.setdefault("timeout", 10)
+        # Never follow redirects: a validated public URL must not bounce the
+        # request (with auth headers) to an internal address.
+        kwargs.setdefault("allow_redirects", False)
         try:
             response = requests.request(
                 method, f"{self.base_url}{path}", auth=self.auth, headers=self.headers, **kwargs

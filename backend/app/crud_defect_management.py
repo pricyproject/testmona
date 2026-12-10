@@ -9,6 +9,7 @@ import json
 import re
 from urllib.parse import urlparse
 import ipaddress
+import socket
 
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,16 @@ def is_safe_url(url: str) -> bool:
             # Not an IP address, check hostname
             pass
         
+        # Resolve the hostname: a public name pointing at a private/loopback
+        # address must not bypass the literal-IP check above.
+        try:
+            for _info in socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM):
+                _ip = ipaddress.ip_address(_info[4][0])
+                if _ip.is_private or _ip.is_loopback or _ip.is_link_local or _ip.is_reserved or _ip.is_multicast or _ip.is_unspecified:
+                    return False
+        except Exception:
+            pass
+
         # Block metadata services
         if 'metadata' in hostname or '169.254.169.254' in url:
             return False
@@ -234,7 +245,7 @@ def _sync_jira_status(defect: models.Defect, integration: models.IssueTrackerInt
         transitions_response = requests.get(
             f"{integration.api_url}/rest/api/3/issue/{defect.external_issue_id}/transitions",
             headers=headers,
-            timeout=10
+            timeout=10, allow_redirects=False
         )
 
         if transitions_response.status_code != 200:
@@ -253,7 +264,7 @@ def _sync_jira_status(defect: models.Defect, integration: models.IssueTrackerInt
             f"{integration.api_url}/rest/api/3/issue/{defect.external_issue_id}/transitions",
             headers=headers,
             json={"transition": {"id": target_transition.get("id")}},
-            timeout=30
+            timeout=30, allow_redirects=False
         )
 
         if response.status_code in (200, 204):
@@ -292,7 +303,7 @@ def _sync_github_status(defect: models.Defect, integration: models.IssueTrackerI
             f"{integration.api_url}/issues/{defect.external_issue_id}",
             headers=headers,
             json={"state": github_state},
-            timeout=30
+            timeout=30, allow_redirects=False
         )
 
         if response.status_code == 200:
@@ -577,6 +588,9 @@ def update_issue_tracker_integration(
     if db_integration:
         update_data = integration_update.model_dump(exclude_unset=True)
         for field, value in update_data.items():
+            # Blank token on update means "keep the stored credential".
+            if field == "api_token" and not value:
+                continue
             setattr(db_integration, field, value)
         
         db_integration.updated_at = datetime.now(UTC)
@@ -640,7 +654,7 @@ def test_jira_connection(integration: models.IssueTrackerIntegration):
         response = requests.get(
             f"{integration.api_url}/rest/api/3/myself",
             headers=headers,
-            timeout=10
+            timeout=10, allow_redirects=False
         )
         
         if response.status_code == 200:
@@ -648,7 +662,7 @@ def test_jira_connection(integration: models.IssueTrackerIntegration):
             project_response = requests.get(
                 f"{integration.api_url}/rest/api/3/project/{integration.project_key}",
                 headers=headers,
-                timeout=10
+                timeout=10, allow_redirects=False
             )
             
             if project_response.status_code == 200:
@@ -697,7 +711,7 @@ def test_github_connection(integration: models.IssueTrackerIntegration):
         response = requests.get(
             f"{integration.api_url}/user",
             headers=headers,
-            timeout=10
+            timeout=10, allow_redirects=False
         )
         
         if response.status_code == 200:
@@ -791,7 +805,7 @@ def sync_with_jira(
                 f"{integration.api_url}/rest/api/3/issue",
                 headers=headers,
                 json=issue_data,
-                timeout=30
+                timeout=30, allow_redirects=False
             )
             
             if response.status_code == 201:
@@ -831,7 +845,7 @@ def sync_with_jira(
                 f"{integration.api_url}/rest/api/3/issue/{defect.external_issue_id}",
                 headers=headers,
                 json=issue_data,
-                timeout=30
+                timeout=30, allow_redirects=False
             )
             
             if response.status_code == 204:
@@ -892,7 +906,7 @@ def sync_with_github(
                 f"{integration.api_url}/issues",
                 headers=headers,
                 json=issue_data,
-                timeout=30
+                timeout=30, allow_redirects=False
             )
             
             if response.status_code == 201:
@@ -929,7 +943,7 @@ def sync_with_github(
                 f"{integration.api_url}/issues/{defect.external_issue_id}",
                 headers=headers,
                 json=issue_data,
-                timeout=30
+                timeout=30, allow_redirects=False
             )
             
             if response.status_code == 200:

@@ -4,12 +4,12 @@ Common routes for health checks and enum definitions.
 
 from typing import Optional
 
-from fastapi import Depends, Query
+from fastapi import Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from .. import crud, schemas, models, auth
+from .. import crud, schemas, models, auth, rbac
 from ..database import get_db
 
 
@@ -25,7 +25,7 @@ def register_common_routes(app):
         except Exception as exc:
             return JSONResponse(
                 status_code=503,
-                content={"status": "unhealthy", "db": str(exc)},
+                content={"status": "unhealthy", "db": "unavailable"},
             )
 
         try:
@@ -46,6 +46,8 @@ def register_common_routes(app):
         """Get priority enum values (scoped to a project when project_id is given)."""
         query = db.query(models.PriorityDefinition).filter(models.PriorityDefinition.is_active == True)
         if project_id is not None:
+            if not rbac.has_permission(current_user, "read", project_id, db):
+                raise HTTPException(status_code=403, detail="Insufficient permissions")
             crud.ensure_default_priority_and_test_type_definitions(db, project_id, current_user.id)
             query = query.filter(models.PriorityDefinition.project_id == project_id)
         priority_definitions = query.order_by(models.PriorityDefinition.value.desc()).all()
@@ -65,6 +67,8 @@ def register_common_routes(app):
         """Get test type enum values (scoped to a project when project_id is given)."""
         query = db.query(models.TestTypeDefinition).filter(models.TestTypeDefinition.is_active == True)
         if project_id is not None:
+            if not rbac.has_permission(current_user, "read", project_id, db):
+                raise HTTPException(status_code=403, detail="Insufficient permissions")
             crud.ensure_default_priority_and_test_type_definitions(db, project_id, current_user.id)
             query = query.filter(models.TestTypeDefinition.project_id == project_id)
         test_type_definitions = query.order_by(models.TestTypeDefinition.name).all()

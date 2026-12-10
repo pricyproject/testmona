@@ -9,7 +9,8 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
     environment:
       - DATABASE_URL=${DATABASE_URL:-sqlite:////app/data/test_management.db}
-      - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - "SECRET_KEY=${SECRET_KEY:?SECRET_KEY is required - generate one with python secrets.token_urlsafe(32)}"
       - ALGORITHM=${ALGORITHM:-HS256}
       - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES:-480}
       - REFRESH_TOKEN_EXPIRE_DAYS=${REFRESH_TOKEN_EXPIRE_DAYS:-7}
@@ -80,7 +81,7 @@ services:
     image: mariadb:11.4
     profiles: ["mariadb"]
     environment:
-      - MARIADB_ROOT_PASSWORD=${MARIADB_ROOT_PASSWORD:-changeme}
+      - MARIADB_ROOT_PASSWORD=${MARIADB_ROOT_PASSWORD:?MARIADB_ROOT_PASSWORD is required}
       - MARIADB_DATABASE=${MARIADB_DATABASE:-test_management}
     command:
       - "--character-set-server=utf8mb4"

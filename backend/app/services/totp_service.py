@@ -18,7 +18,11 @@ TOTP_DIGITS = 6
 TOTP_PERIOD_SECONDS = 30
 TOTP_WINDOW = 1
 RECOVERY_CODE_COUNT = 10
-RECOVERY_CODE_BYTES = 5
+RECOVERY_CODE_BYTES = 10
+
+# Recently consumed (secret, counter, code) tuples, kept only for the validity
+# window so a captured code cannot be replayed. In-memory per process.
+_CONSUMED_TOTP: dict[str, float] = {}
 
 
 def generate_totp_secret() -> str:
@@ -40,17 +44,29 @@ def provisioning_uri(account_name: str, secret: str, issuer: str) -> str:
     )
 
 
-def verify_totp(secret: str | None, code: str | None, *, now: int | None = None) -> bool:
+def verify_totp(secret: str | None, code: str | None, *, now: int | None = None, consume: bool = False) -> bool:
     normalized_code = normalize_totp_code(code)
     if not secret or len(normalized_code) != TOTP_DIGITS:
         return False
 
     current_time = int(time.time() if now is None else now)
     current_counter = current_time // TOTP_PERIOD_SECONDS
-    return any(
-        hmac.compare_digest(_totp_at(secret, current_counter + offset), normalized_code)
-        for offset in range(-TOTP_WINDOW, TOTP_WINDOW + 1)
-    )
+    for offset in range(-TOTP_WINDOW, TOTP_WINDOW + 1):
+        counter = current_counter + offset
+        if not hmac.compare_digest(_totp_at(secret, counter), normalized_code):
+            continue
+        if not consume:
+            return True
+        # Single-use: remember this code until its whole window has passed.
+        expired = [k for k, exp in _CONSUMED_TOTP.items() if exp <= current_time]
+        for k in expired:
+            del _CONSUMED_TOTP[k]
+        consume_key = hashlib.sha256(f"{secret}:{counter}:{normalized_code}".encode()).hexdigest()
+        if consume_key in _CONSUMED_TOTP:
+            return False
+        _CONSUMED_TOTP[consume_key] = current_time + (TOTP_WINDOW + 1) * TOTP_PERIOD_SECONDS
+        return True
+    return False
 
 
 def encrypt_totp_secret(secret: str) -> str:
