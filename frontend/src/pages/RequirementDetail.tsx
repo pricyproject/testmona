@@ -314,6 +314,7 @@ function RequirementDetailPage() {
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [linkScopeSuiteId, setLinkScopeSuiteId] = useState('');
   const [linkScopeSectionId, setLinkScopeSectionId] = useState('');
+  const [selectingAllInSection, setSelectingAllInSection] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [creatingTestCase, setCreatingTestCase] = useState(false);
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
@@ -420,6 +421,8 @@ function RequirementDetailPage() {
     search: testCaseSearchQuery.trim() || undefined,
     suite_id: linkScopeSuiteId ? Number(linkScopeSuiteId) : undefined,
     section_id: linkScopeSectionId ? Number(linkScopeSectionId) : undefined,
+    // A scoped section includes its subsections, as on the Test Cases page.
+    include_subsections: linkScopeSectionId ? true : undefined,
   }, linkDialogOpen && (testCaseSearchQuery.trim().length >= 2 || Boolean(linkScopeSuiteId || linkScopeSectionId)));
   const availableTestCases = availableQuery.data?.pages.flatMap((page) => page.items) ?? [];
   const availableTestCasesTotal = availableQuery.data?.pages[0]?.total ?? 0;
@@ -748,6 +751,54 @@ function RequirementDetailPage() {
         ? current.filter((id) => id !== testCaseId)
         : current.length < MAX_CASE_LINK_SELECTION ? [...current, testCaseId] : current
     ));
+  };
+
+  // Select every (still unlinked) test case in the scoped section, including
+  // its subsections, fetching all pages rather than only the loaded rows.
+  // Respects the current search/suite filters and caps at the selection limit.
+  const handleSelectAllInSection = async () => {
+    if (!canWrite || bulkUpdating || selectingAllInSection || !requirementDbId || !linkScopeSectionId) return;
+    setSelectingAllInSection(true);
+    try {
+      const pageSize = 100;
+      const sectionIds: number[] = [];
+      let total = 0;
+      for (let skip = 0; ; skip += pageSize) {
+        const page = await requirementsAPI.searchTestCases(requirementDbId, {
+          linked: false,
+          search: testCaseSearchQuery.trim() || undefined,
+          suite_id: linkScopeSuiteId ? Number(linkScopeSuiteId) : undefined,
+          section_id: Number(linkScopeSectionId),
+          include_subsections: true,
+          skip,
+          limit: pageSize,
+        });
+        total = page.total;
+        page.items.forEach((testCase) => {
+          if (sectionIds.length < MAX_CASE_LINK_SELECTION) sectionIds.push(testCase.id);
+        });
+        if (!page.items.length || skip + page.items.length >= total || sectionIds.length >= MAX_CASE_LINK_SELECTION) break;
+      }
+      setSelectedAvailableTestCaseIds((current) => (
+        [...new Set([...current, ...sectionIds])].slice(0, MAX_CASE_LINK_SELECTION)
+      ));
+      if (sectionIds.length < total) {
+        toast({
+          title: t('error'),
+          description: t('sectionSelectionTruncated', { count: MAX_CASE_LINK_SELECTION }),
+          variant: 'destructive',
+        });
+      }
+    } catch (error) {
+      console.error('Failed to select all test cases in section:', error);
+      toast({
+        title: t('error'),
+        description: getApiErrorMessage(error, t('failedToLoadTestCasesForSelectionError')),
+        variant: 'destructive',
+      });
+    } finally {
+      setSelectingAllInSection(false);
+    }
   };
 
   const resetCreateForm = () => {
@@ -1987,7 +2038,7 @@ function RequirementDetailPage() {
           </DialogContent>
         </Dialog>
 
-        <Dialog open={linkDialogOpen} onOpenChange={(open) => { if (!bulkUpdating) setLinkDialogOpen(open); }}>
+        <Dialog open={linkDialogOpen} onOpenChange={(open) => { if (!bulkUpdating && !selectingAllInSection) setLinkDialogOpen(open); }}>
           <DialogContent
             isRTL={isRTL}
             className="max-w-2xl"
@@ -2053,6 +2104,32 @@ function RequirementDetailPage() {
                   <Loader2 className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-slate-400 ${isRTL ? 'left-3' : 'right-3'}`} />
                 )}
               </div>
+              {linkScopeSectionId !== '' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleSelectAllInSection()}
+                    disabled={bulkUpdating || selectingAllInSection || availableQuery.isLoading || availableTestCasesTotal === 0 || testCaseSearchInput.trim() !== testCaseSearchQuery.trim()}
+                  >
+                    {selectingAllInSection && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
+                    {t('selectAllInSection')}
+                  </Button>
+                  {selectedAvailableTestCaseIds.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSelectedAvailableTestCaseIds([])}
+                      disabled={bulkUpdating || selectingAllInSection}
+                    >
+                      {t('clearSelection')}
+                    </Button>
+                  )}
+                  <span className="text-xs text-slate-500">{t('sectionIncludesSubsections')}</span>
+                </div>
+              )}
               {testCaseSearchInput.trim().length < 2 && linkScopeSuiteId === '' && linkScopeSectionId === '' ? (
                 <EmptyState label={t('typeToSearchTestCases')} />
               ) : (availableQuery.isLoading || testCaseSearchInput.trim() !== testCaseSearchQuery.trim()) ? (

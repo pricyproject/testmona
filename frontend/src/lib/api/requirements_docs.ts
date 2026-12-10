@@ -132,6 +132,7 @@ export const requirementsAPI = {
       priority?: string;
       suite_id?: number;
       section_id?: number;
+      include_subsections?: boolean;
       skip?: number;
       limit?: number;
     } = {},

@@ -1260,6 +1260,7 @@ def register_requirements_defects_plans_routes(app):
         priority: Optional[str] = Query(None, max_length=20),
         suite_id: Optional[int] = Query(None, ge=1),
         section_id: Optional[int] = Query(None, ge=1),
+        include_subsections: bool = Query(False),
         skip: int = Query(0, ge=0),
         limit: int = Query(25, ge=1, le=100),
         db: Session = Depends(get_db),
@@ -1296,7 +1297,31 @@ def register_requirements_defects_plans_routes(app):
         if suite_id:
             query = query.filter(models.TestCase.test_suite_id == suite_id)
         if section_id:
-            query = query.filter(models.TestCase.section_id == section_id)
+            if include_subsections:
+                # Expand to the section plus every subsection below it (cycle-safe),
+                # matching how the Test Cases page and section export scope by section.
+                children_by_parent: Dict[Optional[int], List[int]] = {}
+                section_row = db.query(models.TestCaseSection.test_suite_id).filter(
+                    models.TestCaseSection.id == section_id,
+                ).first()
+                section_query = db.query(
+                    models.TestCaseSection.id, models.TestCaseSection.parent_section_id,
+                )
+                if section_row is not None:
+                    section_query = section_query.filter(
+                        models.TestCaseSection.test_suite_id == section_row[0],
+                    )
+                for child_id, parent_id in section_query:
+                    children_by_parent.setdefault(parent_id, []).append(child_id)
+                section_ids = {section_id}
+                pending = [section_id]
+                while pending:
+                    children = set(children_by_parent.get(pending.pop(), [])) - section_ids
+                    section_ids.update(children)
+                    pending.extend(children)
+                query = query.filter(models.TestCase.section_id.in_(section_ids))
+            else:
+                query = query.filter(models.TestCase.section_id == section_id)
 
         if search and search.strip():
             search_value = search.strip()
