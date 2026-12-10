@@ -81,7 +81,12 @@ services:
     image: mariadb:11.4
     profiles: ["mariadb"]
     environment:
-      - MARIADB_ROOT_PASSWORD=${MARIADB_ROOT_PASSWORD:?MARIADB_ROOT_PASSWORD is required}
+      # Not ${VAR:?}: Compose interpolates profiled services even when the
+      # profile is inactive, so a required var here would break the default
+      # SQLite stack. An empty value is passed through instead and the
+      # MariaDB entrypoint refuses to start without a root password, so
+      # enabling the profile without one still fails closed.
+      - MARIADB_ROOT_PASSWORD=${MARIADB_ROOT_PASSWORD:-}
       - MARIADB_DATABASE=${MARIADB_DATABASE:-test_management}
     command:
       - "--character-set-server=utf8mb4"

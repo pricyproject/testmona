@@ -149,8 +149,8 @@ cp .env.docker.example .env
 | `docker compose up --build` | The app on SQLite (default) |
 | `docker compose --profile mariadb up` | The app plus a bundled MariaDB service |
 
-When using the bundled MariaDB service, set `DATABASE_URL` to point at the
-`mariadb` service host:
+When using the bundled MariaDB service, set `MARIADB_ROOT_PASSWORD` and set
+`DATABASE_URL` to point at the `mariadb` service host:
 
 ```
 DATABASE_URL=mysql+pymysql://root:changeme@mariadb:3306/test_management?charset=utf8mb4

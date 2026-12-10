@@ -29,12 +29,21 @@ jobs:
   compose:
     name: Compose config
     runs-on: ubuntu-latest
+    env:
+      # docker-compose.yml requires SECRET_KEY (and MARIADB_ROOT_PASSWORD for
+      # the optional service) via ${VAR:?...}, so interpolation fails without
+      # them. These throwaway values only satisfy `config` validation; no
+      # container is ever started with them.
+      SECRET_KEY: ci-compose-validation-only
+      MARIADB_ROOT_PASSWORD: ci-compose-validation-only
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Validate Docker Compose
-        run: docker compose config --quiet
+        run: |
+          docker compose config --quiet
+          docker compose --profile mariadb config --quiet
 
   images:
     name: Build ${{ matrix.service }} image
