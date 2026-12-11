@@ -26,7 +26,7 @@ function ExecutionPage({ onRetry }: { onRetry: () => void }) {
 
   if (loadError) {
     return (
-      <div className="space-y-4 py-12 text-center">
+      <div className="space-y-4 py-12 text-center" role="alert">
         <AlertTriangle className="mx-auto h-12 w-12 text-red-500" />
         <h2 className="text-2xl font-bold">{loadError}</h2>
         <div className="flex justify-center gap-2">
@@ -42,7 +42,7 @@ function ExecutionPage({ onRetry }: { onRetry: () => void }) {
 
   if (isLoading) {
     return (
-      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400">
+      <div role="status" className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400">
         <Loader2 className="h-8 w-8 animate-spin" />
         <p className="text-sm">{t('loading')}</p>
       </div>
@@ -51,7 +51,7 @@ function ExecutionPage({ onRetry }: { onRetry: () => void }) {
 
   return (
     <ExecutionProvider value={controller}>
-      <div className="space-y-5">
+      <div className="space-y-5 pb-24">
         <ExecutionHeader />
 
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">

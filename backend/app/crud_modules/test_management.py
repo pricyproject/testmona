@@ -495,10 +495,15 @@ def get_test_runs(
     test_plan_id: Optional[int] = None,
     milestone_id: Optional[int] = None,
     environment_id: Optional[int] = None,
+    project_ids: Optional[List[int]] = None,
 ):
     query = db.query(TestRun).options(joinedload(TestRun.assignee))
-    if project_id:
+    # Explicit None checks so project_id=0 / assigned_to=0 (now rejected at the
+    # route) can never be silently ignored by truthiness.
+    if project_id is not None:
         query = query.filter(TestRun.project_id == project_id)
+    if project_ids is not None:
+        query = query.filter(TestRun.project_id.in_(project_ids))
     if search:
         query = query.filter(
             or_(
@@ -510,11 +515,11 @@ def get_test_runs(
         query = query.filter(TestRun.status == status)
     if priority:
         query = query.filter(TestRun.priority == priority)
-    if assigned_to:
+    if assigned_to is not None:
         query = query.filter(TestRun.assigned_to == assigned_to)
-    if test_plan_id:
+    if test_plan_id is not None:
         query = query.filter(TestRun.test_plan_id == test_plan_id)
-    if milestone_id:
+    if milestone_id is not None:
         query = query.outerjoin(TestPlan, TestRun.test_plan_id == TestPlan.id).filter(
             or_(TestRun.milestone_id == milestone_id, TestPlan.milestone_id == milestone_id)
         )
@@ -621,7 +626,7 @@ def _emit_run_completion(db: Session, run: TestRun, prior_status: str) -> None:
 
 
 def update_test_run(db: Session, test_run_id: int, test_run: TestRunUpdate):
-    db_test_run = db.query(TestRun).filter(TestRun.id == test_run_id).first()
+    db_test_run = db.query(TestRun).filter(TestRun.id == test_run_id).with_for_update().first()
     if db_test_run:
         prior_status = _normalize_run_status(db_test_run.status)
         prior_milestone_id = db_test_run.milestone_id
@@ -644,7 +649,7 @@ def update_test_run(db: Session, test_run_id: int, test_run: TestRunUpdate):
     return db_test_run
 
 
-def delete_test_run(db: Session, test_run_id: int):
+def delete_test_run(db: Session, test_run_id: int, *, commit: bool = True):
     db_test_run = db.query(TestRun).filter(TestRun.id == test_run_id).first()
     if db_test_run:
         affected = {
@@ -657,8 +662,13 @@ def delete_test_run(db: Session, test_run_id: int):
         _delete_test_run_dependents(db, [test_run_id])
 
         db.delete(db_test_run)
-        safe_commit(db)
-        _refresh_milestones_by_ids(db, affected)
+        if commit:
+            safe_commit(db)
+            _refresh_milestones_by_ids(db, affected)
+        else:
+            # Caller owns the transaction (e.g. matrix delete): flush so later
+            # deletes see this row gone, but defer commit/milestone refresh.
+            db.flush()
     return db_test_run
 
 
@@ -707,7 +717,9 @@ def commit_test_run_results(
         safe_commit(db)
         return
     prior_status = _normalize_run_status(run.status)
-    if prior_status in {"pending", "running", "in_progress", "completed"}:
+    # Include the manual outcome statuses too: after TestRunUpdate validation
+    # they remain reachable, and result writes must still recompute the run.
+    if prior_status in {"pending", "running", "in_progress", "completed", "passed", "failed", "skipped", "blocked"}:
         outcomes = (
             db.query(TestResult.status, TestResult.execution_started_at, TestResult.executed_at)
             .filter(
@@ -786,6 +798,10 @@ def _auto_create_defect_for_failed_result(db: Session, test_result: TestResult, 
     if not is_failed:
         return
 
+    if not test_result.executed_by:
+        logger.warning("Skipping auto-defect for result %s: no executed_by to attribute", test_result.id)
+        return
+
     # Check if a defect already exists for this test result
     existing_defect_link = db.query(TestResultDefectLink).filter(
         TestResultDefectLink.test_result_id == test_result.id
@@ -832,7 +848,7 @@ def _auto_create_defect_for_failed_result(db: Session, test_result: TestResult, 
                 project_id=project_id,
                 test_case_id=test_case.id,
                 test_run_id=test_run.id,
-                reported_by=test_result.executed_by or 1,  # executor or fallback to user 1
+                reported_by=test_result.executed_by,
                 actual_result=test_result.actual_result,
             )
             db.add(new_defect)
@@ -852,7 +868,7 @@ def _auto_create_defect_for_failed_result(db: Session, test_result: TestResult, 
                 "executed_by": test_result.executed_by,
                 "executed_at": test_result.executed_at.isoformat() if test_result.executed_at else None,
             },
-            created_by=test_result.executed_by or 1,
+            created_by=test_result.executed_by,
         )
 
         db.add(defect_link)
@@ -883,7 +899,13 @@ def update_test_result(
     db_test_result = db.query(TestResult).filter(TestResult.id == test_result_id).first()
     if db_test_result:
         test_result_data = test_result.model_dump(exclude_unset=True)
-        changes_progress = 'status' in test_result_data or test_result_data.get('execution_state') == 'running'
+        # Timing-only writes (e.g. reset-time) must also lock/recompute the run,
+        # otherwise run started/completed timestamps go stale.
+        changes_progress = (
+            'status' in test_result_data
+            or test_result_data.get('execution_state') == 'running'
+            or bool({'execution_started_at', 'execution_time', 'executed_at'} & test_result_data.keys())
+        )
         run = lock_test_run_for_results(db, db_test_result.test_run_id) if changes_progress else None
         status = _normalize_run_status(test_result_data.get("status"))
         if status in COMPLETED_RESULT_STATUSES and "execution_state" not in test_result_data:
@@ -912,6 +934,11 @@ def delete_test_result(
     db_test_result = db.query(TestResult).filter(TestResult.id == test_result_id).first()
     if db_test_result:
         run = lock_test_run_for_results(db, db_test_result.test_run_id)
+        # TestStepResult FK has no cascade: remove step rows first or they
+        # orphan (SQLite) / block the delete (MariaDB).
+        db.query(TestStepResult).filter(TestStepResult.test_result_id == test_result_id).delete(
+            synchronize_session=False
+        )
         db.delete(db_test_result)
         commit_test_run_results(db, run, on_completed=on_completed)
     return db_test_result

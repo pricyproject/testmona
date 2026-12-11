@@ -25,7 +25,7 @@ const DEFECT_STATUSES: { value: string; labelKey: string }[] = [
 export function LinkedDefectsCard() {
   const {
     t, projectId, resultDefectLinks, availableDefects, selectedDefectId, setSelectedDefectId,
-    linkType, setLinkType, isLinkingDefect, canWrite,
+    linkType, setLinkType, isLinkingDefect, canWrite, executionStatus, unlinkingDefectLinkId,
     openDefectDialog, handleLinkExistingDefect, linkTypeLabel,
     handleUnlinkDefect, handleCorrectLinkSnapshot,
     updatingDefectStatusId, handleUpdateLinkedDefectStatus,
@@ -41,7 +41,7 @@ export function LinkedDefectsCard() {
             <Bug className="h-4 w-4 text-slate-400" />
             {t('linkedDefects')} ({resultDefectLinks.length})
           </CardTitle>
-          {canWrite && (
+          {canWrite && (executionStatus === 'failed' || executionStatus === 'blocked') && (
             <Button variant="outline" size="sm" onClick={openDefectDialog} className="h-8 text-xs">
               <Plus className="mr-1 h-3.5 w-3.5" />
               {t('reportDefect')}
@@ -163,7 +163,9 @@ export function LinkedDefectsCard() {
                       <Button
                         variant="outline" size="sm"
                         onClick={() => handleUnlinkDefect(link.id)}
-                        className="h-7 w-7 shrink-0 p-0"
+                        disabled={unlinkingDefectLinkId === link.id}
+                        className="h-9 w-9 shrink-0 p-0"
+                        aria-label={t('unlinkDefect')}
                         title={t('unlinkDefect')}
                       >
                         <Unlink className="h-4 w-4" />

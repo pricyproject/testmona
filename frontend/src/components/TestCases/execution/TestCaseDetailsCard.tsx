@@ -1,7 +1,8 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
-import { FileText, CheckCircle, XCircle, AlertTriangle } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { FileText, CheckCircle, XCircle, AlertTriangle, SkipForward } from 'lucide-react';
 import { useExecution } from './ExecutionContext';
 import { getPriorityBadgeClass } from './statusConfig';
 import type { TestStep } from './types';
@@ -11,6 +12,7 @@ const STEP_OUTCOMES: { value: Exclude<ExecutionStatus, 'pending'>; icon: typeof 
   { value: 'passed', icon: CheckCircle, on: 'bg-emerald-500 text-white border-emerald-500', off: 'text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30', title: 'passed' },
   { value: 'failed', icon: XCircle, on: 'bg-red-500 text-white border-red-500', off: 'text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30', title: 'failed' },
   { value: 'blocked', icon: AlertTriangle, on: 'bg-amber-500 text-white border-amber-500', off: 'text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30', title: 'blocked' },
+  { value: 'skipped', icon: SkipForward, on: 'bg-slate-500 text-white border-slate-500', off: 'text-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800/60', title: 'skipped' },
 ];
 
 function StepRow({ step, controllable }: { step: TestStep; controllable: boolean }) {
@@ -45,12 +47,13 @@ function StepRow({ step, controllable }: { step: TestStep; controllable: boolean
                   disabled={!canWrite}
                   onClick={() => setStepStatus(step.step_number, o.value)}
                   aria-pressed={active}
+                  aria-label={t(o.title)}
                   title={t(o.title)}
-                  className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors disabled:opacity-40 ${
+                  className={`flex h-11 w-11 items-center justify-center rounded-md border transition-colors disabled:opacity-40 ${
                     active ? o.on : `border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900 ${o.off}`
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-4 w-4" />
                 </button>
               );
             })}
@@ -72,7 +75,7 @@ function StepRow({ step, controllable }: { step: TestStep; controllable: boolean
 }
 
 export function TestCaseDetailsCard() {
-  const { t, testCase, testSteps, globalParams, resolveGlobals, hasIterations, stepStatuses } = useExecution();
+  const { t, testCase, testSteps, testStepsLoadError, reloadTestSteps, globalParams, resolveGlobals, hasIterations, stepStatuses } = useExecution();
 
   // Per-step outcomes only apply to multistep cases that aren't data-driven
   // (iterations record their own per-row outcomes instead).
@@ -140,7 +143,12 @@ export function TestCaseDetailsCard() {
                     </span>
                   )}
                 </div>
-                {testSteps.length > 0 ? (
+                {testCase.is_multistep && testStepsLoadError ? (
+                  <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                    <span>{t('failedToLoadData')}</span>
+                    <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => void reloadTestSteps()}>{t('retry')}</Button>
+                  </div>
+                ) : testSteps.length > 0 ? (
                   <div className="space-y-2">
                     {testSteps.map((step) => (
                       <StepRow key={step.step_number} step={step} controllable={stepControls} />

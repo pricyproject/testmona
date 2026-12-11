@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 def _derive_matrix_status(child_runs: List[TestRun]) -> str:
     """completed when every environment finished; pending until anything ran."""
     statuses = {str(run.status or "").lower().replace("-", "_") for run in child_runs}
-    if statuses and statuses <= {"completed"}:
+    if statuses and statuses <= {"completed", "passed", "failed", "skipped", "blocked"}:
         return "completed"
     executed = sum(getattr(run, "executed_tests", 0) or 0 for run in child_runs)
     if statuses <= {"pending"} and executed == 0:
@@ -59,6 +59,19 @@ def _serialize_matrix_run(db: Session, matrix_run: models.MatrixRun) -> schemas.
     ]
     total = sum(col.total_tests for col in columns)
     executed = sum(col.executed_tests for col in columns)
+    # case_count is the union of cases across environments (a case attached
+    # to only one child later, e.g. via CI auto_create, still counts once),
+    # not the largest single column.
+    child_ids = [run.id for run in child_runs]
+    if child_ids:
+        union_case_count = (
+            db.query(TestResult.test_case_id)
+            .filter(TestResult.test_run_id.in_(child_ids))
+            .distinct()
+            .count()
+        )
+    else:
+        union_case_count = 0
     return schemas.MatrixRun(
         id=matrix_run.id,
         project_id=matrix_run.project_id,
@@ -69,7 +82,7 @@ def _serialize_matrix_run(db: Session, matrix_run: models.MatrixRun) -> schemas.
         created_at=matrix_run.created_at,
         updated_at=matrix_run.updated_at,
         status=_derive_matrix_status(child_runs),
-        case_count=max((col.total_tests for col in columns), default=0),
+        case_count=union_case_count,
         progress_percent=round((executed / total) * 100) if total else 0,
         environments=columns,
     )
@@ -185,6 +198,11 @@ def register_matrix_run_routes(app):
         environment_ids = list(dict.fromkeys(matrix_run.environment_ids))
         test_case_ids = list(dict.fromkeys(matrix_run.test_case_ids))
 
+        # Total seeded rows cap, mirroring the single-run 5000-case cap:
+        # each list alone is capped at 5000, but their product is not.
+        if len(environment_ids) * len(test_case_ids) > 5000:
+            raise HTTPException(status_code=400, detail="Matrix run would seed more than 5000 results (environments x cases); reduce the selection")
+
         environments = db.query(models.ExecutionEnvironment).filter(
             models.ExecutionEnvironment.id.in_(environment_ids)
         ).all()
@@ -229,7 +247,9 @@ def register_matrix_run_routes(app):
         for env_id in environment_ids:
             environment = env_by_id[env_id]
             db_run = TestRun(
-                name=f"{matrix_run.name} — {environment.name}",
+                # Child name must fit the 255-char column even when both the
+                # matrix name and environment name are near the limit.
+                name=f"{matrix_run.name} — {environment.name}"[:255],
                 description=matrix_run.description,
                 project_id=matrix_run.project_id,
                 matrix_run_id=db_matrix_run.id,
@@ -264,20 +284,25 @@ def register_matrix_run_routes(app):
             except Exception as exc:
                 logger.warning(f"Failed to recompute milestones for matrix run: {exc}")
 
-        # One notification for the whole matrix instead of N per-run pings.
+        # One notification for the whole matrix instead of N per-run pings,
+        # routed through the notification engine like single-run assignment.
         if assignee:
             try:
-                crud.create_notification(db=db, notification=schemas.NotificationCreate(
-                    user_id=assignee.id,
+                from ..services import notification_engine
+                batch = notification_engine.NotificationBatch()
+                batch.add(
+                    category=notification_engine.ASSIGNMENT,
+                    user_ids=[assignee.id],
+                    actor_id=current_user.id if current_user else None,
                     title="Matrix run assigned",
                     message=(
-                        f"{current_user.full_name or current_user.username} assigned matrix run "
+                        f"{notification_engine.actor_display_name(current_user)} assigned matrix run "
                         f"{db_matrix_run.name} ({len(environment_ids)} environments) to you."
                     ),
-                    type=models.NotificationType.INFO,
                     related_entity_type="matrix_run",
                     related_entity_id=db_matrix_run.id,
-                ))
+                )
+                batch.flush(db)
             except Exception:
                 logger.exception("Failed to create matrix run assignment notification")
 
@@ -307,8 +332,9 @@ def register_matrix_run_routes(app):
 
         query = db.query(models.MatrixRun).filter(models.MatrixRun.project_id == project_id)
         if search:
-            pattern = f"%{search.strip()}%"
-            query = query.filter(models.MatrixRun.name.ilike(pattern))
+            escaped_search = search.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            pattern = f"%{escaped_search}%"
+            query = query.filter(models.MatrixRun.name.ilike(pattern, escape='\\'))
         matrix_runs = (
             query.order_by(models.MatrixRun.created_at.desc(), models.MatrixRun.id.desc())
             .offset(skip).limit(limit).all()
@@ -335,12 +361,35 @@ def register_matrix_run_routes(app):
         matrix_run = _get_matrix_run_or_404(db, matrix_run_id, current_user, "delete")
         name, project_id = matrix_run.name, matrix_run.project_id
 
-        # Reuse the single-run delete so results/milestone refresh behave the same.
-        child_run_ids = [run.id for run in matrix_run.test_runs]
-        for run_id in child_run_ids:
-            crud.delete_test_run(db, test_run_id=run_id)
-        db.delete(matrix_run)
-        crud.safe_commit(db)
+        # Reuse the single-run delete so results/milestone refresh behave the same,
+        # but in ONE transaction: no per-child commits, so a failure mid-way
+        # cannot leave some environments deleted and others live.
+        child_runs = list(matrix_run.test_runs)
+        child_run_ids = [run.id for run in child_runs]
+        affected_milestones = set()
+        for run in child_runs:
+            if run.milestone_id:
+                affected_milestones.add(run.milestone_id)
+            if run.test_plan_id:
+                plan_mid = db.query(models.TestPlan.milestone_id).filter(models.TestPlan.id == run.test_plan_id).scalar()
+                if plan_mid:
+                    affected_milestones.add(plan_mid)
+        try:
+            for run_id in child_run_ids:
+                crud.delete_test_run(db, test_run_id=run_id, commit=False)
+            db.delete(matrix_run)
+            crud.safe_commit(db)
+        except Exception:
+            db.rollback()
+            raise
+        try:
+            from ..services.milestone_service import recompute_milestone_progress
+            for mid in affected_milestones:
+                milestone = db.query(models.Milestone).filter(models.Milestone.id == mid).first()
+                if milestone:
+                    recompute_milestone_progress(db, milestone)
+        except Exception:
+            logger.warning("Failed to refresh milestones after matrix delete", exc_info=True)
 
         from ..models import AuditAction
         _audit_matrix_run(

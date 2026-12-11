@@ -99,7 +99,7 @@ export function ExecutionForm() {
 
         {isFailedOrBlockedStatus && <FailureContextFields />}
 
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className={`grid gap-4 ${isBlocked ? 'lg:grid-cols-1' : 'lg:grid-cols-2'}`}>
           {!isBlocked && (
             <div className="space-y-1.5">
               <Label htmlFor="notes" className="text-[11px] font-medium uppercase tracking-wide text-slate-400">

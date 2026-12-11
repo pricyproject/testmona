@@ -10,7 +10,18 @@ export const matrixRunKeys = {
 export function useMatrixRuns(projectId: number | null) {
   return useQuery({
     queryKey: matrixRunKeys.list(projectId),
-    queryFn: () => matrixRunsAPI.getAll(projectId as number),
+    queryFn: async () => {
+      const pageSize = 500;
+      const byId = new Map<number, any>();
+      for (let skip = 0; ; skip += pageSize) {
+        const page = await matrixRunsAPI.getAll(projectId as number, skip, pageSize);
+        const previousSize = byId.size;
+        page.forEach((run: any) => byId.set(run.id, run));
+        if (page.length < pageSize) break;
+        if (byId.size === previousSize) throw new Error('Matrix run pagination did not advance');
+      }
+      return Array.from(byId.values());
+    },
     enabled: projectId != null,
   });
 }

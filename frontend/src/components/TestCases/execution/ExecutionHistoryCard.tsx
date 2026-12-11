@@ -57,7 +57,7 @@ export function ExecutionHistoryCard() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate text-xs font-medium">{run.runName}</p>
-                      <Badge variant="outline" className="text-[10px]">{formatStatusLabel(run.latestStatus)}</Badge>
+                      <Badge variant="outline" className="text-[10px]">{formatStatusLabel(run.latestStatus, t)}</Badge>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-400">
                       {t('lastExecutedByAt', {
@@ -67,10 +67,10 @@ export function ExecutionHistoryCard() {
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1 text-[10px] text-slate-400">
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
-                        {t('runStatusLabel')}: {formatStatusLabel(run.runStatus)}
+                        {t('runStatusLabel')}: {formatStatusLabel(run.runStatus, t)}
                       </span>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
-                        {t('runPriorityLabel')}: {formatStatusLabel(run.runPriority)}
+                        {t('runPriorityLabel')}: {['low', 'medium', 'high', 'critical', 'urgent'].includes(String(run.runPriority).toLowerCase()) ? t(String(run.runPriority).toLowerCase()) : run.runPriority}
                       </span>
                     </div>
                   </button>
@@ -84,7 +84,7 @@ export function ExecutionHistoryCard() {
                 <div key={item.id} className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
                   <div className="flex items-center justify-between gap-2">
                     <p className="truncate text-xs font-medium">{item.test_run_name || `${t('testRun')} #${item.test_run_id}`}</p>
-                    <Badge variant="outline" className="text-[10px]">{formatStatusLabel(item.status)}</Badge>
+                    <Badge variant="outline" className="text-[10px]">{formatStatusLabel(item.status, t)}</Badge>
                   </div>
                   <div className="mt-1 space-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                     <p>

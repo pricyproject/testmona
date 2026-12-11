@@ -58,8 +58,20 @@ export const getPriorityBadgeClass = (priority?: string): string =>
   PRIORITY_BADGE[String(priority || '').toLowerCase()] || PRIORITY_BADGE.medium;
 
 /** Human label for run/result statuses that aren't part of the execution set. */
-export const formatStatusLabel = (status: string): string => {
+export const formatStatusLabel = (status: string, t?: (key: string) => string): string => {
   const normalized = String(status || '').toLowerCase();
+  if (t) {
+    const keys: Record<string, string> = {
+      not_started: 'statusNotStarted', pending: 'statusNotStarted',
+      pass: 'statusPassed', passed: 'statusPassed',
+      fail: 'statusFailed', failed: 'statusFailed',
+      block: 'testRunStatusBlocked', blocked: 'testRunStatusBlocked',
+      skip: 'testRunStatusSkipped', skipped: 'testRunStatusSkipped',
+      in_progress: 'statusInProgress', running: 'testRunStatusRunning',
+      completed: 'statusCompleted', cancelled: 'cancelled',
+    };
+    return keys[normalized] ? t(keys[normalized]) : status.replace(/[-_]/g, ' ');
+  }
   const labels: Record<string, string> = {
     not_started: 'Not Started',
     pass: 'Pass',

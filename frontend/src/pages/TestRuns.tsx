@@ -110,6 +110,10 @@ function ProjectTestRuns() {
   const [isPlanScopeLoading, setIsPlanScopeLoading] = useState(false);
   const [planScopeError, setPlanScopeError] = useState<string | null>(null);
   const planScopeAppliedRef = useRef(false);
+  const selectionTouchedRef = useRef(false);
+  const renameInFlight = useRef(false);
+  const deleteInFlight = useRef(false);
+  const [expandedSuites, setExpandedSuites] = useState<Set<number>>(new Set());
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [testRunSearchQuery, setTestRunSearchQuery] = useState('');
@@ -163,13 +167,16 @@ function ProjectTestRuns() {
     priorityFilter !== 'all' ||
     assigneeFilter !== 'all' ||
     Boolean(linkedEnvironmentId || linkedTestPlanId || linkedMilestoneId);
+  const effectivePage = Math.min(currentPage, totalPages);
   const paginatedTestRuns = useMemo(() => {
-    const startIndex = (currentPage - 1) * itemsPerPage;
+    const startIndex = (effectivePage - 1) * itemsPerPage;
     return testRuns.slice(startIndex, startIndex + itemsPerPage);
-  }, [testRuns, currentPage, itemsPerPage]);
+  }, [testRuns, effectivePage, itemsPerPage]);
   const [priorityOptions, setPriorityOptions] = useState<PriorityOption[]>([]);
-  const paginationStart = testRuns.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1;
-  const paginationEnd = Math.min(currentPage * itemsPerPage, testRuns.length);
+  const [priorityError, setPriorityError] = useState<string | null>(null);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const paginationStart = testRuns.length === 0 ? 0 : (effectivePage - 1) * itemsPerPage + 1;
+  const paginationEnd = Math.min(effectivePage * itemsPerPage, testRuns.length);
   const defaultPriorityValue = useMemo(
     () => priorityOptions.find((option) => option.isDefault)?.value || priorityOptions[0]?.value || '',
     [priorityOptions]
@@ -191,7 +198,7 @@ function ProjectTestRuns() {
         accentClass: 'from-blue-500 to-cyan-400',
       },
       in_progress: {
-        label: t('testRunStatusRunning'),
+        label: t('testRunStatusInProgress'),
         icon: PlayCircle,
         badgeClass: 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/40 dark:text-blue-300 dark:border-blue-700',
         accentClass: 'from-blue-500 to-cyan-400',
@@ -243,9 +250,10 @@ function ProjectTestRuns() {
   };
 
   const getProgressMeta = (run: TestRun) => {
-    const total = run.total_tests ?? 0;
-    const executed = run.executed_tests ?? 0;
-    const percent = total > 0 ? Math.round(run.progress_percent ?? (executed / total) * 100) : 0;
+    const total = Math.max(0, run.total_tests ?? 0);
+    const executed = Math.max(0, run.executed_tests ?? 0);
+    const rawPercent = total > 0 ? (run.progress_percent ?? (executed / total) * 100) : 0;
+    const percent = Number.isFinite(rawPercent) ? Math.min(100, Math.max(0, Math.round(rawPercent))) : 0;
 
     return { total, executed, percent };
   };
@@ -273,9 +281,10 @@ function ProjectTestRuns() {
     return Number.isInteger(selectedId) ? selectedId : undefined;
   };
 
-  const formatDateTime = (date?: string) => (
-    date ? fmtDateTime(date) || t('notStarted') : t('notStarted')
-  );
+  const formatDateTime = (date?: string) => {
+    if (!date) return t('notStarted');
+    return fmtDateTime(date) || t('unknown');
+  };
 
   const getRunStartedAt = (run: TestRun) => run.started_at || undefined;
 
@@ -304,13 +313,14 @@ function ProjectTestRuns() {
           .sort((a: any, b: any) => Number(b.value || 0) - Number(a.value || 0))
           .map((item: any) => ({
             value: String(item.name).toLowerCase(),
-            label: String(item.name),
+            label: ['low', 'medium', 'high', 'critical'].includes(String(item.name).toLowerCase()) ? t(String(item.name).toLowerCase()) : String(item.name),
             weight: Number(item.value || 0),
             color: item.color,
             isDefault: Boolean(item.is_default),
           }));
 
         setPriorityOptions(apiPriorityOptions);
+        setPriorityError(null);
 
         const defaultOption =
           apiPriorityOptions.find((option) => option.isDefault) ||
@@ -329,6 +339,7 @@ function ProjectTestRuns() {
         );
       } catch (loadPriorityError) {
         console.error('Failed to load priority options from API:', loadPriorityError);
+        setPriorityError(t('failedToLoadData'));
         setPriorityOptions([]);
         setPriority('');
         setPriorityFilter('all');
@@ -343,7 +354,8 @@ function ProjectTestRuns() {
   useEffect(() => {
     // Auto-focus on name input when dialog opens
     if (isCreateDialogOpen && runNameInputRef.current) {
-      setTimeout(() => runNameInputRef.current?.focus(), 100);
+      const timer = window.setTimeout(() => runNameInputRef.current?.focus(), 100);
+      return () => window.clearTimeout(timer);
     }
   }, [isCreateDialogOpen]);
 
@@ -404,9 +416,10 @@ function ProjectTestRuns() {
   useEffect(() => {
     if (!isCreateDialogOpen) {
       planScopeAppliedRef.current = false;
+      selectionTouchedRef.current = false;
       return;
     }
-    if (!linkedTestPlanId || !planScope || isPlanScopeLoading || planScopeAppliedRef.current) return;
+    if (!linkedTestPlanId || !planScope || isPlanScopeLoading || planScopeAppliedRef.current || selectionTouchedRef.current) return;
 
     planScopeAppliedRef.current = true;
     setSelectedTestCases(planScope.items.map((testCase) => testCase.id));
@@ -463,7 +476,7 @@ function ProjectTestRuns() {
     let cancelled = false;
     usersAPI.getAll().then((rows) => {
       if (!cancelled) setUsers(rows);
-    }).catch((err: unknown) => console.warn('Failed to load test run assignees:', err));
+    }).catch((err: unknown) => { console.warn('Failed to load test run assignees:', err); setUsersError(t('failedToLoadUsers')); });
     return () => { cancelled = true; };
   }, []);
 
@@ -508,11 +521,21 @@ function ProjectTestRuns() {
   };
 
   const handleCreateTestRun = async () => {
-    if (!projectCanWrite || !currentProjectId || createInFlight.current || showUnsavedDialog ||
+    if (!projectCanWrite) {
+      toast({ title: t('error'), description: t('failedToCreateTestRun'), variant: 'destructive' });
+      return;
+    }
+    if (!currentProjectId || createInFlight.current || showUnsavedDialog ||
       catalogueLoading || catalogueError || isPlanScopeLoading || isPrioritiesLoading) return;
     const name = runName.trim();
+    if (environment && !environments.some((env) => String(env.id) === environment)) {
+      setEnvironment('');
+      setCreateError(t('failedToLoadEnvironments'));
+      return;
+    }
     if (!name || selectedTestCases.length === 0) {
       setCreateError(t('pleaseEnterRunNameAndSelectCases'));
+      if (!name) runNameInputRef.current?.focus();
       return;
     }
     const duration = estimatedDuration === '' ? undefined : Number(estimatedDuration);
@@ -528,7 +551,7 @@ function ProjectTestRuns() {
       
       const newTestRun = await testRunsAPI.create({
         name,
-        description: runDescription || undefined,
+        description: runDescription.trim() || undefined,
         project_id: currentProjectId,
         test_plan_id: linkedTestPlanId,
         milestone_id: linkedMilestoneId,
@@ -564,10 +587,10 @@ function ProjectTestRuns() {
   };
 
   const handleRenameSave = async () => {
-    if (!renamingRun || isRenaming) return;
+    if (!renamingRun || renameInFlight.current) return;
 
     const trimmedName = renameName.trim();
-    if (!trimmedName || trimmedName.length > 200) {
+    if (!trimmedName) {
       setRenameError(t('testRunNameRequired'));
       return;
     }
@@ -578,6 +601,7 @@ function ProjectTestRuns() {
       return;
     }
 
+    renameInFlight.current = true;
     try {
       setIsRenaming(true);
       setRenameError('');
@@ -585,30 +609,31 @@ function ProjectTestRuns() {
       setTestRuns((prev) => prev.map((run) => (run.id === updatedRun.id ? { ...run, ...updatedRun } : run)));
       setRenamingRun(null);
       setRenameName('');
-      setListAttempt((attempt) => attempt + 1);
     } catch (err) {
       console.error('Failed to rename test run:', err);
       setRenameError(getApiErrorMessage(err, t('testRunRenameFailed')));
     } finally {
+      renameInFlight.current = false;
       setIsRenaming(false);
     }
   };
 
   const handleDeleteRun = async () => {
-    if (!runToDelete || isDeletingRun) return;
+    if (!runToDelete || deleteInFlight.current) return;
 
+    deleteInFlight.current = true;
     try {
       setIsDeletingRun(true);
       setDeleteRunError('');
       await testRunsAPI.delete(runToDelete.id);
       setTestRuns((prev) => prev.filter((run) => run.id !== runToDelete.id));
       setRunToDelete(null);
-      setListAttempt((attempt) => attempt + 1);
       toast({ title: t('success'), description: t('testRunDeletedSuccessfully') });
     } catch (err) {
       console.error('Failed to delete test run:', err);
       setDeleteRunError(getApiErrorMessage(err, t('failedToDeleteTestRun')));
     } finally {
+      deleteInFlight.current = false;
       setIsDeletingRun(false);
     }
   };
@@ -616,6 +641,7 @@ function ProjectTestRuns() {
   const handleDialogClose = (open: boolean) => {
     if (createInFlight.current) return;
     if (!open && hasUnsavedChanges) {
+      setIsCreateDialogOpen(false);
       setShowUnsavedDialog(true);
     } else {
       resetCreateForm();
@@ -628,6 +654,8 @@ function ProjectTestRuns() {
     if (discard) {
       resetCreateForm();
       setIsCreateDialogOpen(false);
+    } else {
+      setIsCreateDialogOpen(true);
     }
   };
 
@@ -650,6 +678,7 @@ function ProjectTestRuns() {
   };
 
   const toggleTestCaseSelection = (testCaseId: number) => {
+    selectionTouchedRef.current = true;
     const newSelected = new Set(selectedTestCases);
     if (newSelected.has(testCaseId)) {
       newSelected.delete(testCaseId);
@@ -660,6 +689,7 @@ function ProjectTestRuns() {
   };
 
   const selectAllInSection = (sectionTestCases: TestCase[]) => {
+    selectionTouchedRef.current = true;
     const sectionIds = sectionTestCases.map(tc => tc.id);
     const newSelected = new Set(selectedTestCases);
     sectionIds.forEach(id => newSelected.add(id));
@@ -667,6 +697,7 @@ function ProjectTestRuns() {
   };
 
   const deselectAllInSection = (sectionTestCases: TestCase[]) => {
+    selectionTouchedRef.current = true;
     const sectionIds = sectionTestCases.map(tc => tc.id);
     const newSelected = selectedTestCases.filter(id => !sectionIds.includes(id));
     setSelectedTestCases(newSelected);
@@ -714,30 +745,24 @@ function ProjectTestRuns() {
 
   // Toggle section selection
   const caseSearch = searchQuery.trim().toLowerCase();
+  const sectionNameById = useMemo(() => new Map(sections.map((section) => [section.id, section.name])), [sections]);
+  const suiteNameById = useMemo(() => new Map(testSuites.map((suite) => [suite.id, suite.name])), [testSuites]);
+  const selectedCaseSet = useMemo(() => new Set(selectedTestCases), [selectedTestCases]);
   const matchesCase = (testCase: TestCase) => !caseSearch ||
-    [testCase.title, testCase.description, String(testCase.project_seq ?? testCase.id)]
+    [testCase.title, testCase.description, String(testCase.project_seq ?? testCase.id),
+      testCase.section_id ? sectionNameById.get(testCase.section_id) : undefined,
+      testCase.test_suite_id ? suiteNameById.get(testCase.test_suite_id) : undefined]
       .some((value) => value?.toLowerCase().includes(caseSearch));
   const matchingCases = testCases.filter(matchesCase);
   
-  const getStatusBadge = (status: string) => {
-    const variants: Record<string, string> = {
-      pending: 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300',
-      running: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
-      completed: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
-      passed: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
-      failed: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
-      blocked: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400'
-    };
-    return variants[status] || 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300';
-  };
-
   // Render section tree recursively
   const renderSection = (section: Section, level = 0) => {
     const sectionTestCases = getTestCasesForSection(section).filter(matchesCase);
+    const totalSectionTestCases = getTestCasesForSection(section);
     if (sectionTestCases.length === 0) return null;
     const isExpanded = Boolean(caseSearch) || expandedSections.has(section.id.toString());
-    const isAllSelected = sectionTestCases.length > 0 && sectionTestCases.every(tc => selectedTestCases.includes(tc.id));
-    const isPartiallySelected = sectionTestCases.some(tc => selectedTestCases.includes(tc.id));
+    const isAllSelected = sectionTestCases.length > 0 && sectionTestCases.every(tc => selectedCaseSet.has(tc.id));
+    const isPartiallySelected = sectionTestCases.some(tc => selectedCaseSet.has(tc.id));
 
     return (
       <div key={section.id} className="border-b border-slate-200 last:border-b-0 dark:border-slate-800">
@@ -750,8 +775,8 @@ function ProjectTestRuns() {
               type="button"
               variant="ghost"
               size="sm"
-              className="h-7 w-7 shrink-0 rounded-lg p-0"
-              aria-label={section.name}
+              className="h-9 w-9 shrink-0 rounded-lg p-0"
+              aria-label={`${isExpanded ? t('collapse') : t('expand')}: ${section.name}`}
               aria-expanded={isExpanded}
               disabled={Boolean(caseSearch)}
               onClick={() => toggleSectionExpansion(section.id.toString())}
@@ -764,13 +789,13 @@ function ProjectTestRuns() {
             </Button>
             <Checkbox
               checked={isAllSelected || (isPartiallySelected ? 'indeterminate' : false)}
-              aria-label={section.name}
+              aria-label={`${t('selectAllInSection')}: ${section.name}`}
               onCheckedChange={(checked) => checked ? selectAllInSection(sectionTestCases) : deselectAllInSection(sectionTestCases)}
             />
             <Folder className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
             <span className="truncate text-sm font-semibold text-slate-900 dark:text-white" title={section.name}>{section.name}</span>
             <Badge variant="secondary" className="shrink-0 bg-slate-100 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-              {sectionTestCases.length} {t('cases')}
+              {totalSectionTestCases.length} {t('cases')}
             </Badge>
           </div>
           <div className="flex shrink-0 gap-2">
@@ -779,7 +804,8 @@ function ProjectTestRuns() {
               variant="ghost"
               size="sm"
               onClick={() => selectAllInSection(sectionTestCases)}
-              className="h-8 rounded-lg text-xs"
+              aria-label={`${t('selectAllInSection')}: ${section.name}`}
+              className="min-h-9 rounded-lg text-xs"
             >
               {t('selectAll')}
             </Button>
@@ -788,7 +814,8 @@ function ProjectTestRuns() {
               variant="ghost"
               size="sm"
               onClick={() => deselectAllInSection(sectionTestCases)}
-              className="h-8 rounded-lg text-xs"
+              aria-label={`${t('deselectAll')}: ${section.name}`}
+              className="min-h-9 rounded-lg text-xs"
             >
               {t('deselectAll')}
             </Button>
@@ -806,7 +833,8 @@ function ProjectTestRuns() {
                   style={{ paddingInlineStart: `${(level + 1) * 20 + 12}px` }}
                 >
                   <Checkbox
-                    checked={selectedTestCases.includes(testCase.id)}
+                    checked={selectedCaseSet.has(testCase.id)}
+                    aria-label={testCase.title}
                     onCheckedChange={() => toggleTestCaseSelection(testCase.id)}
                     className="shrink-0"
                   />
@@ -814,7 +842,7 @@ function ProjectTestRuns() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium text-slate-900 dark:text-white" title={testCase.title}>{testCase.title}</div>
                     {testCase.description && (
-                      <div className="truncate text-xs text-slate-500 dark:text-slate-400" title={testCase.description}>
+                      <div className="truncate text-xs text-slate-600 dark:text-slate-300" title={testCase.description}>
                         {testCase.description.length > 80 ? `${testCase.description.substring(0, 80)}...` : testCase.description}
                       </div>
                     )}
@@ -832,7 +860,7 @@ function ProjectTestRuns() {
     );
   };
 
-  const hierarchicalSections = buildSectionHierarchy(sections);
+  const hierarchicalSections = useMemo(() => buildSectionHierarchy(sections), [sections]);
   const knownSections = new Set(sections.map((section) => section.id));
   const knownSuites = new Set(testSuites.map((suite) => suite.id));
   const uncategorizedCases = matchingCases.filter((testCase) =>
@@ -841,8 +869,8 @@ function ProjectTestRuns() {
 
   return (
     <div className={`space-y-6 ${isRTL ? 'rtl' : 'ltr'}`}>
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-3xl font-bold">{t('testRunsTitle')}</h1>
           <p className="text-gray-600">{t('testRunsDescription')}</p>
         </div>
@@ -852,19 +880,20 @@ function ProjectTestRuns() {
           variant="outline"
           onClick={() => navigate(`/projects/${currentProjectId}/matrix-runs`)}
         >
-          <Grid3X3 className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
+          <Grid3X3 className="h-4 w-4 me-2" />
           {t('matrixRunsTitle')}
         </Button>
         <Dialog open={isCreateDialogOpen} onOpenChange={handleDialogClose}>
           {projectCanWrite && (
             <DialogTrigger asChild>
               <Button type="button">
-                <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
+                <Plus className="h-4 w-4 me-2" />
                 {t('createTestRun')}
               </Button>
             </DialogTrigger>
           )}
           <DialogContent isRTL={isRTL} className={`max-h-[92vh] overflow-hidden p-0 sm:max-w-[1100px] ${isRTL ? 'rtl' : 'ltr'}`} onKeyDown={handleKeyDown}>
+            <form onSubmit={(event) => { event.preventDefault(); handleCreateTestRun(); }}>
             <div className="max-h-[92vh] overflow-y-auto bg-slate-50 dark:bg-slate-950">
             <DialogHeader className="border-b border-slate-200 bg-white px-6 py-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-start gap-3">
@@ -898,11 +927,13 @@ function ProjectTestRuns() {
                       value={runName}
                       onChange={(e) => setRunName(e.target.value)}
                       onBlur={() => setTouchedFields({...touchedFields, runName: true})}
+                      aria-invalid={Boolean(touchedFields.runName && runName.trim() === '')}
+                      aria-describedby="runNameHint"
                       className={`h-12 rounded-xl bg-white text-base dark:bg-slate-950 ${touchedFields.runName && runName.trim() === '' ? 'border-red-300 focus-visible:ring-red-500' : 'border-slate-200 dark:border-slate-700'}`}
                       placeholder={t('enterRunName')}
                       maxLength={200}
                     />
-                    <div className="flex justify-between gap-3 text-xs text-slate-500">
+                    <div id="runNameHint" className="flex justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
                       <span>{t('enterRunName')}</span>
                       <span>{runName.length}/200</span>
                     </div>
@@ -949,15 +980,16 @@ function ProjectTestRuns() {
                     <SelectContent>
                       <SelectItem value="none">{t('unassigned')}</SelectItem>
                       {currentUser && <SelectItem value="me">{t('meCurrentUser')}</SelectItem>}
-                      {users.map((user) => (
+                      {users.filter((user) => user.id !== currentUser?.id).map((user) => (
                         <SelectItem key={user.id} value={user.id.toString()}>
                           {user.full_name || user.username} ({user.email})
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {usersError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{usersError}</p>}
                 </div>
-                
+
                 <div className="space-y-2">
                   <Label htmlFor="estimatedDuration" className="text-sm font-semibold text-slate-700 dark:text-slate-200">
                     {t('estimatedDuration')}
@@ -1006,7 +1038,7 @@ function ProjectTestRuns() {
                     {t('priority')}
                   </Label>
                   <Select value={priority} onValueChange={setPriority} disabled={isPrioritiesLoading || priorityOptions.length === 0}>
-                    <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
+                    <SelectTrigger id="priority" className="h-11 rounded-xl border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
                       <SelectValue placeholder={t('selectPriority')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -1023,9 +1055,10 @@ function ProjectTestRuns() {
                       )}
                     </SelectContent>
                   </Select>
+                  {priorityError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{priorityError}</p>}
                 </div>
               </div>
-              
+
               {/* Test Case Selection */}
               <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-2">
                 <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem] sm:items-start" dir={isRTL ? 'rtl' : 'ltr'}>
@@ -1039,25 +1072,26 @@ function ProjectTestRuns() {
                     </p>
                   </div>
                   <div className="flex justify-start sm:justify-end">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSelectedTestCases([])}
-                      className={`rounded-xl ${selectedTestCases.length === 0 ? 'invisible pointer-events-none' : ''}`}
-                      tabIndex={selectedTestCases.length === 0 ? -1 : 0}
-                      aria-hidden={selectedTestCases.length === 0}
-                    >
-                      {t('clearAll')}
-                    </Button>
+                    {selectedTestCases.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => { selectionTouchedRef.current = true; setSelectedTestCases([]); }}
+                        className="min-h-9 rounded-xl"
+                      >
+                        {t('clearAll')}
+                      </Button>
+                    )}
                   </div>
                 </div>
                 
                 {/* Search */}
                 <div className="relative">
-                  <Search className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 ${isRTL ? 'right-3' : 'left-3'}`} />
+                  <Search className={`absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400`} />
                   <Input
                     dir={isRTL ? 'rtl' : 'ltr'}
+                    aria-label={t('searchTestCases')}
                     placeholder={t('searchTestCases')}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -1113,7 +1147,7 @@ function ProjectTestRuns() {
                           variant="outline"
                           size="sm"
                           className="rounded-xl"
-                          onClick={() => setSelectedTestCases(planScope.items.map((testCase) => testCase.id))}
+                          onClick={() => { selectionTouchedRef.current = true; setSelectedTestCases(planScope.items.map((testCase) => testCase.id)); }}
                         >
                           {t('planScopeApply')}
                         </Button>
@@ -1142,17 +1176,8 @@ function ProjectTestRuns() {
                     {!catalogueLoading && !catalogueError && matchingCases.length === 0 && (
                       <p className="p-4 text-sm">{t('noTestCasesFound')}</p>
                     )}
-                    {/* Show loading state for large datasets */}
-                    {testCases.length > 1000 && (
-                      <div className="border-b border-amber-200 bg-amber-50 p-3 dark:border-amber-900/50 dark:bg-amber-950/30">
-                        <p className="text-xs font-medium text-amber-800 dark:text-amber-200">
-                          {testCases.length} {t('total')} · {t('searchTestCases')}
-                        </p>
-                      </div>
-                    )}
-                    
                     {/* Sections */}
-                    {hierarchicalSections.length > 0 && (
+                    {!catalogueLoading && !catalogueError && hierarchicalSections.length > 0 && (
                       <div className="border-b border-slate-200 dark:border-slate-800">
                         <div className="bg-slate-50 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-950 dark:text-slate-400">
                           {t('sectionsSubsections')}
@@ -1162,7 +1187,7 @@ function ProjectTestRuns() {
                     )}
 
                     {/* Test Suites */}
-                    {testSuites.length > 0 && (
+                    {!catalogueLoading && !catalogueError && testSuites.length > 0 && (
                       <div className="border-b border-slate-200 dark:border-slate-800">
                         <div className="bg-slate-50 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-950 dark:text-slate-400">
                           {t('testSuitesLabel')}
@@ -1170,14 +1195,16 @@ function ProjectTestRuns() {
                         {testSuites.map((suite) => {
                           const suiteTestCases = testCases.filter(tc => tc.test_suite_id === suite.id);
                           const filteredSuiteTestCases = suiteTestCases.filter(matchesCase);
+                          const displaySuiteTestCases = filteredSuiteTestCases.filter(tc => !(tc.section_id != null && knownSections.has(tc.section_id)));
+                          const isSuiteExpanded = Boolean(searchQuery) || expandedSuites.has(suite.id);
                           
                           // Skip suite if no test cases match search
-                          if (filteredSuiteTestCases.length === 0) {
+                          if (displaySuiteTestCases.length === 0) {
                             return null;
                           }
                           
-                          const isAllSelected = filteredSuiteTestCases.every(tc => selectedTestCases.includes(tc.id));
-                          const isPartiallySelected = filteredSuiteTestCases.some(tc => selectedTestCases.includes(tc.id));
+                          const isAllSelected = filteredSuiteTestCases.every(tc => selectedCaseSet.has(tc.id));
+                          const isPartiallySelected = filteredSuiteTestCases.some(tc => selectedCaseSet.has(tc.id));
 
                           return (
                             <div key={suite.id} className="border-b border-slate-200 last:border-b-0 dark:border-slate-800">
@@ -1185,14 +1212,14 @@ function ProjectTestRuns() {
                                 <div className="flex min-w-0 flex-1 items-center gap-2">
                                   <Checkbox
                                     checked={isAllSelected || (isPartiallySelected ? 'indeterminate' : false)}
-                                    aria-label={suite.name}
+                                    aria-label={`${t('selectAll')}: ${suite.name}`}
                                     onCheckedChange={(checked) => checked ? selectAllInSection(filteredSuiteTestCases) : deselectAllInSection(filteredSuiteTestCases)}
                                     className="h-3.5 w-3.5"
                                   />
                                   <Folder className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
                                   <span className="truncate text-sm font-semibold text-slate-900 dark:text-white" title={suite.name}>{suite.name}</span>
                                   <Badge variant="secondary" className="h-5 shrink-0 bg-slate-100 px-2 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                                    {filteredSuiteTestCases.length}
+                                    {suiteTestCases.length}
                                   </Badge>
                                 </div>
                                 <div className="flex shrink-0 gap-2">
@@ -1201,7 +1228,8 @@ function ProjectTestRuns() {
                                     variant="ghost"
                                     size="sm"
                                     onClick={() => selectAllInSection(filteredSuiteTestCases)}
-                                    className="h-8 rounded-lg text-xs"
+                                    aria-label={`${t('selectAll')}: ${suite.name}`}
+                                    className="min-h-9 rounded-lg text-xs"
                                   >
                                     {t('selectAll')}
                                   </Button>
@@ -1210,7 +1238,8 @@ function ProjectTestRuns() {
                                     variant="ghost"
                                     size="sm"
                                     onClick={() => deselectAllInSection(filteredSuiteTestCases)}
-                                    className="h-8 rounded-lg text-xs"
+                                    aria-label={`${t('deselectAll')}: ${suite.name}`}
+                                    className="min-h-9 rounded-lg text-xs"
                                   >
                                     {t('deselectAll')}
                                   </Button>
@@ -1219,12 +1248,13 @@ function ProjectTestRuns() {
                             
                               {/* Only show first 50 test cases per suite if not searching, otherwise show all matches */}
                               <div className="divide-y divide-slate-100 bg-white dark:divide-slate-800 dark:bg-slate-900">
-                                {filteredSuiteTestCases
-                                  .slice(0, searchQuery ? undefined : 50)
+                                {displaySuiteTestCases
+                                  .slice(0, isSuiteExpanded ? undefined : 50)
                                   .map((testCase) => (
                                     <label key={testCase.id} className="flex cursor-pointer items-center gap-3 px-4 py-2.5 transition-colors hover:bg-blue-50/70 dark:hover:bg-blue-950/20">
                                       <Checkbox
-                                        checked={selectedTestCases.includes(testCase.id)}
+                                        checked={selectedCaseSet.has(testCase.id)}
+                                        aria-label={testCase.title}
                                         onCheckedChange={() => toggleTestCaseSelection(testCase.id)}
                                         className="shrink-0"
                                       />
@@ -1232,7 +1262,7 @@ function ProjectTestRuns() {
                                       <div className="flex-1 min-w-0">
                                         <span className="block truncate text-sm font-medium text-slate-900 dark:text-white" title={testCase.title}>{testCase.title}</span>
                                         {testCase.description && (
-                                          <p className="truncate text-xs text-slate-500 dark:text-slate-400" title={testCase.description}>
+                                          <p className="truncate text-xs text-slate-600 dark:text-slate-300" title={testCase.description}>
                                             {testCase.description.length > 60 ? `${testCase.description.substring(0, 60)}...` : testCase.description}
                                           </p>
                                         )}
@@ -1242,9 +1272,14 @@ function ProjectTestRuns() {
                                       </Badge>
                                     </label>
                                   ))}
-                                {!searchQuery && filteredSuiteTestCases.length > 50 && (
-                                  <div className="bg-slate-50 px-4 py-2 text-center text-xs text-slate-500 dark:bg-slate-950 dark:text-slate-400">
-                                    {t('showingTestCasesRange', { start: 1, end: 50, total: filteredSuiteTestCases.length })}
+                                {!searchQuery && displaySuiteTestCases.length > 50 && !isSuiteExpanded && (
+                                  <div className="bg-slate-50 px-4 py-2 text-center dark:bg-slate-950">
+                                    <span className="me-2 text-xs text-slate-600 dark:text-slate-300">
+                                      {t('showingTestCasesRange', { start: 1, end: 50, total: displaySuiteTestCases.length })}
+                                    </span>
+                                    <Button type="button" variant="ghost" size="sm" className="min-h-9 text-xs" onClick={() => setExpandedSuites((prev) => new Set(prev).add(suite.id))}>
+                                      {t('loadMore')}
+                                    </Button>
                                   </div>
                                 )}
                               </div>
@@ -1255,7 +1290,7 @@ function ProjectTestRuns() {
                     )}
 
                     {/* Uncategorized Test Cases */}
-                    {uncategorizedCases.length > 0 && (
+                    {!catalogueLoading && !catalogueError && uncategorizedCases.length > 0 && (
                       <div>
                         <div className="bg-slate-50 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-950 dark:text-slate-400">
                           {t('uncategorizedTestCases')}
@@ -1265,7 +1300,8 @@ function ProjectTestRuns() {
                             .map((testCase) => (
                               <label key={testCase.id} className="flex cursor-pointer items-center gap-3 px-4 py-2.5 transition-colors hover:bg-blue-50/70 dark:hover:bg-blue-950/20">
                                 <Checkbox
-                                  checked={selectedTestCases.includes(testCase.id)}
+                                  checked={selectedCaseSet.has(testCase.id)}
+                                  aria-label={testCase.title}
                                   onCheckedChange={() => toggleTestCaseSelection(testCase.id)}
                                   className="shrink-0"
                                 />
@@ -1273,7 +1309,7 @@ function ProjectTestRuns() {
                                 <div className="flex-1 min-w-0">
                                   <span className="block truncate text-sm font-medium text-slate-900 dark:text-white" title={testCase.title}>{testCase.title}</span>
                                   {testCase.description && (
-                                    <p className="truncate text-xs text-slate-500 dark:text-slate-400" title={testCase.description}>
+                                    <p className="truncate text-xs text-slate-600 dark:text-slate-300" title={testCase.description}>
                                       {testCase.description.length > 60 ? `${testCase.description.substring(0, 60)}...` : testCase.description}
                                     </p>
                                   )}
@@ -1306,10 +1342,10 @@ function ProjectTestRuns() {
               className="sticky bottom-0 grid grid-cols-1 gap-3 border-t border-slate-200 bg-white/95 px-6 py-4 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95 sm:grid-cols-[minmax(0,1fr)_auto]"
               dir={isRTL ? 'rtl' : 'ltr'}
             >
-              <div className="rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-slate-950/70 dark:text-slate-400" style={{ textAlign: isRTL ? 'right' : 'left' }}>
-                {t('toSubmit')}
+              <div className="rounded-xl bg-slate-50 px-3 py-2 text-start text-xs text-slate-600 dark:bg-slate-950/70 dark:text-slate-300">
+                {t('ctrlEnterToSubmit')}
               </div>
-              <div className="flex flex-col-reverse gap-2 sm:flex-row" style={{ justifyContent: isRTL ? 'flex-start' : 'flex-end' }}>
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <Button
                   type="button"
                   variant="outline"
@@ -1321,22 +1357,22 @@ function ProjectTestRuns() {
                 </Button>
                 <Button
                   type="submit"
-                  onClick={handleCreateTestRun}
                   disabled={!runName.trim() || selectedTestCases.length === 0 || isPrioritiesLoading ||
                     isCreating || catalogueLoading || Boolean(catalogueError) || isPlanScopeLoading}
                   className="rounded-xl bg-blue-600 shadow-lg shadow-blue-600/20 hover:bg-blue-700"
                 >
-                  {isCreating && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
+                  {isCreating && <Loader2 className="h-4 w-4 animate-spin me-2" />}
                   {isCreating ? t('creating') : `${t('createTestRun')} (${selectedTestCases.length} ${t('cases')})`}
                 </Button>
               </div>
             </DialogFooter>
             </div>
+            </form>
           </DialogContent>
         </Dialog>
 
         {/* Unsaved Changes Confirmation Dialog */}
-        <Dialog open={showUnsavedDialog} onOpenChange={setShowUnsavedDialog}>
+        <Dialog open={showUnsavedDialog} onOpenChange={(open) => { if (!open) handleUnsavedConfirm(false); }}>
           <DialogContent isRTL={isRTL} className="sm:max-w-[400px]">
             <DialogHeader>
               <DialogTitle>{t('unsavedChangesTitle')}</DialogTitle>
@@ -1365,22 +1401,22 @@ function ProjectTestRuns() {
                 {t('searchTestRuns')}
               </Label>
               <div className="relative">
-                <Search className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 ${isRTL ? 'right-3' : 'left-3'}`} />
+                <Search className={`absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400`} />
                 <Input
                   id="test-run-search"
                    value={testRunSearchQuery}
                   onChange={(event) => setTestRunSearchQuery(event.target.value)}
                   placeholder={t('searchTestRunsPlaceholder')}
-                  className={isRTL ? 'pr-9' : 'pl-9'}
+                  className="ps-9"
                   maxLength={200}
                 />
               </div>
             </div>
 
             <div className="space-y-2">
-              <Label className="text-sm font-medium text-slate-700 dark:text-slate-200">{t('status')}</Label>
+              <Label htmlFor="test-run-status-filter" className="text-sm font-medium text-slate-700 dark:text-slate-200">{t('status')}</Label>
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger>
+                <SelectTrigger id="test-run-status-filter">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1398,9 +1434,9 @@ function ProjectTestRuns() {
             </div>
 
             <div className="space-y-2">
-              <Label className="text-sm font-medium text-slate-700 dark:text-slate-200">{t('priority')}</Label>
+              <Label htmlFor="test-run-priority-filter" className="text-sm font-medium text-slate-700 dark:text-slate-200">{t('priority')}</Label>
               <Select value={priorityFilter} onValueChange={setPriorityFilter} disabled={isPrioritiesLoading}>
-                <SelectTrigger>
+                <SelectTrigger id="test-run-priority-filter">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1415,9 +1451,9 @@ function ProjectTestRuns() {
             </div>
 
             <div className="space-y-2">
-              <Label className="text-sm font-medium text-slate-700 dark:text-slate-200">{t('assignedToLabel')}</Label>
+              <Label htmlFor="test-run-assignee-filter" className="text-sm font-medium text-slate-700 dark:text-slate-200">{t('assignedToLabel')}</Label>
               <Select value={assigneeFilter} onValueChange={setAssigneeFilter}>
-                <SelectTrigger>
+                <SelectTrigger id="test-run-assignee-filter">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1442,6 +1478,15 @@ function ProjectTestRuns() {
             </Button>
           </div>
 
+          {(linkedEnvironmentId || linkedTestPlanId || linkedMilestoneId) && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {linkedEnvironmentId && <Badge variant="secondary">{t('environmentLabel')}: {environments.find((env) => String(env.id) === String(linkedEnvironmentId))?.name ?? linkedEnvironmentId}</Badge>}
+              {linkedTestPlanId && <Badge variant="secondary">{t('testPlans')}: {linkedTestPlanId}</Badge>}
+              {linkedMilestoneId && <Badge variant="secondary">{t('milestones')}: {linkedMilestoneId}</Badge>}
+              <Button type="button" variant="ghost" size="sm" className="min-h-9" onClick={clearTestRunFilters}>{t('clearFilters')}</Button>
+            </div>
+          )}
+
           {currentUser?.id && (
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
@@ -1463,12 +1508,12 @@ function ProjectTestRuns() {
       </Card>
 
       {/* Test Runs List */}
-      {isLoading ? (
-        <div className="flex items-center justify-center py-12">
+      {isLoading && testRuns.length === 0 ? (
+        <div className="flex items-center justify-center py-12" role="status" aria-live="polite">
           <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
-          <span className={`ml-2 ${isRTL ? 'mr-2' : ''}`}>{t('loadingTestRuns')}</span>
+          <span className="ms-2">{t('loadingTestRuns')}</span>
         </div>
-      ) : error ? (
+      ) : error && testRuns.length === 0 ? (
         <div className="space-y-3 py-12 text-center text-red-600" role="alert">
           <p>{error}</p>
           {currentProjectId && (
@@ -1490,15 +1535,21 @@ function ProjectTestRuns() {
             <Button variant="outline" onClick={clearTestRunFilters}>
               {t('clearFilters')}
             </Button>
-          ) : (
+          ) : projectCanWrite ? (
             <Button onClick={() => setIsCreateDialogOpen(true)}>
-              <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
+              <Plus className="me-2 h-4 w-4" />
               {t('createTestRun')}
             </Button>
-          )}
+          ) : null}
         </div>
       ) : (
         <div className="space-y-5">
+          {error && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-200" role="alert">
+              <span>{error}</span>
+              <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={() => setListAttempt((attempt) => attempt + 1)}>{t('retry')}</Button>
+            </div>
+          )}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {paginatedTestRuns.map((run) => {
               const statusMeta = getStatusMeta(run.status);
@@ -1522,7 +1573,9 @@ function ProjectTestRuns() {
                           <span>{t('projectIdLabel')}: {run.project_id}</span>
                         </div>
                         <CardTitle className="line-clamp-2 text-lg leading-tight text-slate-950 dark:text-slate-50" title={run.name}>
-                          {run.name}
+                          <a href={`/projects/${currentProjectId}/test-runs/${run.project_seq ?? run.id}`} onClick={(event) => { event.preventDefault(); navigate(`/projects/${currentProjectId}/test-runs/${run.project_seq ?? run.id}`); }} className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
+                            {run.name}
+                          </a>
                         </CardTitle>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
@@ -1535,7 +1588,7 @@ function ProjectTestRuns() {
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-8 w-8 shrink-0 rounded-lg p-0 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                            className="h-9 w-9 shrink-0 rounded-lg p-0 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                             aria-label={t('renameTestRun')}
                             title={t('renameTestRun')}
                             onClick={(event) => {
@@ -1551,7 +1604,7 @@ function ProjectTestRuns() {
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-8 w-8 shrink-0 rounded-lg p-0 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-500 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                            className="h-9 w-9 shrink-0 rounded-lg p-0 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
                             aria-label={t('deleteTestRun')}
                             title={t('deleteTestRun')}
                             onClick={(event) => {
@@ -1568,7 +1621,7 @@ function ProjectTestRuns() {
                   </CardHeader>
                   <CardContent className="space-y-4">
                     {run.description && (
-                      <p className="line-clamp-2 text-sm text-slate-600 dark:text-slate-300">
+                      <p className="line-clamp-2 text-sm text-slate-600 dark:text-slate-300" title={run.description}>
                         {run.description}
                       </p>
                     )}
@@ -1587,6 +1640,10 @@ function ProjectTestRuns() {
                         style={{
                           background: `conic-gradient(rgb(37 99 235) ${progress.percent * 3.6}deg, rgb(226 232 240) 0deg)`,
                         }}
+                        role="progressbar"
+                        aria-valuenow={progress.percent}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
                         aria-label={t('progressPercent', { percent: progress.percent })}
                       >
                         <div className="grid h-10 w-10 place-items-center rounded-full bg-white text-xs font-black text-slate-900 dark:bg-slate-950 dark:text-slate-50">
@@ -1647,9 +1704,9 @@ function ProjectTestRuns() {
             </div>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <div className="flex items-center gap-2">
-                <Label className="text-sm text-slate-600 dark:text-slate-300">{t('itemsPerPage')}:</Label>
+                <Label htmlFor="test-run-items-per-page" className="text-sm text-slate-600 dark:text-slate-300">{t('itemsPerPage')}:</Label>
                 <Select value={itemsPerPage.toString()} onValueChange={(value) => setItemsPerPage(parseInt(value, 10))}>
-                  <SelectTrigger className="h-9 w-20">
+                  <SelectTrigger id="test-run-items-per-page" className="h-9 w-20">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1665,19 +1722,19 @@ function ProjectTestRuns() {
                   variant="outline"
                   size="sm"
                   onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
-                  disabled={currentPage === 1}
+                  disabled={effectivePage === 1}
                 >
                   <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
                   {t('previous')}
                 </Button>
                 <span className="min-w-24 text-center text-sm font-medium text-slate-700 dark:text-slate-200">
-                  {t('pageOf', { current: currentPage, total: totalPages })}
+                  {t('pageOf', { current: effectivePage, total: totalPages })}
                 </span>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
-                  disabled={currentPage === totalPages}
+                  disabled={effectivePage === totalPages}
                 >
                   {t('next')}
                   <ChevronRight className="h-4 w-4 rtl:rotate-180" />
@@ -1696,8 +1753,10 @@ function ProjectTestRuns() {
             }}
           >
             <DialogContent isRTL={isRTL} className="sm:max-w-[425px]">
+              <form onSubmit={(event) => { event.preventDefault(); handleRenameSave(); }}>
               <DialogHeader>
                 <DialogTitle>{t('renameTestRun')}</DialogTitle>
+                <DialogDescription>{t('testRunDetailsDescription')}</DialogDescription>
               </DialogHeader>
               <div className="space-y-2">
                 <Label htmlFor="renameRunName" className="text-sm font-semibold text-slate-700 dark:text-slate-200">
@@ -1727,11 +1786,12 @@ function ProjectTestRuns() {
                 >
                   {t('cancel')}
                 </Button>
-                <Button type="button" onClick={handleRenameSave} disabled={isRenaming}>
-                  {isRenaming && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
+                <Button type="submit" disabled={isRenaming}>
+                  {isRenaming && <Loader2 className="h-4 w-4 animate-spin me-2" />}
                   {t('save')}
                 </Button>
               </DialogFooter>
+              </form>
             </DialogContent>
           </Dialog>
 
@@ -1767,7 +1827,7 @@ function ProjectTestRuns() {
                   {t('cancel')}
                 </Button>
                 <Button type="button" variant="destructive" onClick={handleDeleteRun} disabled={isDeletingRun}>
-                  {isDeletingRun && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
+                  {isDeletingRun && <Loader2 className="h-4 w-4 animate-spin me-2" />}
                   {t('delete')}
                 </Button>
               </DialogFooter>

@@ -109,7 +109,10 @@ export function TestRunPieChart({ data, title, onChartClick }: TestRunChartProps
 
   const handlePieClick = (data: any, index: number, e: React.MouseEvent) => {
     if (onChartClick && data) {
-      onChartClick({ type: 'status', value: data.key || data.name.toLowerCase() });
+      // Recharts surfaces the datum as `payload`; prefer its stable status key
+      // over the (possibly localized) display name.
+      const statusKey = data.key || data.status || data.payload?.key || data.payload?.status || data.payload?.name?.toLowerCase();
+      onChartClick({ type: 'status', value: statusKey, key: statusKey, payload: data.payload ?? data });
     }
   };
 

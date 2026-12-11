@@ -50,6 +50,10 @@ interface FormSnapshot {
   customLink: string;
   blockerReason: string;
   assignee: string;
+  selectedFailureStepNumber: string;
+  failureStepActual: string;
+  selectedDefectId: string;
+  linkType: DefectLinkType;
 }
 // Serialized fingerprint of the editable result fields, used to detect unsaved
 // changes. Timer state is intentionally excluded — it persists on its own.
@@ -116,6 +120,7 @@ export function useTestCaseExecution() {
   const [linkType, setLinkType] = useState<DefectLinkType>('found');
   const [isLinkingDefect, setIsLinkingDefect] = useState(false);
   const [updatingDefectStatusId, setUpdatingDefectStatusId] = useState<number | null>(null);
+  const [unlinkingDefectLinkId, setUnlinkingDefectLinkId] = useState<number | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isDefectDialogOpen, setIsDefectDialogOpen] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
@@ -124,7 +129,13 @@ export function useTestCaseExecution() {
   const [newDefect, setNewDefect] = useState<NewDefectDraft>({
     title: '', description: '', severity: 'medium', priority: 'high',
   });
-  const hasUnsavedChanges = newDefect.title.trim() !== '' || newDefect.description.trim() !== '';
+  const defectOpenedWithRef = useRef<NewDefectDraft | null>(null);
+  const hasUnsavedChanges = defectOpenedWithRef.current
+    ? newDefect.title !== defectOpenedWithRef.current.title
+      || newDefect.description !== defectOpenedWithRef.current.description
+      || newDefect.severity !== defectOpenedWithRef.current.severity
+      || newDefect.priority !== defectOpenedWithRef.current.priority
+    : newDefect.title.trim() !== '' || newDefect.description.trim() !== '';
 
   // --- Timer ---
   const [manualTimeAdjustment, setManualTimeAdjustment] = useState(0);
@@ -177,6 +188,8 @@ export function useTestCaseExecution() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [users, setUsers] = useState<any[]>([]);
   const [allTestCases, setAllTestCases] = useState<any[]>([]);
+  const [runCasesLoadError, setRunCasesLoadError] = useState(false);
+  const [runCasesAttempt, setRunCasesAttempt] = useState(0);
   const [testCase, setTestCase] = useState<any>(null);
   const [testSteps, setTestSteps] = useState<TestStep[]>([]);
   const [testStepsLoadError, setTestStepsLoadError] = useState(false);
@@ -293,7 +306,15 @@ export function useTestCaseExecution() {
           return;
         }
 
-        const loadedDataset = caseData.dataset_id ? await datasetsAPI.get(caseData.dataset_id) : null;
+        let loadedDataset: TestDataset | null = null;
+        if (caseData.dataset_id) {
+          try {
+            loadedDataset = await datasetsAPI.get(caseData.dataset_id);
+          } catch (datasetError) {
+            console.error('Failed to load dataset:', datasetError);
+            loadedDataset = null;
+          }
+        }
         if (cancelled) return;
         const loadedIterations: IterationStatusMap = {};
         for (const iteration of result.iteration_results ?? []) {
@@ -305,14 +326,19 @@ export function useTestCaseExecution() {
         setIterationStatuses(loadedIterations);
         savedIterationSnapshotRef.current = serializeIterationMap(loadedDataset?.rows.length ?? 0, loadedIterations);
 
+        const snapshotStatus = BACKEND_TO_STATUS[result.status] || 'pending';
         const snapshot: FormSnapshot = {
-          status: BACKEND_TO_STATUS[result.status] || 'pending',
+          status: snapshotStatus,
           notes: result.actual_result ?? result.comments ?? '',
           logs: result.logs || '',
           defectLink: result.defect_link || '',
           customLink: result.custom_link || '',
           blockerReason: result.blocker_reason || '',
           assignee: String(result.executed_by ?? runData.assigned_to ?? currentUser?.id ?? ''),
+          selectedFailureStepNumber: '',
+          failureStepActual: '',
+          selectedDefectId: '',
+          linkType: snapshotStatus === 'blocked' ? 'blocked_by' : 'found',
         };
         setExecutionStatus(snapshot.status);
         setExecutionNotes(snapshot.notes);
@@ -429,18 +455,20 @@ export function useTestCaseExecution() {
           id: row.test_case_id,
           projectSeq: row.test_case?.project_seq ?? null,
           title: row.test_case?.title || `${t('testCaseLabel')} #${row.test_case_id}`,
+          status: row.status,
         }]));
         setAllTestCases([...cases.values()]);
+        setRunCasesLoadError(false);
       } catch (error) {
         if (cancelled) return;
         console.error('Failed to load the run\'s test cases:', error);
-        setAllTestCases([]);
+        setRunCasesLoadError(true);
       }
     };
 
     void Promise.all([loadUsers(), loadRunCases()]);
     return () => { cancelled = true; };
-  }, [testRunId, runGlobalId, currentUser]);
+  }, [testRunId, runGlobalId, currentUser, runCasesAttempt, t]);
 
   // Load defects for this project / test case.
   useEffect(() => {
@@ -562,6 +590,7 @@ export function useTestCaseExecution() {
     && snapshotOf({
       status: executionStatus, notes: executionNotes, logs: executionLogs,
       defectLink, customLink, blockerReason, assignee,
+      selectedFailureStepNumber, failureStepActual, selectedDefectId, linkType,
     }) !== savedSnapshotRef.current;
   const stepsDirty = testSteps.length > 0
     && savedStepSnapshotRef.current !== null
@@ -708,11 +737,11 @@ export function useTestCaseExecution() {
     const startedAt = executionStartedAtRef.current || new Date().toISOString();
     const executionTimeSeconds = Math.max(0, computeElapsed());
     const iterationResultsPayload = hasIterations
-      ? dataset!.rows.map((row, i) => ({
-          row_index: i,
-          values: row,
-          status: STATUS_TO_BACKEND[iterationStatuses[i] || 'pending'] || 'skip',
-        }))
+      ? dataset!.rows.flatMap((row, i) => {
+          const explicit = iterationStatuses[i];
+          if (!explicit || explicit === 'pending') return [];
+          return [{ row_index: i, values: row, status: STATUS_TO_BACKEND[explicit] || 'skip' }];
+        })
       : null;
 
     // Recording a result completes the execution: stop the clock and persist the
@@ -732,8 +761,8 @@ export function useTestCaseExecution() {
       paused_at: null,
       executed_by: parseInt(assignee) || null,
       logs: executionLogs,
-      defect_link: defectLink.trim(),
-      custom_link: customLink.trim(),
+      defect_link: isFailedOrBlocked ? defectLink.trim() : null,
+      custom_link: isFailedOrBlocked ? customLink.trim() : null,
       blocker_reason: status === 'blocked' ? (blockerReason || null) : null,
     };
 
@@ -776,12 +805,15 @@ export function useTestCaseExecution() {
       setExecutionState('completed');
       setIsPaused(true);
       setPausedAt(null);
-      savedSnapshotRef.current = snapshotOf({
-        status, notes: executionNotes, logs: executionLogs,
-        defectLink, customLink, blockerReason, assignee,
-      });
-      if (hasIterations) {
-        savedIterationSnapshotRef.current = serializeIterationMap(dataset?.rows.length ?? 0, iterationStatuses);
+      if (!stepSaveFailed) {
+        savedSnapshotRef.current = snapshotOf({
+          status, notes: executionNotes, logs: executionLogs,
+          defectLink, customLink, blockerReason, assignee,
+          selectedFailureStepNumber, failureStepActual, selectedDefectId, linkType,
+        });
+        if (hasIterations) {
+          savedIterationSnapshotRef.current = serializeIterationMap(dataset?.rows.length ?? 0, iterationStatuses);
+        }
       }
       await refreshHistory();
 
@@ -809,7 +841,7 @@ export function useTestCaseExecution() {
     executionStatus, defectLink, customLink, blockerReason, requireDefectOnFailure,
     resultDefectLinks.length, computeElapsed, manualTimeAdjustment, totalPausedTime,
     hasIterations, dataset, iterationStatuses, testSteps, stepStatuses,
-    executionNotes, assignee, executionLogs, t, toast, loadResultDefectLinks, refreshHistory,
+    executionNotes, assignee, executionLogs, selectedFailureStepNumber, failureStepActual, selectedDefectId, linkType, t, toast, loadResultDefectLinks, refreshHistory,
     rebaseTimer, setExecutionStart,
   ]);
 
@@ -867,14 +899,16 @@ export function useTestCaseExecution() {
     const tcPriority = String(testCase?.priority || '').toLowerCase();
     const severity = ['low', 'medium', 'high', 'critical'].includes(tcPriority) ? tcPriority : 'medium';
     const statusLabel = executionStatus === 'blocked' ? t('blocked') : t('failed');
-    setNewDefect({
+    const draft: NewDefectDraft = {
       title: testCase?.title ? `[${statusLabel}] ${testCase.title}` : '',
       description: selectedFailureStep
         ? `${t('failingStep')} ${selectedFailureStep.step_number}: ${selectedFailureStep.action}\n\n${failureStepActual.trim() || executionNotes.trim()}`
         : executionNotes.trim(),
       severity,
       priority: 'high',
-    });
+    };
+    setNewDefect(draft);
+    defectOpenedWithRef.current = draft;
     setIsDefectDialogOpen(true);
   };
 
@@ -910,7 +944,8 @@ export function useTestCaseExecution() {
   };
 
   const handleUnlinkDefect = async (linkId: number) => {
-    if (!testResultId) return;
+    if (!testResultId || !canWrite || unlinkingDefectLinkId !== null) return;
+    setUnlinkingDefectLinkId(linkId);
     try {
       await testResultsAPI.unlinkDefect(testResultId, linkId);
       await loadResultDefectLinks(testResultId);
@@ -918,6 +953,8 @@ export function useTestCaseExecution() {
     } catch (error) {
       console.error('Failed to unlink defect:', error);
       toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToUnlinkDefect')), variant: 'destructive' });
+    } finally {
+      setUnlinkingDefectLinkId(null);
     }
   };
 
@@ -1000,6 +1037,7 @@ export function useTestCaseExecution() {
         setAvailableDefects((prev) => [createdDefect, ...prev]);
       }
       setNewDefect({ title: '', description: '', severity: 'medium', priority: 'high' });
+      defectOpenedWithRef.current = { title: '', description: '', severity: 'medium', priority: 'high' };
       setDefectTouchedFields({});
       setIsDefectDialogOpen(false);
       toast({ title: t('success'), description: t('defectReportedSuccessfully') });
@@ -1020,6 +1058,7 @@ export function useTestCaseExecution() {
       setIsDefectDialogOpen(open);
       if (!open) {
         setNewDefect({ title: '', description: '', severity: 'medium', priority: 'high' });
+        defectOpenedWithRef.current = { title: '', description: '', severity: 'medium', priority: 'high' };
         setDefectTouchedFields({});
       }
     }
@@ -1029,6 +1068,7 @@ export function useTestCaseExecution() {
     setShowUnsavedDialog(false);
     if (discard) {
       setNewDefect({ title: '', description: '', severity: 'medium', priority: 'high' });
+      defectOpenedWithRef.current = { title: '', description: '', severity: 'medium', priority: 'high' };
       setDefectTouchedFields({});
       setIsDefectDialogOpen(false);
     }
@@ -1075,6 +1115,7 @@ export function useTestCaseExecution() {
     timingWrites.current = timingWrites.current.then(async () => {
       try {
         await testResultsAPI.update(testResultId, patch);
+        setTimingSaveFailed(false);
       } catch (error) {
         console.error('Failed to persist timing:', error);
         setTimingSaveFailed(true);
@@ -1189,6 +1230,7 @@ export function useTestCaseExecution() {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!target?.isContentEditable;
+      const onInteractiveControl = !!target?.closest?.('button, [role="combobox"], [role="switch"], select');
 
       // Save works even while typing in the notes/logs fields.
       if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
@@ -1198,11 +1240,11 @@ export function useTestCaseExecution() {
       }
       if (isTyping || e.ctrlKey || e.metaKey) return;
 
-      if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); handleNextTestCase(); return; }
-      if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); handlePreviousTestCase(); return; }
+      if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); if (isRTL) handlePreviousTestCase(); else handleNextTestCase(); return; }
+      if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); if (isRTL) handleNextTestCase(); else handlePreviousTestCase(); return; }
       if (e.altKey) return;
 
-      if (!hasIterations && canWrite) {
+      if (!hasIterations && canWrite && !onInteractiveControl) {
         const k = e.key.toLowerCase();
         if (k === 'p' || k === 'f' || k === 'b' || k === 's') {
           e.preventDefault();
@@ -1212,7 +1254,28 @@ export function useTestCaseExecution() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [anyDialogOpen, isLoading, loadError, hasIterations, canWrite, handleSaveExecution, handleNextTestCase, handlePreviousTestCase]);
+  }, [anyDialogOpen, isLoading, loadError, hasIterations, canWrite, handleSaveExecution, handleNextTestCase, handlePreviousTestCase, isRTL]);
+
+  const reloadTestSteps = async () => {
+    if (!testResultId || !Number.isFinite(tcGlobalId)) return;
+    try {
+      const [steps, outcomes] = await Promise.all([
+        testCasesAPI.getSteps(tcGlobalId),
+        testResultsAPI.getStepResults(testResultId),
+      ]);
+      const loadedStatuses: Record<number, ExecutionStatus> = {};
+      for (const outcome of outcomes) {
+        loadedStatuses[outcome.step_number] = BACKEND_STEP_TO_STATUS[outcome.step_status] || 'pending';
+      }
+      setTestSteps(steps);
+      setStepStatuses(loadedStatuses);
+      savedStepSnapshotRef.current = serializeStepMap(steps, loadedStatuses);
+      setTestStepsLoadError(false);
+    } catch (stepsError) {
+      console.error('Failed to reload test steps:', stepsError);
+      setTestStepsLoadError(true);
+    }
+  };
 
   return {
     // routing / i18n
@@ -1231,7 +1294,8 @@ export function useTestCaseExecution() {
     isFailedOrBlockedStatus, selectedFailureStep,
     canWrite,
     // page data
-    isLoading, isSaving, isDirty, loadError, users, allTestCases, testCase, testSteps, testStepsLoadError,
+    isLoading, isSaving, isDirty, loadError, users, allTestCases, testCase, testSteps, testStepsLoadError, reloadTestSteps,
+    runCasesLoadError, retryRunCases: () => setRunCasesAttempt((a) => a + 1),
     testRun, executionHistory, historyLoadError,
     // iterations
     dataset, hasIterations, activeRow, activeIteration, setActiveIteration,
@@ -1264,7 +1328,7 @@ export function useTestCaseExecution() {
     defectTitleInputRef, newDefect, setNewDefect, hasUnsavedChanges,
     openDefectDialog, handleLinkExistingDefect, linkTypeLabel,
     handleUnlinkDefect, handleCorrectLinkSnapshot, handleCreateDefect,
-    updatingDefectStatusId, handleUpdateLinkedDefectStatus,
+    updatingDefectStatusId, handleUpdateLinkedDefectStatus, unlinkingDefectLinkId,
     handleDialogClose, handleUnsavedConfirm, handleDefectDialogKeyDown,
   };
 }

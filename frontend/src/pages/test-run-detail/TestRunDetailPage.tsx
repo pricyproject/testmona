@@ -179,6 +179,16 @@ function RunDetailPage() {
 
   // Inline defect linking from the table
   const [defectsCatalog, setDefectsCatalog] = useState<any[]>([]);
+  const [defectsCatalogError, setDefectsCatalogError] = useState<string | null>(null);
+  const [defectsCatalogLoading, setDefectsCatalogLoading] = useState(false);
+  const [defectsCatalogAttempt, setDefectsCatalogAttempt] = useState(0);
+  const [pollError, setPollError] = useState(false);
+  const [sectionsError, setSectionsError] = useState(false);
+  const [sectionsAttempt, setSectionsAttempt] = useState(0);
+  const [unlinkingIds, setUnlinkingIds] = useState<number[]>([]);
+  const [pendingBulkAction, setPendingBulkAction] = useState<null | { label: string; run: () => void }>(null);
+  const [pendingEditResultId, setPendingEditResultId] = useState<number | null>(null);
+  const tableContainerRef = useRef<HTMLDivElement>(null);
   const [linkDialogResultId, setLinkDialogResultId] = useState<number | null>(null);
   const [linkDefectId, setLinkDefectId] = useState('');
   const [linkType, setLinkType] = useState('found');
@@ -342,12 +352,18 @@ function RunDetailPage() {
     let cancelled = false;
     const query = defectSearch.trim();
     const handle = window.setTimeout(() => {
+      setDefectsCatalogLoading(true);
+      setDefectsCatalogError(null);
       defectsAPI.getAll(parseInt(projectId), 0, 100, query ? { search: query } : {})
         .then((data) => { if (!cancelled) setDefectsCatalog(Array.isArray(data) ? data : []); })
-        .catch((err) => { console.error('Failed to load defects catalog:', err); });
+        .catch((err) => {
+          console.error('Failed to load defects catalog:', err);
+          if (!cancelled) setDefectsCatalogError(t('failedToLoadDefects'));
+        })
+        .finally(() => { if (!cancelled) setDefectsCatalogLoading(false); });
     }, query ? 250 : 0);
     return () => { cancelled = true; window.clearTimeout(handle); };
-  }, [projectId, defectSearch]);
+  }, [projectId, defectSearch, defectsCatalogAttempt, t]);
 
   // Keep filter/search/sort/page state in the URL (shareable + survives reload)
   useEffect(() => {
@@ -437,10 +453,12 @@ function RunDetailPage() {
         setTestRun(testRunData);
         setTestResults(testResultsData);
         setError(null);
+        setPollError(false);
       } catch (err) {
         if (cancelled) return;
         console.error('Failed to load test run data:', err);
         if (initial) setError(getApiErrorMessage(err, t('failedToLoadData')));
+        else setPollError(true);
       } finally {
         inFlight = false;
         if (initial && !cancelled) setLoading(false);
@@ -504,14 +522,16 @@ function RunDetailPage() {
           
           flattenSections(sectionsData.hierarchy || []);
           setSections(allSections);
+          setSectionsError(false);
         } catch (err) {
           console.error('Failed to load sections:', err);
+          setSectionsError(true);
         }
       }
     };
 
     loadSections();
-  }, [projectId]);
+  }, [projectId, sectionsAttempt]);
 
   // Load the project's execution environments so a run can be pointed at one
   useEffect(() => {
@@ -627,6 +647,11 @@ function RunDetailPage() {
     return labels[normalizedStatus] || status.replace(/[-_]/g, ' ');
   };
 
+  const formatPriorityLabel = (priority?: string | null) => {
+    const key = String(priority || 'medium').toLowerCase();
+    return ['low', 'medium', 'high', 'critical', 'urgent'].includes(key) ? t(key) : (priority || t('medium'));
+  };
+
   const getPriorityBadge = (priority: string) => {
     const variants: Record<string, string> = {
       low: 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400',
@@ -720,18 +745,21 @@ function RunDetailPage() {
         const dir = sortDir === 'asc' ? 1 : -1;
         switch (sortColumn) {
           case 'testCase':
-            return dir * (a.test_case?.title || '').localeCompare(b.test_case?.title || '');
+            return dir * (a.test_case?.title || '').localeCompare(b.test_case?.title || '', language);
           case 'section':
-            return dir * (a.test_case?.section?.name || '').localeCompare(b.test_case?.section?.name || '');
+            return dir * (a.test_case?.section?.name || '').localeCompare(b.test_case?.section?.name || '', language);
           case 'priority': {
             const pa = PRIORITY_ORDER[a.test_case?.priority || 'medium'] ?? 1;
             const pb = PRIORITY_ORDER[b.test_case?.priority || 'medium'] ?? 1;
             return dir * (pa - pb);
           }
-          case 'status':
-            return dir * (a.status || '').localeCompare(b.status || '');
+          case 'status': {
+            const STATUS_ORDER = ['not_started', 'pass', 'fail', 'block', 'skip'];
+            const rank = (s?: string | null) => { const i = STATUS_ORDER.indexOf(normalizeResultStatus(s)); return i === -1 ? STATUS_ORDER.length : i; };
+            return dir * (rank(a.status) - rank(b.status));
+          }
           case 'executedBy':
-            return dir * getResultExecutorName(a).localeCompare(getResultExecutorName(b));
+            return dir * getResultExecutorName(a).localeCompare(getResultExecutorName(b), language);
           case 'executedAt':
             return dir * (new Date(a.executed_at || 0).getTime() - new Date(b.executed_at || 0).getTime());
           case 'duration':
@@ -755,11 +783,11 @@ function RunDetailPage() {
     if (!loading && page !== currentPage) setPage(currentPage);
   }, [loading, page, currentPage]);
 
-  // How much of the *current filter* is selected — drives the header checkbox.
-  const selectedFilteredCount = useMemo(() => {
+  // How much of the *current page* is selected — drives the header checkbox.
+  const selectedPageCount = useMemo(() => {
     const selected = new Set(selectedTestCasesForRemoval);
-    return filteredResults.reduce((count, r) => (selected.has(r.id) ? count + 1 : count), 0);
-  }, [filteredResults, selectedTestCasesForRemoval]);
+    return pagedResults.reduce((count, r) => (selected.has(r.id) ? count + 1 : count), 0);
+  }, [pagedResults, selectedTestCasesForRemoval]);
 
   const statusCounts = testResults.reduce((acc: any, result) => {
     const normalizedStatus = normalizeRunStatus(result.status) || 'not_started';
@@ -776,8 +804,9 @@ function RunDetailPage() {
   const unlinkedFailureCount = testResults.filter(isUnlinkedFailure).length;
   const retestCount = testResults.filter((r) => r.retest_needed).length;
   const flakyCount = testResults.filter((r) => getFlakiness(r)?.flaky).length;
-  const passRate = totalTests > 0 ? Math.round((passedTests / totalTests) * 100) : 0;
-  const totalExecutionSeconds = testResults.reduce((total, result) => total + (Number(result.execution_time) || 0), 0);
+  const executedTests = passedTests + failedTests + blockedTests + skippedTests;
+  const passRate = executedTests > 0 ? Math.round((passedTests / executedTests) * 100) : 0;
+  const totalExecutionSeconds = testResults.reduce((total, result) => total + (normalizeResultStatus(result.status) === 'not_started' ? 0 : (Number(result.execution_time) || 0)), 0);
   const timedCompletedResults = testResults.filter((result) => isResultComplete(result.status) && result.execution_time != null);
   const averageExecutionSeconds = timedCompletedResults.length
     ? Math.round(timedCompletedResults.reduce((total, result) => total + Number(result.execution_time), 0) / timedCompletedResults.length)
@@ -788,10 +817,10 @@ function RunDetailPage() {
   );
   const runDescription = testRun?.description?.trim() || t('noDescriptionProvided');
   const formattedCreatedDate = testRun?.created_at
-    ? new Date(testRun.created_at).toLocaleDateString(language)
+    ? formatDateTime(testRun.created_at)
     : t('notAvailableShort');
   const formattedUpdatedDate = testRun?.updated_at
-    ? new Date(testRun.updated_at).toLocaleDateString(language)
+    ? formatDateTime(testRun.updated_at)
     : t('notAvailableShort');
   const formattedRunStatus = testRun?.status
     ? formatStatusLabel(testRun.status)
@@ -912,17 +941,10 @@ function RunDetailPage() {
   // Handle chart clicks for filtering
   const handleChartClick = (filterData: any) => {
     if (filterData.type === 'status') {
-      // Map chart labels to backend status values
-      const statusMap: Record<string, string> = {
-        'passed': 'pass',
-        'failed': 'fail',
-        'blocked': 'block',
-        'skipped': 'skip',
-        'not tested': 'not_started',
-      };
-      
-      const normalizedStatus = filterData.value.toLowerCase();
-      const mappedStatus = statusMap[normalizedStatus] || normalizedStatus;
+      // Pie slices carry their stable status key (`key`/`status` on the datum,
+      // surfaced by recharts as `payload`); never map the localized label.
+      const rawValue = filterData.payload?.key ?? filterData.payload?.status ?? filterData.key ?? filterData.status ?? filterData.value;
+      const mappedStatus = normalizeResultStatus(typeof rawValue === 'string' ? rawValue : '');
       setFilter(mappedStatus);
     } else if (filterData.type === 'section' && filterData.value) {
       // Toggle the table's section facet so a second click clears it
@@ -952,6 +974,25 @@ function RunDetailPage() {
   const handleEdit = (resultId: number, field: string, value: any) => {
     setEditingResult(resultId);
     setEditValues(prev => ({ ...prev, [resultId]: { ...prev[resultId], [field]: value } }));
+  };
+
+  const isEditingRowDirty = (rowId: number) => {
+    const pending = editValues[rowId];
+    if (!pending) return false;
+    const base = testResults.find((r) => r.id === rowId);
+    if (!base) return false;
+    return Object.entries(pending).some(([field, value]) => {
+      const original = field === 'executed_by' ? (base.executed_by?.toString() ?? 'unassigned') : (base as any)[field];
+      return String(value ?? '') !== String(original ?? '');
+    });
+  };
+
+  const requestStartEdit = (resultId: number) => {
+    if (editingResult !== null && editingResult !== resultId && isEditingRowDirty(editingResult)) {
+      setPendingEditResultId(resultId);
+      return;
+    }
+    setEditingResult(resultId);
   };
 
   const handleSave = async (resultId: number) => {
@@ -1005,7 +1046,14 @@ function RunDetailPage() {
       normalizeResultStatus(result.status) === normalizeResultStatus(status)) return;
     setSavingResultId(result.id);
     try {
-      const updated = await testResultsAPI.update(Number(result.id), { status });
+      const normalizedNewStatus = normalizeResultStatus(status);
+      const payload: Record<string, unknown> = { status, retest_needed: false };
+      if (normalizedNewStatus === 'not_started') {
+        payload.execution_time = null;
+      } else if (currentUser?.id != null) {
+        payload.executed_by = currentUser.id;
+      }
+      const updated = await testResultsAPI.update(Number(result.id), payload);
       await commitResults(testResults.map((item) => (item.id === result.id ? { ...item, ...updated } : item)));
     } catch (err) {
       console.error('Failed to update status:', err);
@@ -1107,6 +1155,8 @@ function RunDetailPage() {
   };
 
   const handleUnlinkDefect = async (result: any, linkId: number) => {
+    if (!canWrite || unlinkingIds.includes(linkId)) return;
+    setUnlinkingIds((prev) => [...prev, linkId]);
     try {
       await testResultsAPI.unlinkDefect(result.id, linkId);
       await refreshResultLinks(result.id);
@@ -1114,6 +1164,8 @@ function RunDetailPage() {
     } catch (err) {
       console.error('Failed to unlink defect:', err);
       toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToUnlinkDefect')), variant: 'destructive' });
+    } finally {
+      setUnlinkingIds((prev) => prev.filter((id) => id !== linkId));
     }
   };
 
@@ -1350,7 +1402,7 @@ function RunDetailPage() {
   };
 
   const handleAssignRun = async (value: string) => {
-    if (!runGlobalId) return;
+    if (!canWrite || isAssigningRun || !runGlobalId) return;
 
     const nextAssigneeId = value === 'unassigned' ? null : parseInt(value, 10);
     const normalizedId = Number.isInteger(nextAssigneeId) ? nextAssigneeId : null;
@@ -1376,7 +1428,7 @@ function RunDetailPage() {
   };
 
   const handleSetEnvironment = async (value: string) => {
-    if (!runGlobalId) return;
+    if (!canWrite || isSettingEnvironment || !runGlobalId) return;
 
     const nextEnvironmentId = value === 'none' ? null : parseInt(value, 10);
     const normalizedId = Number.isInteger(nextEnvironmentId) ? nextEnvironmentId : null;
@@ -1452,7 +1504,7 @@ function RunDetailPage() {
             {t('backToTestRuns')}
           </Button>
         </div>
-        <div className="animate-pulse">
+        <div className="animate-pulse" role="status" aria-label={t('loading')}>
           <div className="h-8 bg-gray-200 rounded w-1/3 mb-4"></div>
           <div className="h-4 bg-gray-200 rounded w-1/2 mb-8"></div>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -1494,6 +1546,12 @@ function RunDetailPage() {
 
   return (
     <div className="space-y-6">
+      {pollError && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+          <span>{t('failedToLoadData')}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => setLoadAttempt((a) => a + 1)}>{t('retry')}</Button>
+        </div>
+      )}
       {/* Header */}
       <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-linear-to-br from-white via-cyan-50 to-slate-100 p-5 text-slate-950 shadow-xl shadow-slate-200/70 dark:border-slate-800 dark:from-slate-950 dark:via-slate-900 dark:to-blue-950 dark:text-white dark:shadow-black/30 sm:p-6">
         <div className="pointer-events-none absolute -top-24 h-56 w-56 rounded-full bg-cyan-300/40 blur-3xl dark:bg-cyan-400/20 ltr:right-10 rtl:left-10" />
@@ -1609,7 +1667,8 @@ function RunDetailPage() {
                   <Select
                     value={testRun.assigned_to ? String(testRun.assigned_to) : 'unassigned'}
                     onValueChange={handleAssignRun}
-                    disabled={isAssigningRun}
+                    disabled={!canWrite || isAssigningRun}
+                    aria-label={t('assignedToLabel')}
                   >
                     <SelectTrigger className="h-7 w-[170px] border-0 bg-transparent px-1 py-0 text-xs font-semibold shadow-none focus:ring-0 sm:text-sm">
                       <SelectValue />
@@ -1635,7 +1694,8 @@ function RunDetailPage() {
                   <Select
                     value={testRun.environment_id ? String(testRun.environment_id) : 'none'}
                     onValueChange={handleSetEnvironment}
-                    disabled={isSettingEnvironment}
+                    disabled={!canWrite || isSettingEnvironment}
+                    aria-label={t('environmentLabel')}
                   >
                     <SelectTrigger className="h-7 w-[170px] border-0 bg-transparent px-1 py-0 text-xs font-semibold shadow-none focus:ring-0 sm:text-sm">
                       <SelectValue placeholder={t('selectTestEnvironment')} />
@@ -1970,13 +2030,14 @@ function RunDetailPage() {
                 <Input
                   value={resultSearchQuery}
                   onChange={(event) => setResultSearchQuery(event.target.value)}
+                  aria-label={t('searchTestResultsPlaceholder')}
                   placeholder={t('searchTestResultsPlaceholder')}
                   className={isRTL ? 'pr-9' : 'pl-9'}
                 />
               </div>
               <div className="flex gap-2">
                 <Select value={filter} onValueChange={setFilter}>
-                  <SelectTrigger className="flex-1">
+                  <SelectTrigger className="flex-1" aria-label={t('status')}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -2029,7 +2090,7 @@ function RunDetailPage() {
           <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
             <Filter className="h-4 w-4 text-slate-400" />
             <Select value={sectionFilter} onValueChange={setSectionFilter}>
-              <SelectTrigger className="h-8 w-auto min-w-[140px] text-xs"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="h-8 w-auto min-w-[140px] text-xs" aria-label={t('section')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('allSections')}</SelectItem>
                 {sectionOptions.map(([key, name]) => (
@@ -2040,7 +2101,7 @@ function RunDetailPage() {
               </SelectContent>
             </Select>
             <Select value={priorityFilter} onValueChange={setPriorityFilter}>
-              <SelectTrigger className="h-8 w-auto min-w-[120px] text-xs"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="h-8 w-auto min-w-[120px] text-xs" aria-label={t('priority')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('allPriorities')}</SelectItem>
                 <SelectItem value="critical">{t('critical')}</SelectItem>
@@ -2050,7 +2111,7 @@ function RunDetailPage() {
               </SelectContent>
             </Select>
             <Select value={assigneeFilter} onValueChange={setAssigneeFilter}>
-              <SelectTrigger className="h-8 w-auto min-w-[140px] text-xs"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="h-8 w-auto min-w-[140px] text-xs" aria-label={t('executedBy')}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t('allAssignees')}</SelectItem>
                 {assigneeOptions.hasUnassigned && <SelectItem value="unassigned">{t('unassigned')}</SelectItem>}
@@ -2095,7 +2156,7 @@ function RunDetailPage() {
                     ['pass', t('passed')], ['fail', t('failed')], ['block', t('blocked')],
                     ['skip', t('skipped')], ['not_started', t('notStarted')],
                   ] as [string, string][]).map(([val, label]) => (
-                    <DropdownMenuItem key={val} onClick={() => bulkUpdateStatus(val)}>{label}</DropdownMenuItem>
+                    <DropdownMenuItem key={val} onClick={() => setPendingBulkAction({ label: t('bulkSetStatus'), run: () => bulkUpdateStatus(val) })}>{label}</DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -2107,16 +2168,16 @@ function RunDetailPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent className="max-h-64 overflow-y-auto">
-                  <DropdownMenuItem onClick={() => bulkAssign('')}>{t('unassigned')}</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setPendingBulkAction({ label: t('bulkAssign'), run: () => bulkAssign('') })}>{t('unassigned')}</DropdownMenuItem>
                   <DropdownMenuSeparator />
                   {users.map((u) => (
-                    <DropdownMenuItem key={u.id} onClick={() => bulkAssign(String(u.id))}>
+                    <DropdownMenuItem key={u.id} onClick={() => setPendingBulkAction({ label: t('bulkAssign'), run: () => bulkAssign(String(u.id)) })}>
                       {u.full_name || u.username}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button variant="outline" size="sm" className="h-8 gap-1.5" disabled={bulkBusy} onClick={bulkMarkRetest}>
+              <Button variant="outline" size="sm" className="h-8 gap-1.5" disabled={bulkBusy} onClick={() => setPendingBulkAction({ label: t('bulkMarkRetest'), run: bulkMarkRetest })}>
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t('bulkMarkRetest')}
               </Button>
@@ -2172,7 +2233,7 @@ function RunDetailPage() {
               </Button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" ref={tableContainerRef} tabIndex={-1}>
               <Table>
                 <TableHeader className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900">
                   <TableRow className="border-slate-200 dark:border-slate-800">
@@ -2180,16 +2241,19 @@ function RunDetailPage() {
                     <TableHead className="w-12">
                       <Checkbox
                         checked={
-                          filteredResults.length > 0 && selectedFilteredCount === filteredResults.length
+                          pagedResults.length > 0 && selectedPageCount === pagedResults.length
                             ? true
-                            : selectedFilteredCount > 0
+                            : selectedPageCount > 0
                               ? 'indeterminate'
                               : false
                         }
                         onCheckedChange={(checked) => {
-                          setSelectedTestCasesForRemoval(checked ? filteredResults.map(r => r.id) : []);
+                          const pageIds = pagedResults.map(r => r.id);
+                          setSelectedTestCasesForRemoval((prev) => checked
+                            ? Array.from(new Set([...prev, ...pageIds]))
+                            : prev.filter((id) => !pageIds.includes(id)));
                         }}
-                        aria-label={t('selectAllVisibleResults')}
+                        aria-label={t('selectAllOnPage')}
                       />
                     </TableHead>
                     )}
@@ -2202,7 +2266,7 @@ function RunDetailPage() {
                           : <ChevronDown className="h-3 w-3 shrink-0" />;
                       };
                       const SortHead = ({ col, className, children }: { col: string; className?: string; children: React.ReactNode }) => (
-                        <TableHead className={`select-none ${className || ''}`}>
+                        <TableHead className={`select-none ${className || ''}`} aria-sort={sortColumn === col ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}>
                           <button
                             type="button"
                             onClick={() => handleSort(col)}
@@ -2267,7 +2331,7 @@ function RunDetailPage() {
                             </Button>
                             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                               <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                {result.test_case_id ? `TC-${result.test_case?.project_seq ?? result.test_case_id}` : 'N/A'}
+                                {result.test_case_id ? `TC-${result.test_case?.project_seq ?? result.test_case_id}` : '-'}
                               </span>
                               {result.test_case?.test_type && <span>{result.test_case.test_type}</span>}
                               {result.retest_needed && (
@@ -2298,7 +2362,7 @@ function RunDetailPage() {
                         {isVisible('priority') && (
                           <TableCell className="align-top">
                             <Badge className={getPriorityBadge(result.test_case?.priority || 'medium')}>
-                              {result.test_case?.priority || 'medium'}
+                              {formatPriorityLabel(result.test_case?.priority)}
                             </Badge>
                           </TableCell>
                         )}
@@ -2379,9 +2443,10 @@ function RunDetailPage() {
                                     <button
                                       type="button"
                                       onClick={() => handleUnlinkDefect(result, link.id)}
+                                      disabled={unlinkingIds.includes(link.id)}
                                       title={t('unlinkDefect')}
                                       aria-label={`${t('unlinkDefect')} ${link.defect?.defect_id || ''}`}
-                                      className="rounded text-slate-400 hover:text-red-500 focus-visible:text-red-500 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-red-400"
+                                      className="-m-1 rounded p-2 text-slate-400 hover:text-red-500 focus-visible:text-red-500 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-red-400 disabled:opacity-50"
                                     >
                                       <Unlink className="h-3 w-3" />
                                     </button>
@@ -2492,12 +2557,12 @@ function RunDetailPage() {
                                     : <Save className="h-4 w-4 mr-1" />}
                                   {t('save')}
                                 </Button>
-                                <Button size="sm" variant="ghost" onClick={() => handleCancel(result.id)} disabled={isSaving}>
+                                <Button size="sm" variant="ghost" onClick={() => handleCancel(result.id)} disabled={isSaving} aria-label={t('cancel')}>
                                   <X className="h-4 w-4" />
                                 </Button>
                               </>
                             ) : (
-                              <Button size="sm" variant="ghost" onClick={() => setEditingResult(result.id)}>
+                              <Button size="sm" variant="ghost" onClick={() => requestStartEdit(result.id)}>
                                 <Edit className="h-4 w-4 mr-1" />
                                 {t('edit')}
                               </Button>
@@ -2528,12 +2593,12 @@ function RunDetailPage() {
                   size="sm"
                   className="h-8 gap-1"
                   disabled={currentPage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => { setPage((p) => Math.max(1, p - 1)); requestAnimationFrame(() => tableContainerRef.current?.focus()); }}
                 >
                   <ChevronLeft className={`h-4 w-4 ${isRTL ? 'rotate-180' : ''}`} />
                   {t('previous')}
                 </Button>
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300" aria-current="page">
                   {t('pageOf', { current: currentPage, total: totalPages })}
                 </span>
                 <Button
@@ -2541,7 +2606,7 @@ function RunDetailPage() {
                   size="sm"
                   className="h-8 gap-1"
                   disabled={currentPage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => { setPage((p) => Math.min(totalPages, p + 1)); requestAnimationFrame(() => tableContainerRef.current?.focus()); }}
                 >
                   {t('next')}
                   <ChevronRight className={`h-4 w-4 ${isRTL ? 'rotate-180' : ''}`} />
@@ -2608,7 +2673,7 @@ function RunDetailPage() {
               if (b === NO_SECTION) return -1;
               const nameA = sectionNames.get(parseInt(a, 10)) || '';
               const nameB = sectionNames.get(parseInt(b, 10)) || '';
-              return nameA.localeCompare(nameB);
+              return nameA.localeCompare(nameB, language);
             });
 
             const filteredIds = filteredTestCases.map((tc) => tc.id);
@@ -2679,6 +2744,13 @@ function RunDetailPage() {
                     </Button>
                   </div>
                 </div>
+
+                {sectionsError && (
+                  <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                    <span>{t('failedToLoadSections')}</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => setSectionsAttempt((a) => a + 1)}>{t('retry')}</Button>
+                  </div>
+                )}
 
                 {/* Test cases, grouped by section */}
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto rounded-md border border-slate-200 p-2 dark:border-slate-800">
@@ -2778,7 +2850,7 @@ function RunDetailPage() {
                                       </div>
                                     </div>
                                     <Badge className={`${getPriorityBadge(testCase.priority || 'medium')} shrink-0 text-xs`}>
-                                      {testCase.priority || 'medium'}
+                                      {formatPriorityLabel(testCase.priority)}
                                     </Badge>
                                   </label>
                                 );
@@ -2870,6 +2942,13 @@ function RunDetailPage() {
                 defects={defectsCatalog}
                 onSearchChange={setDefectSearch}
               />
+              {defectsCatalogLoading && <p className="text-xs text-slate-500">{t('loading')}</p>}
+              {defectsCatalogError && (
+                <div role="alert" className="flex items-center gap-2 text-xs text-red-600">
+                  <span>{defectsCatalogError}</span>
+                  <Button type="button" variant="outline" size="sm" className="h-6 px-2" onClick={() => setDefectsCatalogAttempt((a) => a + 1)}>{t('retry')}</Button>
+                </div>
+              )}
             </div>
             <div className="min-w-0 space-y-1.5">
               <label className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -3021,6 +3100,40 @@ function RunDetailPage() {
           />
         </div>
       )}
+
+      <Dialog open={pendingBulkAction !== null} onOpenChange={(open) => { if (!open) setPendingBulkAction(null); }}>
+        <DialogContent isRTL={isRTL} className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>{pendingBulkAction?.label}</DialogTitle>
+            <DialogDescription>
+              {t('areYouSure')} {t('selectedResultsCount', { count: selectedTestCasesForRemoval.length })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={bulkBusy} onClick={() => setPendingBulkAction(null)}>{t('cancel')}</Button>
+            <Button disabled={bulkBusy} onClick={() => { const action = pendingBulkAction; setPendingBulkAction(null); action?.run(); }}>{t('confirm')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pendingEditResultId !== null} onOpenChange={(open) => { if (!open) setPendingEditResultId(null); }}>
+        <DialogContent isRTL={isRTL} className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>{t('unsavedChangesTitle')}</DialogTitle>
+            <DialogDescription>{t('unsavedChangesMessage')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingEditResultId(null)}>{t('keepEditingModal')}</Button>
+            <Button onClick={() => {
+              setPendingEditResultId(null);
+              if (pendingEditResultId !== null) {
+                setEditValues((prev) => { const next = { ...prev }; if (editingResult !== null) delete next[editingResult]; return next; });
+                setEditingResult(pendingEditResultId);
+              }
+            }}>{t('discardChangesModal')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Removing results discards recorded outcomes, so it asks first. */}
       <Dialog open={isRemoveDialogOpen} onOpenChange={(open) => { if (!open && !isRemovingResults) setIsRemoveDialogOpen(false); }}>

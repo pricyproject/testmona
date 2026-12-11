@@ -15,7 +15,7 @@ export function ExecutionHeader() {
     executionStatus, allTestCases, currentIndex,
     hasNext, hasPrevious,
     handleNextTestCase, handlePreviousTestCase, handleEditTestCase,
-    openTestCase, backToTestRun,
+    openTestCase, backToTestRun, canWrite, runCasesLoadError, retryRunCases,
   } = useExecution();
 
   const statusOption = getStatusOption(executionStatus);
@@ -24,6 +24,17 @@ export function ExecutionHeader() {
   const progressLabel = allTestCases.length > 0 && currentIndex >= 0
     ? t('testCaseProgress', { current: currentIndex + 1, total: allTestCases.length })
     : t('loadingTestCases');
+  const completedCount = allTestCases.filter((tc) => !['pending', 'not_started', '', null, undefined].includes(String(tc.status || '').toLowerCase())).length;
+  const completedPercent = allTestCases.length > 0 ? Math.round((completedCount / allTestCases.length) * 100) : 0;
+  const dotClass = (status?: string) => {
+    switch (String(status || '').toLowerCase()) {
+      case 'pass': case 'passed': return 'bg-emerald-500';
+      case 'fail': case 'failed': return 'bg-red-500';
+      case 'block': case 'blocked': return 'bg-amber-500';
+      case 'skip': case 'skipped': return 'bg-slate-400';
+      default: return 'bg-slate-200 dark:bg-slate-700';
+    }
+  };
 
   return (
     <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-linear-to-br from-white via-cyan-50 to-slate-100 p-5 text-slate-950 shadow-xl shadow-slate-200/70 dark:border-slate-800 dark:from-slate-950 dark:via-slate-900 dark:to-blue-950 dark:text-white dark:shadow-black/30 sm:p-6">
@@ -78,27 +89,26 @@ export function ExecutionHeader() {
               </div>
             </div>
 
-            {allTestCases.length > 0 && (
+            {runCasesLoadError ? (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-red-600 dark:text-red-400">
+                <span>{t('failedToLoadData')}</span>
+                <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={retryRunCases}>{t('retry')}</Button>
+              </div>
+            ) : allTestCases.length > 0 && (
               DOT_LIMIT >= allTestCases.length ? (
-                <div className="flex items-center gap-1.5" aria-hidden="true">
-                  {allTestCases.map((_, index) => (
+                <div className="flex items-center gap-1.5" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={completedPercent}>
+                  {allTestCases.map((tc, index) => (
                     <div
-                      key={index}
-                      className={`h-1.5 rounded-full transition-all duration-200 ${
-                        index === currentIndex
-                          ? 'w-6 bg-indigo-500'
-                          : index < currentIndex
-                          ? 'w-1.5 bg-emerald-500'
-                          : 'w-1.5 bg-slate-200 dark:bg-slate-700'
-                      }`}
+                      key={tc.id ?? index}
+                      className={`h-1.5 rounded-full transition-all duration-200 ${index === currentIndex ? 'w-6 bg-indigo-500' : `w-1.5 ${dotClass(tc.status)}`}`}
                     />
                   ))}
                 </div>
               ) : (
-                <div className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700" aria-hidden="true">
+                <div className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={completedPercent}>
                   <div
                     className="h-full rounded-full bg-indigo-500 transition-all duration-200"
-                    style={{ width: `${Math.round(((currentIndex + 1) / allTestCases.length) * 100)}%` }}
+                    style={{ width: `${completedPercent}%` }}
                   />
                 </div>
               )
@@ -107,18 +117,20 @@ export function ExecutionHeader() {
         </div>
 
         <div className="grid w-full shrink-0 gap-2 sm:grid-cols-3 xl:w-auto">
-          <Button variant="outline" size="sm" onClick={handlePreviousTestCase} disabled={!hasPrevious} className="h-9 justify-center" title="Alt + ←">
+          <Button variant="outline" size="sm" onClick={handlePreviousTestCase} disabled={!hasPrevious} className="h-9 justify-center" title={`Alt + ${isRTL ? '→' : '←'}`}>
             <ChevronLeft className={`h-4 w-4 ${isRTL ? 'ml-1.5 rotate-180' : 'mr-1.5'}`} />
             {t('previous')}
           </Button>
-          <Button variant="outline" size="sm" onClick={handleNextTestCase} disabled={!hasNext} className="h-9 justify-center" title="Alt + →">
+          <Button variant="outline" size="sm" onClick={handleNextTestCase} disabled={!hasNext} className="h-9 justify-center" title={`Alt + ${isRTL ? '←' : '→'}`}>
             {t('next')}
             <ChevronRight className={`h-4 w-4 ${isRTL ? 'mr-1.5 rotate-180' : 'ml-1.5'}`} />
           </Button>
-          <Button variant="outline" size="sm" onClick={handleEditTestCase} className="h-9 justify-center">
-            <Edit className={`h-4 w-4 ${isRTL ? 'ml-1.5' : 'mr-1.5'}`} />
-            {t('edit')}
-          </Button>
+          {canWrite && (
+            <Button variant="outline" size="sm" onClick={handleEditTestCase} className="h-9 justify-center">
+              <Edit className={`h-4 w-4 ${isRTL ? 'ml-1.5' : 'mr-1.5'}`} />
+              {t('edit')}
+            </Button>
+          )}
         </div>
       </div>
     </div>

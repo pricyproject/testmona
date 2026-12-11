@@ -80,8 +80,16 @@ def _validate_test_run_scope(
     test_plan_id: Optional[int],
     milestone_id: Optional[int],
     environment_id: Optional[int] = None,
+    schedule_id: Optional[int] = None,
 ) -> None:
     """Ensure optional test-run links belong to the same project."""
+    if schedule_id is not None:
+        schedule = db.query(models.TestSchedule).filter(models.TestSchedule.id == schedule_id).first()
+        if schedule is None:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        if schedule.project_id != project_id:
+            raise HTTPException(status_code=400, detail="Schedule does not belong to this project")
+
     linked_plan = None
     if test_plan_id is not None:
         linked_plan = db.query(models.TestPlan).filter(models.TestPlan.id == test_plan_id).first()
@@ -243,7 +251,9 @@ def _validate_test_run_assignee(db: Session, user_id: Optional[int], project_id:
     assignee = db.query(User).filter(User.id == user_id, User.is_active == True).first()
     if not assignee:
         raise HTTPException(status_code=404, detail="Assignee not found")
-    if not rbac.has_permission(assignee, "read", project_id, db):
+    # An assignee/executor must be able to act on the run, not merely view it:
+    # a read-only viewer assignment could never execute a result.
+    if not rbac.has_permission(assignee, "execute", project_id, db):
         raise HTTPException(status_code=400, detail="Assignee does not have access to this project")
     return assignee
 
@@ -283,8 +293,8 @@ def _notify_milestone_owner(db: Session, test_run: TestRun, completed_by: User, 
         if not milestone or not milestone.owner_id:
             return
 
-        owner = db.query(models.User).filter(models.User.id == milestone.owner_id).first()
-        if not owner:
+        owner = db.query(models.User).filter(models.User.id == milestone.owner_id, models.User.is_active == True).first()
+        if not owner or not rbac.has_permission(owner, "read", test_run.project_id, db):
             return
 
         actor_name = notification_engine.actor_display_name(completed_by)

@@ -459,17 +459,22 @@ class TestCaseWithRelations(TestCaseBase):
 
 
 class TestRunBase(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
     # environment: Optional[str] = None  # Temporarily disabled
     status: str = "pending"
-    test_plan_id: Optional[int] = None
-    milestone_id: Optional[int] = None
-    schedule_id: Optional[int] = None
-    environment_id: Optional[int] = None
-    assigned_to: Optional[int] = None
+    test_plan_id: Optional[int] = Field(None, ge=1)
+    milestone_id: Optional[int] = Field(None, ge=1)
+    schedule_id: Optional[int] = Field(None, ge=1)
+    environment_id: Optional[int] = Field(None, ge=1)
+    assigned_to: Optional[int] = Field(None, ge=1)
     priority: Optional[str] = "medium"
-    estimated_duration: Optional[int] = None
+    estimated_duration: Optional[int] = Field(None, ge=0)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
 
     @field_validator("status")
     @classmethod
@@ -492,7 +497,7 @@ class TestRunBase(BaseModel):
 
 
 class TestRunCreate(TestRunBase):
-    project_id: int
+    project_id: int = Field(..., ge=1)
     # Optional execution scope to snapshot atomically with the run. When given,
     # the API seeds one not-started result per case, so a run started from a
     # plan carries the plan's requirement-linked cases from the first moment.
@@ -509,19 +514,47 @@ class TestRunCreate(TestRunBase):
 
 
 class TestRunUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
     # environment: Optional[str] = None  # Temporarily disabled
     status: Optional[str] = None
-    test_plan_id: Optional[int] = None
-    milestone_id: Optional[int] = None
-    schedule_id: Optional[int] = None
-    environment_id: Optional[int] = None
-    assigned_to: Optional[int] = None
+    test_plan_id: Optional[int] = Field(None, ge=1)
+    milestone_id: Optional[int] = Field(None, ge=1)
+    schedule_id: Optional[int] = Field(None, ge=1)
+    environment_id: Optional[int] = Field(None, ge=1)
+    assigned_to: Optional[int] = Field(None, ge=1)
     priority: Optional[str] = None
-    estimated_duration: Optional[int] = None
+    estimated_duration: Optional[int] = Field(None, ge=0)
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, v: Optional[str]) -> Optional[str]:
+        return TestRunBase.validate_status(v) if v is not None else v
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, v: Optional[str]) -> Optional[str]:
+        return TestRunBase.validate_priority(v)
+
+    @model_validator(mode="after")
+    def validate_completed_after_started(self) -> "TestRunUpdate":
+        if self.started_at is not None and self.completed_at is not None:
+            started = self.started_at if self.started_at.tzinfo else self.started_at.replace(tzinfo=None)
+            completed = self.completed_at if self.completed_at.tzinfo else self.completed_at.replace(tzinfo=None)
+            # Normalize aware/naive mixes by comparing wall-clock when only one is aware.
+            if (started.tzinfo is None) != (completed.tzinfo is None):
+                started = started.replace(tzinfo=None)
+                completed = completed.replace(tzinfo=None)
+            if completed < started:
+                raise ValueError("completed_at must not be before started_at")
+        return self
 
 
 class TestRunAssign(BaseModel):
@@ -561,16 +594,33 @@ class TestRun(TestRunBase):
 
 class MatrixRunCreate(BaseModel):
     """Create one test run per environment, all seeded with the same cases."""
-    project_id: int
+    project_id: int = Field(..., ge=1)
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
-    environment_ids: List[int] = Field(..., min_length=1)
-    test_case_ids: List[int] = Field(..., min_length=1)
-    test_plan_id: Optional[int] = None
-    milestone_id: Optional[int] = None
-    assigned_to: Optional[int] = None
+    environment_ids: List[int] = Field(..., min_length=1, max_length=5000)
+    test_case_ids: List[int] = Field(..., min_length=1, max_length=5000)
+    test_plan_id: Optional[int] = Field(None, ge=1)
+    milestone_id: Optional[int] = Field(None, ge=1)
+    assigned_to: Optional[int] = Field(None, ge=1)
     priority: Optional[str] = "medium"
-    estimated_duration: Optional[int] = None
+    estimated_duration: Optional[int] = Field(None, ge=0)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, v: object) -> object:
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("environment_ids", "test_case_ids")
+    @classmethod
+    def validate_positive_ids(cls, v: List[int]) -> List[int]:
+        if any(item <= 0 for item in v):
+            raise ValueError("IDs must contain positive integers")
+        return v
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, v: Optional[str]) -> Optional[str]:
+        return TestRunBase.validate_priority(v)
 
 
 class MatrixRunEnvironmentColumn(BaseModel):

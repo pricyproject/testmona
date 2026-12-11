@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -41,18 +41,31 @@ export function MatrixRunDetail() {
 
   const [matrixRun, setMatrixRun] = useState<MatrixRunDetailType | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState(false);
+  const matrixRunRef = useRef<MatrixRunDetailType | null>(null);
 
-  const loadMatrixRun = useCallback(async () => {
-    if (!currentProjectId || !matrixRunId) return;
+  const loadMatrixRun = useCallback(async (preserveData = false) => {
+    const parsedId = matrixRunId ? parseInt(matrixRunId, 10) : NaN;
+    if (!currentProjectId || !Number.isFinite(parsedId)) {
+      if (!matrixRunRef.current) { setLoadError(t('failedToLoadData')); setIsLoading(false); }
+      return;
+    }
+    if (!matrixRunRef.current) setIsLoading(true); else setIsRefreshing(true);
     try {
+      setRefreshError(false);
+      const data = await matrixRunsAPI.getBySeq(currentProjectId, parsedId);
+      matrixRunRef.current = data;
+      setMatrixRun(data);
       setLoadError(null);
-      setMatrixRun(await matrixRunsAPI.getBySeq(currentProjectId, parseInt(matrixRunId)));
     } catch (err) {
       console.error('Failed to load matrix run:', err);
-      setLoadError(t('matrixRunNotFound'));
+      if (matrixRunRef.current) setRefreshError(true);
+      else setLoadError(t('failedToLoadData'));
     } finally {
       setIsLoading(false);
+      setIsRefreshing(false);
     }
   }, [currentProjectId, matrixRunId, t]);
 
@@ -62,7 +75,7 @@ export function MatrixRunDetail() {
 
   if (isLoading) {
     return (
-      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400" dir={isRTL ? 'rtl' : 'ltr'}>
+      <div role="status" className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400" dir={isRTL ? 'rtl' : 'ltr'}>
         <Loader2 className="h-8 w-8 animate-spin" />
         <p className="text-sm">{t('loading')}</p>
       </div>
@@ -127,11 +140,18 @@ export function MatrixRunDetail() {
             {t('matrixProgressBadge', { percent: matrixRun.progress_percent })}
           </p>
         </div>
-        <Button type="button" variant="outline" onClick={() => { setIsLoading(true); void loadMatrixRun(); }}>
-          <RefreshCw className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
+        <Button type="button" variant="outline" disabled={isRefreshing} onClick={() => void loadMatrixRun(true)}>
+          <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''} ${isRTL ? 'ml-2' : 'mr-2'}`} />
           {t('refresh')}
         </Button>
       </div>
+
+{refreshError && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+          <span>{t('failedToLoadData')}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void loadMatrixRun(true)}>{t('retry')}</Button>
+        </div>
+      )}
 
       <Card>
         <CardContent className="overflow-x-auto p-0">
@@ -143,8 +163,9 @@ export function MatrixRunDetail() {
                   <TableHead key={col.test_run_id} className="min-w-[150px] text-center">
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1 font-semibold hover:underline"
+                      className="inline-flex items-center gap-1 font-semibold hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-400 rounded"
                       onClick={() => goToRun(col.test_run_id, col.test_run_seq)}
+                      aria-label={`${t('viewTestRun')}: ${col.environment_name}`}
                       title={t('viewTestRun')}
                     >
                       {col.environment_name}
@@ -175,10 +196,11 @@ export function MatrixRunDetail() {
                       <TableCell key={col.test_run_id} className="text-center">
                         <button
                           type="button"
-                          className="inline-block"
+                          className="inline-block rounded focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-400"
                           onClick={() =>
                             goToExecution(col.test_run_id, col.test_run_seq, row.test_case_id, row.test_case_seq)
                           }
+                          aria-label={`${t('executeTestCase')}: ${row.title}`}
                           title={t('executeTestCase')}
                         >
                           <Badge className={`cursor-pointer ${cellStatusClass(status)}`}>

@@ -29,6 +29,7 @@ function DefectDialog() {
       const target = e.target as HTMLElement | null;
       if (target?.tagName === 'INPUT') {
         e.preventDefault();
+        if (!newDefect.title.trim()) return;
         handleCreateDefect();
       }
     }
@@ -43,7 +44,7 @@ function DefectDialog() {
         </DialogHeader>
         <div className="grid gap-4 py-4">
           <div className="grid grid-cols-4 items-center gap-4">
-            <Label htmlFor="defectTitle" className="text-right">{t('title')}</Label>
+            <Label htmlFor="defectTitle" className="text-start">{t('title')}</Label>
             <div className="col-span-3 space-y-1">
               <Input
                 ref={defectTitleInputRef}
@@ -62,7 +63,7 @@ function DefectDialog() {
             </div>
           </div>
           <div className="grid grid-cols-4 items-start gap-4">
-            <Label htmlFor="defectDescription" className="pt-2 text-right">{t('description')}</Label>
+            <Label htmlFor="defectDescription" className="pt-2 text-start">{t('description')}</Label>
             <div className="col-span-3 space-y-1">
               <Textarea
                 id="defectDescription"
@@ -79,7 +80,7 @@ function DefectDialog() {
             </div>
           </div>
           <div className="grid grid-cols-4 items-center gap-4">
-            <Label htmlFor="severity" className="text-right">{t('defectSeverity')}</Label>
+            <Label htmlFor="severity" className="text-start">{t('defectSeverity')}</Label>
             <Select value={newDefect.severity} onValueChange={(v) => setNewDefect({ ...newDefect, severity: v })}>
               <SelectTrigger className="col-span-3"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -91,7 +92,7 @@ function DefectDialog() {
             </Select>
           </div>
           <div className="grid grid-cols-4 items-center gap-4">
-            <Label htmlFor="priority" className="text-right">{t('defectPriority')}</Label>
+            <Label htmlFor="priority" className="text-start">{t('defectPriority')}</Label>
             <Select value={newDefect.priority} onValueChange={(v) => setNewDefect({ ...newDefect, priority: v })}>
               <SelectTrigger className="col-span-3"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -155,7 +156,7 @@ function ManualTimeDialog() {
         </DialogHeader>
         <div className="grid gap-4 py-4">
           <div className="grid grid-cols-4 items-center gap-4">
-            <Label htmlFor="manualTime" className="text-right">{t('hours')}</Label>
+            <Label htmlFor="manualTime" className="text-start">{t('hours')}</Label>
             <div className="col-span-3 space-y-1">
               <Input
                 id="manualTime" type="number" step="0.1" min="0" max="24"

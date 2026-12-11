@@ -88,13 +88,15 @@ def register_result_routes(app):
 
         if crud.lock_test_run_for_results(db, test_run.id) is None:
             raise HTTPException(status_code=404, detail="Test run not found")
-        if test_result.status == ResultStatus.NOT_STARTED.value:
-            existing = db.query(TestResult.id).filter(
-                TestResult.test_run_id == test_result.test_run_id,
-                TestResult.test_case_id == test_result.test_case_id,
-            ).with_for_update().first()
-            if existing:
-                raise HTTPException(status_code=409, detail="Test case is already part of this test run")
+        # One result row per (run, case): re-execution updates the seeded row
+        # (see update_test_result / retest_needed), it does not append a new
+        # row. A second row would inflate run totals/progress.
+        existing = db.query(TestResult.id).filter(
+            TestResult.test_run_id == test_result.test_run_id,
+            TestResult.test_case_id == test_result.test_case_id,
+        ).with_for_update().first()
+        if existing:
+            raise HTTPException(status_code=409, detail="Test case is already part of this test run")
 
         db_test_result = crud.create_test_result(
             db=db, test_result=test_result,
@@ -198,10 +200,10 @@ def register_result_routes(app):
         
         # Get the test run to check project access
         test_run = crud.get_test_run(db, test_run_id=db_test_result.test_run_id)
-        if test_run:
-            # Check if user has permission to access this test result's project
-            if not rbac.has_permission(current_user, "read", test_run.project_id, db):
-                raise HTTPException(status_code=403, detail="Not authorized to access this test result")
+        if test_run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if not rbac.has_permission(current_user, "read", test_run.project_id, db):
+            raise HTTPException(status_code=403, detail="Not authorized to access this test result")
         
         return db_test_result
 
@@ -244,6 +246,20 @@ def register_result_routes(app):
         )
         if db_test_result is None:
             raise HTTPException(status_code=404, detail="Test result not found")
+        try:
+            from ..services.audit_service import get_audit_service
+            from ..schemas_audit import AuditTrailCreate
+            from ..models import AuditAction, EntityType
+            get_audit_service(db).create_audit_trail(AuditTrailCreate(
+                user_id=current_user.id if current_user else None,
+                action=AuditAction.UPDATE.value,
+                entity_type=EntityType.TEST_RESULT.value,
+                entity_id=db_test_result.id,
+                project_id=test_run.project_id,
+                description=f"Test result updated: {db_test_result.status}",
+            ))
+        except Exception as exc:
+            logger.warning("Failed to create audit trail for test result update: %s", exc)
         return crud.get_test_result(db, test_result_id=db_test_result.id)
 
     @app.delete("/test-results/{test_result_id}", response_model=schemas.MessageResponse)
@@ -255,10 +271,10 @@ def register_result_routes(app):
         
         # Get the test run to check project access
         test_run = crud.get_test_run(db, test_run_id=db_test_result.test_run_id)
-        if test_run:
-            # Check if user has permission to delete this test result's project
-            if not rbac.has_permission(current_user, "delete", test_run.project_id, db):
-                raise HTTPException(status_code=403, detail="Not authorized to delete this test result")
+        if test_run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if not rbac.has_permission(current_user, "delete", test_run.project_id, db):
+            raise HTTPException(status_code=403, detail="Not authorized to delete this test result")
         
         # Perform the deletion
         db_test_result = crud.delete_test_result(
@@ -280,9 +296,13 @@ def register_result_routes(app):
         
         # Check project access
         test_run = crud.get_test_run(db, test_run_id=db_test_result.test_run_id)
-        if test_run and not rbac.has_permission(current_user, "write", test_run.project_id, db):
+        if test_run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if not rbac.has_permission(current_user, "write", test_run.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to pause this test result")
-        
+        if db_test_result.execution_state != "running":
+            raise HTTPException(status_code=409, detail="Only a running execution can be paused")
+
         # Update execution state to paused
         update_data = {"execution_state": "paused"}
         crud.update_test_result(db, test_result_id, schemas.TestResultUpdate(**update_data))
@@ -302,9 +322,13 @@ def register_result_routes(app):
         
         # Check project access
         test_run = crud.get_test_run(db, test_run_id=db_test_result.test_run_id)
-        if test_run and not rbac.has_permission(current_user, "write", test_run.project_id, db):
+        if test_run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if not rbac.has_permission(current_user, "write", test_run.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to resume this test result")
-        
+        if db_test_result.execution_state != "paused":
+            raise HTTPException(status_code=409, detail="Only a paused execution can be resumed")
+
         # Update execution state to running
         update_data = {"execution_state": "running"}
         crud.update_test_result(db, test_result_id, schemas.TestResultUpdate(**update_data))
@@ -325,13 +349,20 @@ def register_result_routes(app):
         
         # Check project access
         test_run = crud.get_test_run(db, test_run_id=db_test_result.test_run_id)
-        if test_run and not rbac.has_permission(current_user, "write", test_run.project_id, db):
+        if test_run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if not rbac.has_permission(current_user, "write", test_run.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to modify this test result")
         
-        # Validate input
+        # Validate input: bool is an int subclass, and non-numeric values
+        # would 500 on comparison/multiplication — reject them as 400.
         hours = time_data.get("hours", 0)
+        if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+            raise HTTPException(status_code=400, detail="Hours must be a number between 0 and 24")
         if hours <= 0 or hours > 24:
             raise HTTPException(status_code=400, detail="Hours must be between 0 and 24")
+        if crud.lock_test_run_for_results(db, test_run.id) is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
         
         # Add manual time adjustment
         current_adjustment = db_test_result.manual_time_adjustment or 0
@@ -370,7 +401,9 @@ def register_result_routes(app):
         
         # Check project access
         test_run = crud.get_test_run(db, test_run_id=db_test_result.test_run_id)
-        if test_run and not rbac.has_permission(current_user, "write", test_run.project_id, db):
+        if test_run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if not rbac.has_permission(current_user, "write", test_run.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to reset time for this test result")
         
         try:

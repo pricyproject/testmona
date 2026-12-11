@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -38,6 +38,7 @@ import { AlertCircle, Grid3X3, Loader2, Plus, Trash2 } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/api';
 import { MatrixRun } from '@/types';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useToast } from '@/hooks/use-toast';
 import { usePermissions } from '@/hooks/usePermissions';
 import {
   useMatrixRuns,
@@ -76,6 +77,7 @@ export function MatrixRuns() {
   const { projectId } = useParams<{ projectId?: string }>();
   const { t, isRTL } = useTranslation();
   const { canWrite } = usePermissions();
+  const { toast } = useToast();
   const currentProjectId = projectId ? parseInt(projectId) : null;
 
   const [error, setError] = useState<string | null>(null);
@@ -109,14 +111,18 @@ export function MatrixRuns() {
   const isCreating = createMatrixRun.isPending;
   const isDeleting = deleteMatrixRun.isPending;
 
-  // Pre-select every case in the chosen suite ("same suite across N envs");
-  // clear selection when no suite is chosen.
+  // Pre-select every case in the chosen suite ("same suite across N envs")
+  // only the first time that suite is picked — later refetches must not wipe
+  // manual deselection. Clear selection when no suite is chosen.
+  const preSelectedForSuiteRef = useRef<string | null>(null);
   useEffect(() => {
     if (!selectedSuiteId) {
+      preSelectedForSuiteRef.current = null;
       setSelectedCaseIds([]);
       return;
     }
-    if (suiteCasesQuery.data) {
+    if (suiteCasesQuery.data && preSelectedForSuiteRef.current !== selectedSuiteId) {
+      preSelectedForSuiteRef.current = selectedSuiteId;
       setSelectedCaseIds(suiteCasesQuery.data.map((testCase) => testCase.id));
     }
   }, [selectedSuiteId, suiteCasesQuery.data]);
@@ -165,7 +171,9 @@ export function MatrixRuns() {
       navigate(`/projects/${currentProjectId}/matrix-runs/${created.project_seq ?? created.id}`);
     } catch (err) {
       console.error('Failed to create matrix run:', err);
-      setError(getApiErrorMessage(err, t('failedToCreateMatrixRun')));
+      const message = getApiErrorMessage(err, t('failedToCreateMatrixRun'));
+      setError(message);
+      toast({ title: t('error'), description: message, variant: 'destructive' });
     }
   };
 
@@ -176,7 +184,9 @@ export function MatrixRuns() {
       setDeleteTarget(null);
     } catch (err) {
       console.error('Failed to delete matrix run:', err);
-      setError(getApiErrorMessage(err, t('failedToDeleteMatrixRun')));
+      const message = getApiErrorMessage(err, t('failedToDeleteMatrixRun'));
+      setError(message);
+      toast({ title: t('error'), description: message, variant: 'destructive' });
     }
   };
 
@@ -298,7 +308,11 @@ export function MatrixRuns() {
                 <Label className="text-sm font-semibold">
                   {t('matrixSelectedEnvironments', { count: selectedEnvIds.length })} *
                 </Label>
-                {environments.length === 0 ? (
+                {environmentsQuery.isLoading ? (
+                  <p className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700" role="status">{t('loading')}</p>
+                ) : environmentsQuery.isError ? (
+                  <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300" role="alert">{t('failedToLoadEnvironments')}</p>
+                ) : environments.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700">
                     {t('noEnvironmentsDefined')}
                   </p>

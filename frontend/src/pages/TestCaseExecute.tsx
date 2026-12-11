@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Play, Plus, AlertTriangle } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -26,7 +26,7 @@ export function TestCaseExecute() {
   // The URL carries the per-project sequence; resolve it to the global test-case id.
   const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
   const navigate = useNavigate();
-  const { t, isRTL, language } = useTranslation();
+  const { t, isRTL } = useTranslation();
   const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -39,6 +39,8 @@ export function TestCaseExecute() {
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [newRunName, setNewRunName] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const defaultsAppliedForRef = useRef<number | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -81,7 +83,7 @@ export function TestCaseExecute() {
         };
         const [runs, caseResults] = await Promise.all([
           loadRuns(),
-          testResultsAPI.getAll(undefined, testCaseId, 0, 500).catch(() => []),
+          testResultsAPI.getAllPages(undefined, testCaseId).catch(() => []),
         ]);
         const runIdsContainingCase = new Set(
           caseResults.map((result: any) => Number(result.test_run_id))
@@ -98,8 +100,11 @@ export function TestCaseExecute() {
         setTestCase(caseData);
         setResolvedProjectId(finalProjectId);
         setCandidateRuns(prioritizedRuns);
-        setSelectedRunId(defaultRun ? String(defaultRun.id) : '');
-        setNewRunName(t('quickExecutionRunName', { title: caseData.title }));
+        if (defaultsAppliedForRef.current !== testCaseId) {
+          defaultsAppliedForRef.current = testCaseId;
+          setSelectedRunId(defaultRun ? String(defaultRun.id) : '');
+          setNewRunName(t('quickExecutionRunName', { title: caseData.title }));
+        }
       } catch (loadError) {
         console.error('Failed to load execute context:', loadError);
         if (!isMounted) return;
@@ -116,7 +121,7 @@ export function TestCaseExecute() {
     return () => {
       isMounted = false;
     };
-  }, [id, projectId, language, resolvedTcId, tcIdLoading]);
+  }, [id, projectId, resolvedTcId, tcIdLoading, loadAttempt]); // language intentionally excluded: switching locale must not wipe selections
 
   const selectedRun = useMemo(
     () => candidateRuns.find((run) => String(run.id) === selectedRunId) ?? null,
@@ -237,8 +242,9 @@ export function TestCaseExecute() {
             <CardTitle>{t('unableToStartExecution')}</CardTitle>
             <CardDescription>{error || t('failedToPrepareExecutionFlow')}</CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="flex gap-2">
             <Button onClick={goBackToCase}>{t('backToTestCase')}</Button>
+            <Button variant="outline" onClick={() => { defaultsAppliedForRef.current = null; setLoadAttempt((a) => a + 1); }}>{t('retry')}</Button>
           </CardContent>
         </Card>
       </div>
@@ -278,7 +284,7 @@ export function TestCaseExecute() {
             <>
               <div className="space-y-2">
                 <Label htmlFor="run-select">{t('testRun')}</Label>
-                <Select value={selectedRunId} onValueChange={setSelectedRunId}>
+                <Select value={selectedRunId} onValueChange={setSelectedRunId} disabled={!canWrite}>
                   <SelectTrigger id="run-select">
                     <SelectValue placeholder={t('selectTestRunToContinue')} />
                   </SelectTrigger>
@@ -319,6 +325,7 @@ export function TestCaseExecute() {
             <Label htmlFor="new-run-name">{t('runName')}</Label>
             <Input
               id="new-run-name"
+              disabled={!canWrite}
               value={newRunName}
               onChange={(e) => setNewRunName(e.target.value)}
               placeholder={t('enterRunName')}

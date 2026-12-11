@@ -2,7 +2,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { CheckCircle, XCircle, AlertTriangle, Layers } from 'lucide-react';
+import { CheckCircle, XCircle, AlertTriangle, SkipForward, Layers } from 'lucide-react';
 import { useExecution } from './ExecutionContext';
 import type { ExecutionStatus } from './statusConfig';
 
@@ -11,6 +11,7 @@ const ITERATION_PILL: Record<string, string> = {
   failed: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/50',
   blocked: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/50',
   pending: 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700',
+  skipped: 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700',
 };
 
 export function IterationsPanel() {
@@ -24,7 +25,14 @@ export function IterationsPanel() {
   const current = iterationStatuses[activeIteration] || 'pending';
 
   const setOutcome = (status: ExecutionStatus) =>
-    setIterationStatuses((prev) => ({ ...prev, [activeIteration]: status }));
+    setIterationStatuses((prev) => {
+      if (prev[activeIteration] === status) {
+        const next = { ...prev };
+        delete next[activeIteration];
+        return next;
+      }
+      return { ...prev, [activeIteration]: status };
+    });
 
   return (
     <Card className="border-slate-200 dark:border-slate-800">
@@ -127,6 +135,13 @@ export function IterationsPanel() {
             onClick={() => setOutcome('blocked')}
           >
             <AlertTriangle className="mr-1 h-3 w-3" /> {t('blocked')}
+          </Button>
+          <Button
+            size="sm" variant={current === 'skipped' ? 'default' : 'outline'} disabled={!canWrite}
+            className={current === 'skipped' ? 'bg-slate-600 hover:bg-slate-700' : ''}
+            onClick={() => setOutcome('skipped')}
+          >
+            <SkipForward className="mr-1 h-3 w-3" /> {t('skipped')}
           </Button>
         </div>
       </CardContent>

@@ -61,6 +61,7 @@ function RunReportPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [auxLoadFailed, setAuxLoadFailed] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -81,11 +82,13 @@ function RunReportPage() {
           setError(t('testRunNotFoundInProject'));
           return;
         }
+        let auxFailed = false;
         const [resultsData, customFieldsData, projectData] = await Promise.all([
           testResultsAPI.getAllPages(runGlobalId, undefined, { signal: controller.signal }),
-          customFieldsAPI.getDefinitions(numericProjectId, 'test_case').catch(() => []),
-          projectsAPI.getById(numericProjectId).catch(() => null),
+          customFieldsAPI.getDefinitions(numericProjectId, 'test_case').catch(() => { auxFailed = true; return []; }),
+          projectsAPI.getById(numericProjectId).catch(() => { auxFailed = true; return null; }),
         ]);
+        setAuxLoadFailed(auxFailed);
         if (controller.signal.aborted) return;
         setTestRun(runData);
         setProject(projectData);
@@ -123,9 +126,13 @@ function RunReportPage() {
   };
 
   const getResultCustomFieldMap = (result: any): Record<string, string> => {
-    return getResultCustomFields(result).reduce<Record<string, string>>((fields, field) => {
-      fields[field.name] = field.value;
-      return fields;
+    const fields = getResultCustomFields(result);
+    const nameCounts = fields.reduce<Record<string, number>>((acc, f) => { acc[f.name] = (acc[f.name] || 0) + 1; return acc; }, {});
+    return fields.reduce<Record<string, string>>((acc, field) => {
+      // Duplicate names would silently overwrite; disambiguate with the id.
+      const key = nameCounts[field.name] > 1 ? `${field.name} (${field.id})` : field.name;
+      acc[key] = field.value;
+      return acc;
     }, {});
   };
 
@@ -162,6 +169,7 @@ function RunReportPage() {
     if (normalizedStatus === 'pass') return 'default';
     if (normalizedStatus === 'fail') return 'destructive';
     if (normalizedStatus === 'block') return 'outline';
+    if (normalizedStatus === 'skip') return 'outline';
     return 'secondary';
   };
 
@@ -177,7 +185,8 @@ function RunReportPage() {
   const blockedTests = statusCounts.block;
   const skippedTests = statusCounts.skip;
   const notStartedTests = statusCounts.not_started;
-  const passRate = totalTests > 0 ? Math.round((passedTests / totalTests) * 100) : 0;
+  const executedTests = passedTests + failedTests + blockedTests + skippedTests;
+  const passRate = executedTests > 0 ? Math.round((passedTests / executedTests) * 100) : 0;
 
   // Triage breakdown for blocked tests: why couldn't they run?
   const blockerReasonLabelKey: Record<string, string> = {
@@ -324,11 +333,11 @@ function RunReportPage() {
         </div>
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={handleDownloadJSON}>
-            <Download className="h-4 w-4 mr-2" />
+            <Download className="h-4 w-4 me-2" />
             {t('downloadJsonReport')}
           </Button>
           <Button variant="outline" size="sm" onClick={handleDownloadPDF}>
-            <FileText className="h-4 w-4 mr-2" />
+            <FileText className="h-4 w-4 me-2" />
             {t('printPdf')}
           </Button>
         </div>
@@ -350,6 +359,12 @@ function RunReportPage() {
           </div>
         </div>
       </div>
+
+{auxLoadFailed && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 print:hidden">
+          {t('failedToLoadData')}
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-6 gap-4 print:grid-cols-3 print:gap-2">
@@ -460,7 +475,7 @@ function RunReportPage() {
                     style={{ width: `${totalTests > 0 ? (passedTests / totalTests) * 100 : 0}%` }}
                   />
                 </div>
-                <span className="text-sm font-medium w-12 text-right">{passedTests}</span>
+                <span className="text-sm font-medium w-12 text-end">{passedTests}</span>
               </div>
             </div>
 
@@ -476,7 +491,7 @@ function RunReportPage() {
                     style={{ width: `${totalTests > 0 ? (failedTests / totalTests) * 100 : 0}%` }}
                   />
                 </div>
-                <span className="text-sm font-medium w-12 text-right">{failedTests}</span>
+                <span className="text-sm font-medium w-12 text-end">{failedTests}</span>
               </div>
             </div>
 
@@ -492,7 +507,7 @@ function RunReportPage() {
                     style={{ width: `${totalTests > 0 ? (blockedTests / totalTests) * 100 : 0}%` }}
                   />
                 </div>
-                <span className="text-sm font-medium w-12 text-right">{blockedTests}</span>
+                <span className="text-sm font-medium w-12 text-end">{blockedTests}</span>
               </div>
             </div>
 
@@ -508,7 +523,7 @@ function RunReportPage() {
                     style={{ width: `${totalTests > 0 ? (skippedTests / totalTests) * 100 : 0}%` }}
                   />
                 </div>
-                <span className="text-sm font-medium w-12 text-right">{skippedTests}</span>
+                <span className="text-sm font-medium w-12 text-end">{skippedTests}</span>
               </div>
             </div>
 
@@ -524,7 +539,7 @@ function RunReportPage() {
                     style={{ width: `${totalTests > 0 ? (notStartedTests / totalTests) * 100 : 0}%` }}
                   />
                 </div>
-                <span className="text-sm font-medium w-12 text-right">{notStartedTests}</span>
+                <span className="text-sm font-medium w-12 text-end">{notStartedTests}</span>
               </div>
             </div>
           </div>
@@ -551,7 +566,7 @@ function RunReportPage() {
                       style={{ width: `${blockedTests > 0 ? (count / blockedTests) * 100 : 0}%` }}
                     />
                   </div>
-                  <span className="text-sm font-medium w-12 text-right">{count}</span>
+                  <span className="text-sm font-medium w-12 text-end">{count}</span>
                 </div>
               </div>
             ))}
@@ -567,20 +582,23 @@ function RunReportPage() {
         <CardContent className="print:p-0">
           <div className="overflow-x-auto print:overflow-visible">
             <table className="w-full text-sm print:text-[10px] print:leading-tight">
-              <thead className="bg-gray-50 text-xs print:bg-gray-100 print:text-[10px]">
+              <thead className="bg-gray-50 text-xs print:bg-gray-100 print:text-[10px] print:table-header-group">
                 <tr>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('testCaseLabel')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('statusLabel')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('priority')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('customFields')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('executedBy')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('executionStartedLabel')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('executedAt')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('duration')}</th>
-                  <th className="px-4 py-2 text-left print:px-2 print:py-1">{t('comments')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('testCaseLabel')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('statusLabel')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('priority')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('customFields')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('executedBy')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('executionStartedLabel')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('executedAt')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('duration')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('comments')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
+                {testResults.length === 0 && (
+                  <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-500">{t('noMatchingTestResults')}</td></tr>
+                )}
                 {testResults.map((result) => (
                   <tr key={result.id} className="hover:bg-gray-50 print:break-inside-avoid print:hover:bg-white">
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">

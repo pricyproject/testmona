@@ -66,7 +66,7 @@ export function ResultSummaryCard() {
           </div>
         </dl>
 
-        {canWrite && (
+        {canWrite && (executionStatus === 'failed' || executionStatus === 'blocked') && (
           <Button variant="outline" className="h-8 w-full justify-center text-xs" onClick={openDefectDialog}>
             <Bug className="mr-2 h-3.5 w-3.5 text-orange-600" />
             {t('reportDefect')}

@@ -37,6 +37,7 @@ def register_run_routes(app):
             test_plan_id=test_run.test_plan_id,
             milestone_id=test_run.milestone_id,
             environment_id=test_run.environment_id,
+            schedule_id=test_run.schedule_id,
         )
         assignee = _validate_test_run_assignee(db, test_run.assigned_to, test_run.project_id)
 
@@ -119,27 +120,35 @@ def register_run_routes(app):
     @app.get("/test-runs", response_model=List[schemas.TestRun],
              dependencies=[Depends(require_project_feature("test_runs"))])
     def read_test_runs(
-        project_id: Optional[int] = None,
+        project_id: Optional[int] = Query(None, ge=1),
         skip: int = Query(0, ge=0),
         limit: int = Query(100, ge=1, le=500),
         search: Optional[str] = Query(None, min_length=1, max_length=200, description="Search test runs by name or description"),
         status: Optional[str] = Query(None, description="Filter by test run status"),
         priority: Optional[str] = Query(None, description="Filter by priority"),
-        assigned_to: Optional[int] = Query(None, description="Filter by assigned user ID"),
-        test_plan_id: Optional[int] = Query(None, description="Filter by linked test plan ID"),
-        milestone_id: Optional[int] = Query(None, description="Filter by linked milestone ID"),
+        assigned_to: Optional[int] = Query(None, ge=1, description="Filter by assigned user ID"),
+        test_plan_id: Optional[int] = Query(None, ge=1, description="Filter by linked test plan ID"),
+        milestone_id: Optional[int] = Query(None, ge=1, description="Filter by linked milestone ID"),
         environment_id: Optional[int] = Query(None, ge=1, description="Filter by execution environment ID"),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
-        # If project_id is provided, check project access
-        if project_id:
+        project_ids = None
+        if project_id is not None:
             if not rbac.has_permission(current_user, "read", project_id, db):
                 raise HTTPException(status_code=403, detail="Not authorized to access this project")
-        
+        else:
+            # Scope in SQL before pagination so an inaccessible run on page 1
+            # cannot shrink the page (B26). Permission filter only when no
+            # explicit project was requested.
+            project_ids = [project.id for project in rbac.get_accessible_projects(current_user, db)]
+            if not project_ids:
+                return []
+
         test_runs = crud.get_test_runs(
             db,
             project_id=project_id,
+            project_ids=project_ids,
             skip=skip,
             limit=limit,
             search=search.strip() if search else None,
@@ -150,16 +159,6 @@ def register_run_routes(app):
             milestone_id=milestone_id,
             environment_id=environment_id,
         )
-        
-        # Filter test runs based on user permissions if no project_id specified
-        if not project_id:
-            # User can only see test runs for projects they have access to
-            authorized_runs = []
-            for run in test_runs:
-                if rbac.has_permission(current_user, "read", run.project_id, db):
-                    authorized_runs.append(run)
-            return _attach_test_run_progress(db, authorized_runs)
-        
         return _attach_test_run_progress(db, test_runs)
 
     @app.get("/test-runs/{test_run_id}", response_model=schemas.TestRun)
@@ -213,11 +212,25 @@ def register_run_routes(app):
             test_plan_id=changed_fields.get("test_plan_id", db_test_run.test_plan_id),
             milestone_id=changed_fields.get("milestone_id", db_test_run.milestone_id),
             environment_id=changed_fields.get("environment_id", db_test_run.environment_id),
+            schedule_id=changed_fields.get("schedule_id", db_test_run.schedule_id),
         )
         if "assigned_to" in changed_fields:
             assignee = _validate_test_run_assignee(db, changed_fields.get("assigned_to"), db_test_run.project_id)
 
-        if became_completed and "completed_at" not in changed_fields:
+        # Cross-field check against effective (merged) dates, not just fields
+        # present in this payload.
+        effective_started = changed_fields.get("started_at", db_test_run.started_at)
+        effective_completed = changed_fields.get("completed_at", db_test_run.completed_at)
+        if changed_fields.get("status") == "completed" and test_run.completed_at is None:
+            effective_completed = None  # will be auto-stamped below
+        if effective_started is not None and effective_completed is not None:
+            _s = effective_started.replace(tzinfo=None) if effective_started.tzinfo else effective_started
+            _c = effective_completed.replace(tzinfo=None) if effective_completed.tzinfo else effective_completed
+            if _c < _s:
+                raise HTTPException(status_code=400, detail="completed_at must not be before started_at")
+
+        # Explicit completed_at:null must not suppress the auto-stamp.
+        if changed_fields.get("status") == "completed" and test_run.completed_at is None:
             test_run.completed_at = datetime.now(timezone.utc)
         elif changed_fields.get("status") in {"pending", "running", "in_progress"} and "completed_at" not in changed_fields:
             test_run.completed_at = None
@@ -319,6 +332,21 @@ def register_run_routes(app):
         if db_test_run.assigned_to != old_assignee_id:
             _notify_test_run_assignee(db, db_test_run, current_user, assignee)
 
+        try:
+            from ..services.audit_service import get_audit_service
+            from ..schemas_audit import AuditTrailCreate
+            from ..models import AuditAction, EntityType
+            get_audit_service(db).create_audit_trail(AuditTrailCreate(
+                user_id=current_user.id if current_user else None,
+                action=AuditAction.UPDATE.value,
+                entity_type=EntityType.TEST_RUN.value,
+                entity_id=db_test_run.id,
+                project_id=db_test_run.project_id,
+                description=f"Test run assigned: {db_test_run.name or 'Untitled'}",
+            ))
+        except Exception as exc:
+            logger.warning(f"Failed to create audit trail for test run assignment: {exc}")
+
         return db_test_run
 
     @app.post("/test-runs/{test_run_id}/import-results")
@@ -337,6 +365,7 @@ def register_run_routes(app):
         """
         from ..services.ci_ingestion_service import (
             CIIngestError,
+            MAX_PAYLOAD_BYTES,
             SUPPORTED_FORMATS,
             apply_results,
             detect_format,
@@ -349,7 +378,11 @@ def register_run_routes(app):
         if not rbac.has_permission(current_user, "execute", db_test_run.project_id, db):
             raise HTTPException(status_code=403, detail="Not authorized to import results into this test run")
 
-        content = await file.read()
+        # Cap the read itself (parse() also enforces this): reading an
+        # unbounded upload into memory first would defeat the limit.
+        content = await file.read(MAX_PAYLOAD_BYTES + 1)
+        if len(content) > MAX_PAYLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"Uploaded file exceeds the {MAX_PAYLOAD_BYTES} byte limit")
         if not content:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
@@ -476,7 +509,12 @@ def register_run_routes(app):
             raise HTTPException(status_code=403, detail="Not authorized to reset time for this test run")
         
         try:
-            # Reset test run timing fields
+            # Reset test run timing fields. A completed run whose timestamps
+            # are wiped must not stay "completed" with no dates/progress
+            # anchor: revert it to pending (result statuses are untouched, so
+            # progress still reflects executed results).
+            if str(db_test_run.status or "").strip().lower() == "completed":
+                db_test_run.status = "pending"
             db_test_run.started_at = None
             db_test_run.completed_at = None
             
