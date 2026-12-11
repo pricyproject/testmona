@@ -54,7 +54,9 @@ const DETAIL_PATH: Record<string, (projectId: string, row: Record<string, any>) 
   test_cases: (p, r) => `/projects/${p}/test-cases/${r.project_seq ?? r.id}`,
   test_plans: (p, r) => `/projects/${p}/test-plans/${r.project_seq ?? r.id}`,
   // Executions have no detail page of their own — open their test run.
-  test_executions: (p, r) => (r.test_run_id ? `/projects/${p}/test-runs/${r.test_run_id}` : null),
+  // Only the per-project run seq may occupy the project-first URL slot; a
+  // global test_run_id there would resolve as another run's seq.
+  test_executions: (p, r) => (r.test_run_seq ? `/projects/${p}/test-runs/${r.test_run_seq}` : null),
   docs: (p, r) => `/projects/${p}/docs/${r.project_seq ?? r.id}`,
 };
 

@@ -61,6 +61,47 @@ def _lock_project_for_seq(connection, project_id) -> None:
     ).first()
 
 
+def _remember_seq(connection, entity: str, project_id, seq: int) -> int:
+    """Raise the (entity, project) high-water counter to at least ``seq``."""
+    if project_id is None or not seq:
+        return int(seq or 0)
+    from .. import models
+
+    counters = models.ProjectSeqCounter.__table__
+    row = connection.execute(
+        select(counters.c.value).where(
+            counters.c.entity == entity, counters.c.project_id == project_id
+        )
+    ).first()
+    current = int(row[0]) if row else 0
+    desired = max(current, int(seq))
+    if row is None:
+        connection.execute(
+            counters.insert().values(entity=entity, project_id=project_id, value=desired)
+        )
+    elif desired > current:
+        connection.execute(
+            counters.update()
+            .where(counters.c.entity == entity, counters.c.project_id == project_id)
+            .values(value=desired)
+        )
+    return desired
+
+
+def _counter_floor(connection, entity: str, project_id) -> int:
+    if project_id is None:
+        return 0
+    from .. import models
+
+    counters = models.ProjectSeqCounter.__table__
+    row = connection.execute(
+        select(counters.c.value).where(
+            counters.c.entity == entity, counters.c.project_id == project_id
+        )
+    ).first()
+    return int(row[0]) if row else 0
+
+
 def _allocate_seq(connection, target, project_id) -> int:
     """Next per-project seq, including siblings already queued in this same flush.
 
@@ -76,7 +117,12 @@ def _allocate_seq(connection, target, project_id) -> int:
     from sqlalchemy.orm import object_session
 
     _lock_project_for_seq(connection, project_id)
-    next_seq = _max_seq_for_project(connection, target.__table__, project_id)
+    # High-water counter, not just MAX: deleting the row holding the current
+    # max must not make its seq available again.
+    next_seq = max(
+        _max_seq_for_project(connection, target.__table__, project_id),
+        _counter_floor(connection, target.__table__.name, project_id),
+    )
     session = object_session(target)
     if session is not None:
         cls = type(target)
@@ -87,7 +133,9 @@ def _allocate_seq(connection, target, project_id) -> int:
                 pending = getattr(obj, "project_seq", None)
                 if pending:
                     next_seq = max(next_seq, int(pending))
-    return next_seq + 1
+    seq = next_seq + 1
+    _remember_seq(connection, target.__table__.name, project_id, seq)
+    return seq
 
 
 def _make_direct_listener():
@@ -95,6 +143,10 @@ def _make_direct_listener():
 
     def _before_insert(_mapper, connection, target):
         if getattr(target, "project_seq", None) is not None:
+            _remember_seq(
+                connection, target.__table__.name,
+                getattr(target, "project_id", None), int(target.project_seq),
+            )
             return
         project_id = getattr(target, "project_id", None)
         if project_id is None:
@@ -129,10 +181,35 @@ def _requirement_before_insert(_mapper, connection, target):
     project_id = getattr(target, "project_id", None)
     if project_id is None:
         return
+    if getattr(target, "project_seq", None) is not None:
+        _remember_seq(
+            connection, target.__table__.name, project_id, int(target.project_seq)
+        )
     if getattr(target, "project_seq", None) is None:
         key = (getattr(target, "requirement_id", None) or "").strip()
         number = _key_number(key)
         if number is not None:
+            _lock_project_for_seq(connection, project_id)
+            # A sibling queued earlier in this same flush is not in the DB yet,
+            # so the count below cannot see it — check pending rows too.
+            from sqlalchemy.orm import object_session
+
+            session = object_session(target)
+            if session is not None:
+                for obj in session.new:
+                    if obj is target or not isinstance(obj, type(target)):
+                        continue
+                    if getattr(obj, "project_id", None) != project_id:
+                        continue
+                    other_key = (getattr(obj, "requirement_id", None) or "").strip()
+                    if (
+                        getattr(obj, "project_seq", None) == number
+                        or other_key == key
+                        or _key_number(other_key) == number
+                    ):
+                        raise ValueError(
+                            f"Requirement number {number} is already taken in this project"
+                        )
             table = target.__table__
             taken = connection.execute(
                 select(func.count())
@@ -148,6 +225,7 @@ def _requirement_before_insert(_mapper, connection, target):
                     f"Requirement number {number} is already taken in this project"
                 )
             target.project_seq = number
+            _remember_seq(connection, target.__table__.name, project_id, number)
         if getattr(target, "project_seq", None) is None:
             target.project_seq = _allocate_seq(connection, target, project_id)
     if not getattr(target, "requirement_id", None):
@@ -161,6 +239,10 @@ def _defect_before_insert(_mapper, connection, target):
         return
     if getattr(target, "project_seq", None) is None:
         target.project_seq = _allocate_seq(connection, target, project_id)
+    else:
+        _remember_seq(
+            connection, target.__table__.name, project_id, int(target.project_seq)
+        )
     if not getattr(target, "defect_id", None):
         target.defect_id = f"P{int(project_id)}-DEF-{int(target.project_seq):03d}"
 
@@ -171,15 +253,21 @@ def _test_case_before_insert(_mapper, connection, target):
 
     suites = models.TestSuite.__table__
 
-    # Callers set ``test_suite_id``; keep the denormalised ``project_id`` in sync.
-    if getattr(target, "project_id", None) is None:
-        suite_id = getattr(target, "test_suite_id", None)
-        if suite_id is not None:
-            target.project_id = connection.execute(
-                select(suites.c.project_id).where(suites.c.id == suite_id)
-            ).scalar()
+    # Callers set ``test_suite_id``; the suite is the source of truth, so a
+    # stale caller-supplied ``project_id`` is overwritten, not trusted.
+    suite_id = getattr(target, "test_suite_id", None)
+    if suite_id is not None:
+        derived = connection.execute(
+            select(suites.c.project_id).where(suites.c.id == suite_id)
+        ).scalar()
+        if derived is not None:
+            target.project_id = derived
 
     if getattr(target, "project_seq", None) is not None:
+        _remember_seq(
+            connection, target.__table__.name,
+            getattr(target, "project_id", None), int(target.project_seq),
+        )
         return
     project_id = getattr(target, "project_id", None)
     if project_id is None:
@@ -193,8 +281,9 @@ def _doc_before_update(_mapper, connection, target):
     Same hazard as a test case changing suites across projects: ``project_seq``
     is only unique *within* a project, so carrying the old number over would
     collide on the unique ``(project_id, project_seq)`` index and 500 the
-    update. Moving into a global (project-less) space keeps the old number —
-    global rows are excluded from per-project lookups, so it is harmless.
+    update. Moving into a global (project-less) space clears the number —
+    a global doc is addressed by its global id/uuid, and a stale per-project
+    seq must not resurface if the doc later joins a project.
     """
     from sqlalchemy.orm import attributes
 
@@ -217,6 +306,36 @@ def _doc_before_update(_mapper, connection, target):
     target.project_id = new_project_id
     if new_project_id is not None and new_project_id != old_project_id:
         target.project_seq = _allocate_seq(connection, target, new_project_id)
+    elif new_project_id is None and old_project_id is not None:
+        target.project_seq = None
+
+
+def _project_move_before_update(_mapper, connection, target):
+    """Reallocate ``project_seq`` (and REQ/DEF keys) on a direct project change.
+
+    Only TestCase/Doc exposed a project-changing update before (via suite/space
+    foreign keys); this guards the remaining seq models against a direct
+    ``project_id`` change stranding them with a seq — and human key — minted
+    for the old project.
+    """
+    from sqlalchemy.orm import attributes
+
+    history = attributes.get_history(target, "project_id")
+    if not history.has_changes():
+        return
+    new_project_id = getattr(target, "project_id", None)
+    if new_project_id is None:
+        target.project_seq = None
+        return
+    old_project_id = history.deleted[0] if history.deleted else None
+    if old_project_id == new_project_id:
+        return
+    target.project_seq = _allocate_seq(connection, target, new_project_id)
+    table = target.__table__.name
+    if table == "requirements":
+        target.requirement_id = f"REQ-{int(target.project_seq):03d}"
+    elif table == "defects":
+        target.defect_id = f"P{int(new_project_id)}-DEF-{int(target.project_seq):03d}"
 
 
 def _test_case_before_update(_mapper, connection, target):
@@ -240,10 +359,18 @@ def _test_case_before_update(_mapper, connection, target):
     new_project_id = connection.execute(
         select(suites.c.project_id).where(suites.c.id == suite_id)
     ).scalar()
-    old_project_id = getattr(target, "project_id", None)
+    # Read the pre-update project from history: a caller may already have
+    # overwritten ``project_id`` on the instance before this flush.
+    project_history = attributes.get_history(target, "project_id")
+    old_project_id = (
+        project_history.deleted[0] if project_history.deleted
+        else getattr(target, "project_id", None)
+    )
     target.project_id = new_project_id
     if new_project_id is not None and new_project_id != old_project_id:
         target.project_seq = _allocate_seq(connection, target, new_project_id)
+    elif new_project_id is None and old_project_id is not None:
+        target.project_seq = None
 
 
 _REGISTERED = False
@@ -276,9 +403,15 @@ def register_sequence_listeners() -> None:
     }
     for model in direct:
         event.listen(model, "before_insert", _make_direct_listener())
+        # Doc reallocates via its space FK (below); a direct project_id change
+        # there would double-fire, so it is excluded from the generic guard.
+        if model is not models.Doc:
+            event.listen(model, "before_update", _project_move_before_update)
     # Requirement/Defect: project_seq is authoritative, the human key derived from it.
     event.listen(models.Requirement, "before_insert", _requirement_before_insert)
+    event.listen(models.Requirement, "before_update", _project_move_before_update)
     event.listen(models.Defect, "before_insert", _defect_before_insert)
+    event.listen(models.Defect, "before_update", _project_move_before_update)
     event.listen(models.TestCase, "before_insert", _test_case_before_insert)
     event.listen(models.TestCase, "before_update", _test_case_before_update)
     event.listen(models.Doc, "before_update", _doc_before_update)

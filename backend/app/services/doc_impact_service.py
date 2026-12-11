@@ -370,7 +370,7 @@ def analyze_doc_impact(
             type="test_case", id=tc.id,
             # The test case's own identifier — NOT ``tc.reference``, which in this
             # schema is a free-text field that often holds the requirement code.
-            key=f"TC-{tc.id}",
+            key=f"TC-{tc.project_seq if getattr(tc, 'project_seq', None) is not None else tc.id}",
             title=tc.title or "", reason=reason, via=via, project_seq=getattr(tc, "project_seq", None),
         ))
 

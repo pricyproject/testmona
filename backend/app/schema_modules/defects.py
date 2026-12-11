@@ -109,7 +109,9 @@ class DefectCreate(DefectBase):
 
 
 class DefectUpdate(BaseModel):
-    defect_id: Optional[str] = Field(default=None, max_length=50)
+    # defect_id is server-derived from project_seq (P{pid}-DEF-NNN) on insert;
+    # it is intentionally not updatable here so the badge can never diverge
+    # from the per-project sequence.
     title: Optional[str] = Field(default=None, max_length=255)
     description: Optional[str] = None
     status: Optional[DefectStatus] = None

@@ -597,12 +597,15 @@ def _build_case_index(db: Session, project_id: int) -> dict:
         .all()
     )
     by_id: dict[int, models.TestCase] = {}
+    by_seq: dict[int, models.TestCase] = {}
     by_title: dict[str, models.TestCase] = {}
     by_reference: dict[str, models.TestCase] = {}
     ambiguous_titles: set[str] = set()
     ambiguous_references: set[str] = set()
     for case in cases:
         by_id[case.id] = case
+        if case.project_seq is not None:
+            by_seq[case.project_seq] = case
         if case.title:
             key = case.title.strip().lower()
             if key:
@@ -619,6 +622,7 @@ def _build_case_index(db: Session, project_id: int) -> dict:
                 by_reference.setdefault(token, case)
     return {
         "by_id": by_id,
+        "by_seq": by_seq,
         "by_title": by_title,
         "by_reference": by_reference,
         "ambiguous_titles": ambiguous_titles,
@@ -640,8 +644,11 @@ def _resolve_case_id(
     candidates: List[Tuple[int, int]] = []  # (case_id, score)
     ambiguous_hit: Optional[str] = None
 
-    # 2. [TC-{id}] token in name or classname. This is unambiguous by
-    # construction — the id either resolves to a single case or it doesn't.
+    # 2. [TC-{n}] token in name or classname. In human-written names ``n`` is
+    # the per-project ``project_seq`` badge (TC-007), so seq wins; the global
+    # id is only a fallback when no case carries that seq (legacy emitters).
+    # (Explicit machine ids from properties/extras, step 1 above, remain
+    # global ids.)
     for haystack in (record.name, record.classname or ""):
         token_match = _TC_TOKEN_RE.search(haystack)
         if token_match:
@@ -649,7 +656,14 @@ def _resolve_case_id(
                 candidate = int(token_match.group(1))
             except ValueError:
                 candidate = None
-            if candidate and candidate in case_index["by_id"]:
+            if not candidate:
+                continue
+            seq_case = case_index.get("by_seq", {}).get(candidate)
+            if seq_case is not None:
+                resolved_id = seq_case.id
+                score = 3 if resolved_id in existing_case_ids else 2
+                candidates.append((resolved_id, score))
+            elif candidate in case_index["by_id"]:
                 score = 3 if candidate in existing_case_ids else 2
                 candidates.append((candidate, score))
 

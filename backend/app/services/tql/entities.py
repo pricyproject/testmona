@@ -105,7 +105,7 @@ def _build_entities() -> Dict[str, EntitySpec]:
         return {
             "id": tc.id,
             "project_seq": tc.project_seq,
-            "key": f"TC-{tc.project_seq or tc.id}",
+            "key": f"TC-{tc.project_seq if tc.project_seq is not None else tc.id}",
             "title": tc.title,
             "status": tc.status,
             "priority": tc.priority,
@@ -122,7 +122,7 @@ def _build_entities() -> Dict[str, EntitySpec]:
         return {
             "id": tp.id,
             "project_seq": tp.project_seq,
-            "key": f"TP-{tp.project_seq or tp.id}",
+            "key": f"TP-{tp.project_seq if tp.project_seq is not None else tp.id}",
             "title": tp.title,
             "status": _evalue(tp.status),
             "created_at": tp.created_at.isoformat() if tp.created_at else None,
@@ -147,6 +147,10 @@ def _build_entities() -> Dict[str, EntitySpec]:
             "status": r.status,
             "executor_id": r.executed_by,
             "test_run_id": r.test_run_id,
+            # Per-project seqs so the UI can build project-first run/case URLs
+            # instead of putting a global id in the seq slot.
+            "test_run_seq": r.test_run.project_seq if r.test_run else None,
+            "test_case_seq": r.test_case.project_seq if r.test_case else None,
             "created_at": when.isoformat() if when else None,
         }
 
@@ -157,7 +161,7 @@ def _build_entities() -> Dict[str, EntitySpec]:
         return {
             "id": d.id,
             "project_seq": d.project_seq,
-            "key": f"DOC-{d.project_seq or d.id}",
+            "key": f"DOC-{d.project_seq if d.project_seq is not None else d.id}",
             "title": d.title,
             "status": _evalue(d.status),
             "tags": d.tags,

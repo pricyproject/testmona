@@ -1,5 +1,4 @@
 import { useEffect, useReducer, useState } from 'react';
-import { isAxiosError } from 'axios';
 import { seqAPI } from '@/lib/api';
 
 /**
@@ -10,8 +9,9 @@ import { seqAPI } from '@/lib/api';
  * While the lookup is in flight `id` is `NaN` (so the pages' existing
  * `Number.isFinite` / `!id` guards naturally wait); callers also have `loading`.
  * If the number isn't a per-project sequence (legacy bookmark, or a row not yet
- * numbered) the resolver falls back to treating it as a global id, so old links keep
- * working. A non-numeric param (e.g. a requirement key like `REQ-001`) yields `NaN`;
+ * numbered) the backend resolver falls back to the project-scoped global id, so
+ * old links keep working; a true 404 surfaces as an error with ``id`` NaN. A
+ * non-numeric param (e.g. a requirement key like `REQ-001`) yields `NaN`;
  * pages that accept string keys handle that case themselves.
  */
 export function useResolvedEntityId(
@@ -37,8 +37,11 @@ export function useResolvedEntityId(
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        const legacyId = isAxiosError(error) && error.response?.status === 404;
-        setResolution({ key: lookupKey, id: legacyId ? sequence : NaN, error: legacyId ? undefined : error });
+        // No frontend legacy fallback: the backend resolver already retries a
+        // missed seq against the project-scoped global id. Re-treating a 404
+        // here as a global id would fetch an entity that may belong to a
+        // different project than the URL claims.
+        setResolution({ key: lookupKey, id: NaN, error });
       });
     return () => {
       controller.abort();

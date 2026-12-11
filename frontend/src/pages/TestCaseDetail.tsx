@@ -1004,8 +1004,8 @@ export function TestCaseDetail() {
                   <div className="space-y-3">
                     {testRunHistory.slice(0, 6).map((result) => {
                       const resultProjectId = result.project_id || effectiveProjectId;
-                      const linkTarget = resultProjectId && result.test_run_id
-                        ? `/projects/${resultProjectId}/test-runs/${result.test_run_project_seq ?? result.test_run_id}/test-cases/${testCase.project_seq ?? testCase.id}`
+                      const linkTarget = resultProjectId && result.test_run_project_seq != null && testCase.project_seq != null
+                        ? `/projects/${resultProjectId}/test-runs/${result.test_run_project_seq}/test-cases/${testCase.project_seq}`
                         : null;
                       const rowClassName = 'block rounded-2xl border border-slate-200 p-3 transition hover:border-blue-300 hover:bg-blue-50/50 dark:border-slate-800 dark:hover:border-blue-800 dark:hover:bg-blue-950/20';
                       const rowContents = (

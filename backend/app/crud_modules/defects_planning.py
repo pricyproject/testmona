@@ -157,6 +157,10 @@ def update_defect(db: Session, defect_id: int, defect: DefectUpdate):
             if getattr(db_defect, key, None) != value
         )
         for key, value in update_data.items():
+            # Server-owned identity fields are never client-updatable (defense
+            # in depth alongside the DefectUpdate schema).
+            if key in {"defect_id", "project_id", "project_seq"}:
+                continue
             setattr(db_defect, key, value)
         safe_commit(db)
         db.refresh(db_defect)

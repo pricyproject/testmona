@@ -817,23 +817,23 @@ export function DefectDetail() {
                 label={t('requirement')}
                 value={detail.requirement?.title}
                 code={detail.requirement?.key}
-                to={detail.requirement
-                  ? `/projects/${projectId}/requirements/${detail.requirement.project_seq ?? detail.requirement.id}`
+                to={detail.requirement?.project_seq != null
+                  ? `/projects/${projectId}/requirements/${detail.requirement.project_seq}`
                   : undefined}
               />
               <Relationship
                 label={t('testCase')}
                 value={detail.test_case?.title}
                 code={detail.test_case?.key}
-                to={detail.test_case
-                  ? `/projects/${projectId}/test-cases/${detail.test_case.project_seq ?? detail.test_case.id}`
+                to={detail.test_case?.project_seq != null
+                  ? `/projects/${projectId}/test-cases/${detail.test_case.project_seq}`
                   : undefined}
               />
               <Relationship
                 label={t('testRun')}
                 value={detail.test_run?.name}
-                to={detail.test_run
-                  ? `/projects/${projectId}/test-runs/${detail.test_run.project_seq ?? detail.test_run.id}`
+                to={detail.test_run?.project_seq != null
+                  ? `/projects/${projectId}/test-runs/${detail.test_run.project_seq}`
                   : undefined}
               />
             </CardContent>

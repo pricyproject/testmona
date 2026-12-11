@@ -243,6 +243,7 @@ class MilestoneUpdate(BaseModel):
 
 class MilestoneLinkedTestPlan(BaseModel):
     id: int
+    project_seq: Optional[int] = None  # per-project sequence (URLs/badges)
     title: str
     status: Optional[str] = None
     target_start_date: Optional[datetime] = None

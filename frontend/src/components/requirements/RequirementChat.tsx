@@ -590,8 +590,8 @@ export function RequirementChat({
 
   const sourceHref = (s: { type?: string; id?: number | null; requirement_id?: number | null; project_seq?: number | null }) => {
     // Detail URLs resolve the segment as per-project seq first; the global id
-    // in that slot can silently open a different entity.
-    const id = s.project_seq ?? s.id ?? s.requirement_id;
+    // in that slot can silently open a different entity. No seq → no link.
+    const id = s.project_seq;
     if (id == null) return null;
     const segment = ({ defect: 'defects', test_plan: 'test-plans', test_case: 'test-cases', doc: 'docs' } as Record<string, string>)[s.type || 'requirement'] || 'requirements';
     return `/projects/${projectId}/${segment}/${id}`;

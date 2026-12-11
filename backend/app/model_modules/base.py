@@ -233,6 +233,25 @@ class MilestoneStatus(enum.Enum):
     CANCELLED = "cancelled"
 
 
+class ProjectSeqCounter(Base):
+    """High-water mark of allocated ``project_seq`` values per (entity, project).
+
+    ``MAX(project_seq)+1`` alone reuses a number when the highest row is
+    hard-deleted; this counter only ever moves forward so a seq is never
+    reused within a project (see services/sequence_service.py).
+    """
+
+    __tablename__ = "project_seq_counters"
+
+    id = Column(Integer, primary_key=True, index=True)
+    entity = Column(String(100), nullable=False)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    value = Column(Integer, nullable=False, default=0)
+    __table_args__ = (
+        UniqueConstraint("entity", "project_id", name="uq_project_seq_counters_entity_project"),
+    )
+
+
 class CustomFieldDefinition(Base):
     __tablename__ = "custom_field_definitions"
 

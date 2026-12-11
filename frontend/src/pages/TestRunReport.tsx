@@ -586,7 +586,7 @@ function RunReportPage() {
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">
                       <div>
                         <p className="font-medium">{result.test_case?.title || t('unknownTestCase')}</p>
-                        <p className="text-xs text-gray-500">TC-{result.test_case_id}</p>
+                        <p className="text-xs text-gray-500">TC-{result.test_case?.project_seq ?? result.test_case_id}</p>
                       </div>
                     </td>
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">

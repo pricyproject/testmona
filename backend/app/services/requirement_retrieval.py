@@ -234,7 +234,7 @@ def _load_test_case_docs(db, project_id: int) -> List[RetrievedDoc]:
                 steps_by_case.setdefault(case_id, []).append(f"{action or ''} {expected or ''}".strip())
     return [
         RetrievedDoc(
-            type="test_case", id=tc.id, key=tc.reference or f"TC-{tc.id}",
+            type="test_case", id=tc.id, key=tc.reference or f"TC-{tc.project_seq if getattr(tc, 'project_seq', None) is not None else tc.id}",
             title=_clean(tc.title), project_seq=getattr(tc, "project_seq", None),
             content=_join(tc.reference, tc.title, tc.description, tc.preconditions,
                           tc.steps, tc.expected_result, tc.tags,
@@ -261,7 +261,7 @@ def _load_doc_hub_docs(db, project_id: int) -> List[RetrievedDoc]:
     for d in rows:
         body = _MD_STRIP_RE.sub(" ", d.content_markdown or "")
         docs.append(RetrievedDoc(
-            type="doc", id=d.id, key=d.slug or f"DOC-{d.id}",
+            type="doc", id=d.id, key=d.slug or f"DOC-{d.project_seq if getattr(d, 'project_seq', None) is not None else d.id}",
             title=_clean(d.title), project_seq=getattr(d, "project_seq", None),
             content=_join(d.title, body, d.tags, d.classification),
         ))

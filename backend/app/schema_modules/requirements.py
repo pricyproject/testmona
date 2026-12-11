@@ -612,6 +612,7 @@ class RequirementLinkedTestCaseHistory(BaseModel):
 
 class RequirementLinkedTestPlan(BaseModel):
     id: int
+    project_seq: Optional[int] = None  # per-project sequence (URLs/badges)
     title: str
     status: Optional[str] = None
     milestone_id: Optional[int] = None

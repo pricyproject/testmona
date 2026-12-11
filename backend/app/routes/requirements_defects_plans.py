@@ -596,6 +596,7 @@ def _linked_requirement_test_plan_ids(db: Session, requirement_id: int) -> set[i
 def _test_plan_to_requirement_response(test_plan, linked: bool = False):
     return schemas.RequirementLinkedTestPlan(
         id=test_plan.id,
+        project_seq=test_plan.project_seq,
         title=test_plan.title,
         status=_enum_value(test_plan.status),
         milestone_id=test_plan.milestone_id,
@@ -2239,6 +2240,7 @@ def register_requirements_defects_plans_routes(app):
         if not rbac.has_permission(current_user, "read", defect.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
+        _attach_link_seqs(db, [defect])
         return defect
 
     @app.get("/defects/{defect_id}/detail", response_model=schemas.DefectDetail)
@@ -2342,13 +2344,9 @@ def register_requirements_defects_plans_routes(app):
         prior_status = db_defect.status
 
         update_data = defect.model_dump(exclude_unset=True)
-        if "defect_id" in update_data and not str(update_data["defect_id"] or "").strip():
-            raise HTTPException(status_code=400, detail="Defect ID is required")
         if "title" in update_data and not str(update_data["title"] or "").strip():
             raise HTTPException(status_code=400, detail="Defect title is required")
         normalized_update = {}
-        if "defect_id" in update_data:
-            normalized_update["defect_id"] = str(update_data["defect_id"]).strip()
         if "title" in update_data:
             normalized_update["title"] = str(update_data["title"]).strip()
         if normalized_update:
@@ -2438,6 +2436,7 @@ def register_requirements_defects_plans_routes(app):
             )
         batch.flush(db)
 
+        _attach_link_seqs(db, [db_defect])
         return db_defect
 
     @app.delete("/defects/{defect_id}", response_model=schemas.MessageResponse)

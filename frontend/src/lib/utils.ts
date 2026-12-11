@@ -19,7 +19,7 @@ export function entitySeq(item: SeqLike): number | undefined {
 }
 
 export function docDetailPath(doc: { id: number; project_id?: number | null; project_seq?: number | null }): string {
-  if (doc.project_id && doc.project_seq) return `/projects/${doc.project_id}/docs/${doc.project_seq}`;
+  if (doc.project_id && doc.project_seq != null) return `/projects/${doc.project_id}/docs/${doc.project_seq}`;
   return `/docs/${doc.id}`;
 }
 

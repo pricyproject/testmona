@@ -17,6 +17,7 @@ instead of returning a spurious 404. ``project_seq`` always wins when both match
 and the response reports the resolved row's real ``project_seq``.
 """
 from fastapi import Depends, HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models, rbac, schemas
@@ -40,6 +41,11 @@ _SEQ_MODELS = {
     "global-parameters": models.GlobalParameter,
     "custom-fields": models.CustomFieldDefinition,
     "requirement-folders": models.RequirementFolder,
+    "test-types": models.TestTypeDefinition,
+    "test-type-definitions": models.TestTypeDefinition,
+    "priority-definitions": models.PriorityDefinition,
+    "priorities": models.PriorityDefinition,
+    "shared-step-templates": models.SharedStepTemplate,
 }
 
 
@@ -64,6 +70,9 @@ def register_resolver_routes(app):
                 db.query(models.TestCase.id, models.TestCase.project_seq)
                 .join(models.TestSuite, models.TestCase.test_suite_id == models.TestSuite.id)
                 .filter(models.TestSuite.project_id == project_id)
+                # Soft-deleted cases keep their seq reserved but must not
+                # resolve as if live.
+                .filter(or_(models.TestCase.is_deleted.is_(None), models.TestCase.is_deleted == False))  # noqa: E712
             )
             row = base.filter(models.TestCase.project_seq == seq).first()
             if row is None:

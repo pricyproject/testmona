@@ -212,6 +212,7 @@ def enrich_milestone(db: Session, milestone: Milestone) -> Milestone:
     milestone.linked_test_plans = [
         {
             "id": plan.id,
+            "project_seq": plan.project_seq,
             "title": plan.title,
             "status": plan.status.value if plan.status else None,
             "target_start_date": plan.target_start_date,

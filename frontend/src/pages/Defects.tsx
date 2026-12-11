@@ -1529,7 +1529,13 @@ export function Defects() {
       return;
     }
     const linkedTestCase = testCases.find((testCase) => testCase.id === defect.test_case_id);
-    const testCaseSeq = defect.test_case_seq ?? linkedTestCase?.project_seq ?? defect.test_case_id;
+    const testCaseSeq = defect.test_case_seq ?? linkedTestCase?.project_seq;
+    if (testCaseSeq == null) {
+      // No per-project seq known: a global id in the seq slot could open a
+      // different case, so fall back to the (safe) case list.
+      navigate(`/projects/${projectId}/test-cases`);
+      return;
+    }
     if (defect.test_run_id && defect.test_run_seq) {
       navigate(`/projects/${projectId}/test-runs/${defect.test_run_seq}/test-cases/${testCaseSeq}`);
     } else {
