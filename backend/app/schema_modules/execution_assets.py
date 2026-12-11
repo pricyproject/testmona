@@ -276,14 +276,72 @@ class SharedStep(SharedStepBase):
 
 
 # Global Parameter Schemas
+PARAMETER_TYPES = ("string", "number", "boolean", "json")
+
+
+def validate_parameter_value(parameter_type: str, value: str) -> None:
+    """Raise ValueError unless ``value`` is a valid literal for its type."""
+    import json as _json
+
+    if parameter_type == "number":
+        try:
+            float(value.strip())
+        except (TypeError, ValueError):
+            raise ValueError("value must be a number for parameter_type 'number'")
+    elif parameter_type == "boolean":
+        if value.strip().lower() not in ("true", "false"):
+            raise ValueError("value must be 'true' or 'false' for parameter_type 'boolean'")
+    elif parameter_type == "json":
+        try:
+            _json.loads(value)
+        except (TypeError, ValueError):
+            raise ValueError("value must be valid JSON for parameter_type 'json'")
+
+
+def _clean_parameter_name(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("parameter name is required")
+    return cleaned
+
+
+def _clean_parameter_value(value: str) -> str:
+    if value is None or not str(value).strip():
+        raise ValueError("parameter value is required")
+    return value
+
+
 class GlobalParameterBase(BaseModel):
-    name: str
-    value: str
+    name: str = Field(..., min_length=1, max_length=100)
+    value: str = Field(..., min_length=1)
     description: Optional[str] = None
     parameter_type: str = "string"
-    project_id: Optional[int] = None
+    project_id: Optional[int] = Field(None, ge=1)
     is_active: bool = True
     is_encrypted: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return _clean_parameter_name(value)
+
+    @field_validator("value")
+    @classmethod
+    def validate_value(cls, value: str) -> str:
+        return _clean_parameter_value(value)
+
+    @field_validator("parameter_type")
+    @classmethod
+    def validate_parameter_type(cls, value: str) -> str:
+        cleaned = (value or "").strip().lower()
+        if cleaned not in PARAMETER_TYPES:
+            raise ValueError(f"parameter_type must be one of: {', '.join(PARAMETER_TYPES)}")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_value_matches_type(self):
+        validate_parameter_value(self.parameter_type, self.value)
+        return self
 
 
 class GlobalParameterCreate(GlobalParameterBase):
@@ -300,12 +358,39 @@ class GlobalParameterUpdate(BaseModel):
     one inside a project they cannot access. Scope is chosen at creation time and
     never changes afterwards.
     """
-    name: Optional[str] = None
-    value: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    value: Optional[str] = Field(None, min_length=1)
     description: Optional[str] = None
     parameter_type: Optional[str] = None
-    is_active: Optional[bool] = None
+    # ``is_active`` intentionally absent: deletion uses DELETE's admin/manager
+    # check, not a plain write PUT.
     is_encrypted: Optional[bool] = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_update_name(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _clean_parameter_name(value)
+
+    @field_validator("value")
+    @classmethod
+    def validate_update_value(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _clean_parameter_value(value)
+
+    @field_validator("parameter_type")
+    @classmethod
+    def validate_update_parameter_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if cleaned not in PARAMETER_TYPES:
+            raise ValueError(f"parameter_type must be one of: {', '.join(PARAMETER_TYPES)}")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_value_matches_type(self):
+        if self.parameter_type is not None and self.value is not None:
+            validate_parameter_value(self.parameter_type, self.value)
+        return self
 
 
 class GlobalParameter(GlobalParameterBase):

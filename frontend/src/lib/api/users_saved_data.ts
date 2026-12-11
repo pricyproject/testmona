@@ -129,8 +129,22 @@ export interface GlobalParameter {
 
 export const globalParametersAPI = {
   list: async (projectId?: number): Promise<GlobalParameter[]> => {
-    const response = await api.get('/global-parameters', { params: projectId != null ? { project_id: projectId } : {} });
-    return response.data;
+    // Page through every parameter instead of silently stopping at the
+    // backend's default page size.
+    const pageSize = 500;
+    const maxPages = 40;
+    const all = new Map<number, GlobalParameter>();
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      const response = await api.get('/global-parameters', {
+        params: { ...(projectId != null ? { project_id: projectId } : {}), skip: pageIndex * pageSize, limit: pageSize },
+      });
+      const page = response.data as GlobalParameter[];
+      const previousSize = all.size;
+      page.forEach((param) => all.set(param.id, param));
+      if (page.length < pageSize) break;
+      if (all.size === previousSize) throw new Error('Global parameter pagination did not advance');
+    }
+    return Array.from(all.values());
   },
   create: async (payload: { name: string; value: string; description?: string; parameter_type: string; project_id?: number | null; is_encrypted?: boolean }): Promise<GlobalParameter> => {
     const response = await api.post('/global-parameters/', payload);

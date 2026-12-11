@@ -3868,6 +3868,8 @@ export const fa = {
   deleteParameter: 'حذف پارامتر',
   deleteParameterConfirm: '«{name}» حذف شود؟ این عمل قابل بازگشت نیست.',
   parameterNameRequired: 'نام و مقدار الزامی است',
+  parameterValueRequired: 'مقدار الزامی است',
+  parameterValueTypeMismatch: 'مقدار با نوع انتخاب‌شده مطابقت ندارد',
   globalParametersAdmin: 'پارامترهای سراسری (مدیر)',
   globalParametersAdminDescription: 'پارامترهای مشترک بین همه پروژه‌ها. فقط برای ابرکاربر.',
   generateTestCases: 'تولید موارد آزمون',

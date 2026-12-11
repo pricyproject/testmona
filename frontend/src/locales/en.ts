@@ -4046,6 +4046,8 @@ export const en = {
   deleteParameter: 'Delete parameter',
   deleteParameterConfirm: 'Delete "{name}"? This cannot be undone.',
   parameterNameRequired: 'Name and value are required',
+  parameterValueRequired: 'Value is required',
+  parameterValueTypeMismatch: 'Value does not match the selected type',
   globalParametersAdmin: 'Global Parameters (Admin)',
   globalParametersAdminDescription: 'Cross-project parameters available to every project. Superuser only.',
   generateTestCases: 'Generate Test Cases',

@@ -2,7 +2,7 @@
 System settings routes for managing system-wide configuration.
 """
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Path, Query
 from sqlalchemy.orm import Session
 from typing import List
 import json
@@ -143,6 +143,12 @@ def validate_system_setting_value(key: str, value: str | None) -> str | None:
 
 def register_system_settings_routes(app):
     """Register system settings routes with the FastAPI app."""
+
+    def require_project_exists(db: Session, project_id: int) -> None:
+        from ..models import Project
+
+        if db.query(Project).filter(Project.id == project_id).first() is None:
+            raise HTTPException(status_code=404, detail="Project not found")
     
     # First-run setup status (public). Drives the web-based install wizard:
     # when no account exists yet, the frontend routes the visitor to /setup to
@@ -606,6 +612,7 @@ def register_system_settings_routes(app):
             if not rbac.has_global_permission(current_user, "manage_users"):
                 raise HTTPException(status_code=403, detail="Only admins can create global parameters")
         else:
+            require_project_exists(db, parameter.project_id)
             if not rbac.has_permission(current_user, "write", parameter.project_id, db):
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -642,9 +649,9 @@ def register_system_settings_routes(app):
     @app.get("/global-parameters", response_model=List[schemas.GlobalParameter],
              dependencies=[Depends(require_project_feature("global_parameters"))])
     def read_global_parameters(
-        project_id: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        project_id: int = Query(None, ge=1),
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -654,6 +661,7 @@ def register_system_settings_routes(app):
             if not rbac.has_global_permission(current_user, "manage_users"):
                 raise HTTPException(status_code=403, detail="Only admins can view global parameters")
         else:
+            require_project_exists(db, project_id)
             if not rbac.has_permission(current_user, "read", project_id, db):
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -672,9 +680,10 @@ def register_system_settings_routes(app):
             results.append(view)
         return results
 
-    @app.get("/global-parameters/{param_id}", response_model=schemas.GlobalParameter)
+    @app.get("/global-parameters/{param_id}", response_model=schemas.GlobalParameter,
+             dependencies=[Depends(require_project_feature("global_parameters"))])
     def read_global_parameter(
-        param_id: int,
+        param_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -700,10 +709,11 @@ def register_system_settings_routes(app):
             view = view.model_copy(update={"value": "••••••"})
         return view
 
-    @app.put("/global-parameters/{param_id}", response_model=schemas.GlobalParameter)
+    @app.put("/global-parameters/{param_id}", response_model=schemas.GlobalParameter,
+             dependencies=[Depends(require_project_feature("global_parameters"))])
     def update_global_parameter(
-        param_id: int,
         parameter: schemas.GlobalParameterUpdate,
+        param_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -727,6 +737,14 @@ def register_system_settings_routes(app):
             if conflict is not None and conflict.id != db_parameter.id:
                 raise HTTPException(status_code=400, detail="A parameter with that name already exists in this scope")
 
+        # A type-only or value-only change must still fit the merged pair.
+        merged_type = changes.get("parameter_type", db_parameter.parameter_type)
+        merged_value = changes.get("value", db_parameter.value)
+        try:
+            schemas.validate_parameter_value(merged_type, merged_value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
         db_parameter = crud.update_global_parameter(db, param_id=param_id, parameter=changes)
         
         # Create audit trail
@@ -749,9 +767,10 @@ def register_system_settings_routes(app):
         
         return db_parameter
 
-    @app.delete("/global-parameters/{param_id}", response_model=schemas.MessageResponse)
+    @app.delete("/global-parameters/{param_id}", response_model=schemas.MessageResponse,
+             dependencies=[Depends(require_project_feature("global_parameters"))])
     def delete_global_parameter(
-        param_id: int,
+        param_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):

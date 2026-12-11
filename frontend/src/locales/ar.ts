@@ -3894,6 +3894,8 @@ export const ar = {
   deleteParameter: 'حذف المعامل',
   deleteParameterConfirm: 'حذف "{name}"؟ لا يمكن التراجع عن هذا.',
   parameterNameRequired: 'الاسم والقيمة مطلوبان',
+  parameterValueRequired: 'القيمة مطلوبة',
+  parameterValueTypeMismatch: 'القيمة لا تطابق النوع المحدد',
   globalParametersAdmin: 'المعاملات العامة (المسؤول)',
   globalParametersAdminDescription: 'معاملات مشتركة متاحة لكل المشاريع. للمسؤول الأعلى فقط.',
   generateTestCases: 'إنشاء حالات الاختبار',

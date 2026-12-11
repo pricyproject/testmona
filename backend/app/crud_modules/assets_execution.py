@@ -193,7 +193,12 @@ def get_global_parameter(db: Session, param_id: int):
 
 
 def get_global_parameter_by_name(db: Session, name: str, project_id: int = None):
-    query = db.query(GlobalParameter).filter(GlobalParameter.name == name, GlobalParameter.is_active == True)
+    # Case-insensitive, trimmed comparison so "Foo", "foo" and " Foo" collide.
+    normalized_name = (name or "").strip().lower()
+    query = db.query(GlobalParameter).filter(
+        func.lower(func.trim(GlobalParameter.name)) == normalized_name,
+        GlobalParameter.is_active == True,  # noqa: E712
+    )
     if project_id is None:
         query = query.filter(GlobalParameter.project_id.is_(None))
     else:

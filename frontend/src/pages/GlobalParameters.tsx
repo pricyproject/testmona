@@ -3,7 +3,6 @@ import { useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useAuthStore } from '@/stores/authStore';
-import { usePermissions } from '@/hooks/usePermissions';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -72,7 +71,6 @@ function ParametersManager({ projectId }: ManagerProps) {
   const { formatDateTime } = useDateFormat();
   const { toast } = useToast();
   const user = useAuthStore((state) => state.user);
-  const { canWrite } = usePermissions();
 
   const isProjectPage = projectId != null;
   // Cross-project globals are admin-or-higher only — both to view and to manage.
@@ -81,7 +79,8 @@ function ParametersManager({ projectId }: ManagerProps) {
   const isAdmin = Boolean(user?.is_superuser) || user?.role?.toLowerCase() === 'admin';
   // Who can mutate which scope. Project params: anyone who reached the (guarded)
   // project page — the backend still enforces write. Global params: admins+.
-  const canManageProject = isProjectPage && canWrite;
+  const { canWrite: projectCanWrite } = useProjectPermissions(projectId);
+  const canManageProject = isProjectPage && projectCanWrite;
   // Deleting a parameter is a manager+ action even though testers can create/edit
   // (write) them — so the delete control needs the project's manage capability.
   const { canManageProject: canDeleteProjectParam } = useProjectPermissions(projectId);
@@ -129,7 +128,7 @@ function ParametersManager({ projectId }: ManagerProps) {
   useEffect(() => {
     load();
 
-  }, [projectId]);
+  }, [projectId, canViewGlobal]);
 
   useEffect(() => {
     if (dialogOpen) setTimeout(() => nameInputRef.current?.focus(), 100);
@@ -157,8 +156,21 @@ function ParametersManager({ projectId }: ManagerProps) {
   };
 
   const handleSave = async () => {
-    if (!form.name.trim() || !form.value.trim()) {
+    if (!form.name.trim()) {
       toast({ title: t('error'), description: t('parameterNameRequired'), variant: 'destructive' });
+      return;
+    }
+    if (!form.value.trim()) {
+      toast({ title: t('error'), description: t('parameterValueRequired'), variant: 'destructive' });
+      return;
+    }
+    const trimmedValue = form.value.trim();
+    const typeMismatch =
+      (form.parameter_type === 'number' && Number.isNaN(Number(trimmedValue))) ||
+      (form.parameter_type === 'boolean' && !['true', 'false'].includes(trimmedValue.toLowerCase())) ||
+      (form.parameter_type === 'json' && (() => { try { JSON.parse(trimmedValue); return false; } catch { return true; } })());
+    if (typeMismatch) {
+      toast({ title: t('error'), description: t('parameterValueTypeMismatch'), variant: 'destructive' });
       return;
     }
     // Guard the scope the user is actually allowed to write to (defence in depth
@@ -176,7 +188,7 @@ function ParametersManager({ projectId }: ManagerProps) {
       if (editingId == null) {
         await globalParametersAPI.create({
           name: form.name.trim(),
-          value: form.value,
+          value: trimmedValue,
           description: form.description.trim() || undefined,
           parameter_type: form.parameter_type,
           // Scope decides where it lives. Editing never moves a parameter.
@@ -187,7 +199,7 @@ function ParametersManager({ projectId }: ManagerProps) {
       } else {
         await globalParametersAPI.update(editingId, {
           name: form.name.trim(),
-          value: form.value,
+          value: trimmedValue,
           description: form.description.trim(),
           parameter_type: form.parameter_type,
           is_encrypted: form.is_encrypted,
@@ -254,8 +266,12 @@ function ParametersManager({ projectId }: ManagerProps) {
     return colors[type] || 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400';
   };
 
+  const MASKED_VALUE = '••••••';
   const displayValue = (param: GlobalParameter) =>
-    param.is_encrypted && !showEncrypted ? '••••••••' : param.value;
+    param.is_encrypted && (!showEncrypted || param.value === MASKED_VALUE) ? '••••••••' : param.value;
+  // Only users who can read secrets (admins / project writers) get the toggle;
+  // for everyone else the backend value is already the literal mask.
+  const canRevealSecrets = canManageGlobal || canManageProject;
 
   const renderParamCard = (param: GlobalParameter, opts: { canManage: boolean; canDelete: boolean; scope: ParamScope }) => {
     const overridesGlobal = opts.scope === 'project' && globalParamNames.has(param.name);
@@ -383,10 +399,12 @@ function ParametersManager({ projectId }: ManagerProps) {
             className={isRTL ? 'pr-10' : 'pl-10'}
           />
         </div>
-        <Button variant="outline" size="sm" onClick={() => setShowEncrypted(!showEncrypted)}>
-          {showEncrypted ? <Unlock className="h-4 w-4 mr-1" /> : <Lock className="h-4 w-4 mr-1" />}
-          {showEncrypted ? t('hideEncrypted') : t('showEncrypted')}
-        </Button>
+        {canRevealSecrets && (
+          <Button variant="outline" size="sm" onClick={() => setShowEncrypted(!showEncrypted)}>
+            {showEncrypted ? <Unlock className="h-4 w-4 mr-1" /> : <Lock className="h-4 w-4 mr-1" />}
+            {showEncrypted ? t('hideEncrypted') : t('showEncrypted')}
+          </Button>
+        )}
       </div>
 
       {loading ? (
@@ -562,7 +580,12 @@ function ParametersManager({ projectId }: ManagerProps) {
 // (The former standalone /global-parameters admin page was merged into this one.)
 export function GlobalParameters() {
   const { projectId } = useParams<{ projectId: string }>();
-  return <ParametersManager projectId={projectId ? parseInt(projectId) : null} />;
+  const { t } = useTranslation();
+  const numericProjectId = projectId ? Number(projectId) : null;
+  if (numericProjectId == null || !Number.isInteger(numericProjectId) || numericProjectId <= 0) {
+    return <div className="p-6 text-muted-foreground">{t('invalidProjectId')}</div>;
+  }
+  return <ParametersManager projectId={numericProjectId} />;
 }
 
 export default GlobalParameters;
