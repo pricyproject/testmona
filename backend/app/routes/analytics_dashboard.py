@@ -266,7 +266,8 @@ def _display_user(user):
 
 def _trend(current, previous):
     if previous == 0:
-        return {"current": current, "trend": "up" if current > 0 else "stable", "change": current}
+        # No baseline period: don't fabricate an improvement trend.
+        return {"current": current, "trend": "stable", "change": 0}
     change = round(current - previous, 1)
     return {
         "current": current,
@@ -278,7 +279,7 @@ def _trend(current, previous):
 def _metrics_for_period(db, project_id, start_at, end_at):
     total_test_cases = db.query(models.TestCase).join(models.TestSuite).filter(
         models.TestSuite.project_id == project_id,
-        models.TestCase.is_deleted == False,
+        (models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False)),
     ).count()
     results = db.query(models.TestResult).join(models.TestRun).join(
         models.TestCase, models.TestCase.id == models.TestResult.test_case_id
@@ -373,8 +374,8 @@ def _team_performance_for_period(metrics):
             "avg_execution_time_hours": 0,
             "_durations": [],
         })
-        entry["executed"] += 1
         if status in {"passed", "failed", "blocked", "skipped"}:
+            entry["executed"] += 1
             entry[status] += 1
         if result.execution_time is not None:
             entry["_durations"].append(result.execution_time / 3600)
@@ -509,7 +510,7 @@ def _build_shareable_report_content(
         ]
         total_test_cases = (
             db.query(models.TestCase)
-            .filter(models.TestCase.test_suite_id.in_(test_suite_ids), models.TestCase.is_deleted == False)
+            .filter(models.TestCase.test_suite_id.in_(test_suite_ids), (models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False)))
             .count()
             if test_suite_ids else 0
         )
@@ -913,7 +914,9 @@ def register_analytics_dashboard_routes(app):
             change = data.get("change", 0)
             return {
                 "category": category,
+                "category_key": {"Test Execution": "execution", "Test Stability": "stability", "Defect Analysis": "defect"}.get(category, "execution"),
                 "metric": metric,
+                "metric_key": metric_key,
                 "value": f"{data.get('current', 0)}{suffix}",
                 "trend": data.get("trend", "stable"),
                 "change": change,

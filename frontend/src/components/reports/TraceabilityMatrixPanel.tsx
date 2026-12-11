@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
@@ -44,6 +45,15 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
     traceabilityFilters.coverage_status !== 'all' ||
     traceabilityFilters.test_status !== 'all';
   const dir = isRTL ? 'rtl' : 'ltr';
+  const priorityWord = (pr?: string) => {
+    const known = ['low', 'medium', 'high', 'critical'];
+    return pr && known.includes(pr.toLowerCase()) ? t(pr.toLowerCase() as any) : (pr || '');
+  };
+  const requirementStatusLabel = (s?: string) => {
+    const m: Record<string, string> = { approved: 'approved', draft: 'draft', in_progress: 'inProgress' };
+    const key = m[String(s || '').toLowerCase()];
+    return key ? t(key as any) : String(s || '').replace(/_/g, ' ');
+  };
   const statusLabels: Record<string, string> = {
     passed: t('reports_statusPassed'),
     failed: t('reports_statusFailed'),
@@ -82,10 +92,13 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
     );
   };
 
+  const panelTopRef = useRef<HTMLDivElement>(null);
+  const goToPage = (page: number) => { setTraceabilityPage(page); requestAnimationFrame(() => panelTopRef.current?.scrollIntoView({ block: 'start' })); };
+
   return (
-    <div className="space-y-6">
+    <div ref={panelTopRef} className="space-y-6 scroll-mt-24">
       {/* Summary Cards */}
-      {traceabilityData && <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+      {traceabilityData && !isLoading && !searchPending && <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
         <Card>
           <CardContent className="p-6">
             <div className="flex items-center justify-between">
@@ -288,11 +301,11 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                       <div className="flex flex-wrap items-center gap-2 mb-1">
                         <span className="font-mono text-sm font-bold text-blue-600">{item.requirement_key || `REQ-${item.requirement_id}`}</span>
                         <Badge variant={item.requirement_status === 'approved' ? 'default' : 'outline-solid'} className="capitalize">
-                          {item.requirement_status}
+                          {requirementStatusLabel(item.requirement_status)}
                         </Badge>
                         {item.requirement_priority && (
                           <Badge variant="secondary" className="capitalize">
-                            {t('reports_xPriority', { name: item.requirement_priority })}
+                            {t('reports_xPriority', { name: priorityWord(item.requirement_priority) })}
                           </Badge>
                         )}
                         {Number(item.open_defects_count || 0) > 0 && (
@@ -381,17 +394,14 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                                 </td>
                                 <td className="px-6 py-4 text-center">
                                   <Badge variant="outline" className="capitalize text-xs">
-                                    {tc.coverage_type || 'functional'}
+                                    {tc.coverage_type ? tc.coverage_type : t('reports_coverageFunctional')}
                                   </Badge>
                                 </td>
                                 <td className="px-6 py-4">
-                                  <Link
-                                    to={executionPath}
-                                    className="flex items-center justify-center gap-2 rounded-md px-2 py-1 underline-offset-4 hover:bg-blue-50 hover:text-blue-700 hover:underline dark:hover:bg-blue-950/30 dark:hover:text-blue-300"
-                                  >
+                                  <span className="flex items-center justify-center gap-2 px-2 py-1">
                                     {getStatusIcon(tc.status)}
                                     <span className="capitalize text-sm">{statusLabels[normalizedStatus] ?? normalizedStatus.replace(/_/g, ' ')}</span>
-                                  </Link>
+                                  </span>
                                 </td>
                                 <td className="px-6 py-4 text-center">{renderDefects(tc)}</td>
                                 <td className="px-6 py-4 text-end text-sm text-gray-600 dark:text-gray-400">
@@ -438,17 +448,14 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                                 </div>
                               </div>
                               <Badge variant="outline" className="capitalize text-xs shrink-0">
-                                {tc.coverage_type || 'functional'}
+                                {tc.coverage_type ? tc.coverage_type : t('reports_coverageFunctional')}
                               </Badge>
                             </div>
                             <div className="flex items-center justify-between gap-2 text-sm">
-                              <Link
-                                to={executionPath}
-                                className="flex items-center gap-1.5 rounded-md px-2 py-1 -ms-2 hover:bg-blue-50 dark:hover:bg-blue-950/30"
-                              >
+                              <span className="flex items-center gap-1.5 px-2 py-1 -ms-2">
                                 {getStatusIcon(tc.status)}
                                 <span className="capitalize">{statusLabels[normalizedStatus] ?? normalizedStatus.replace(/_/g, ' ')}</span>
-                              </Link>
+                              </span>
                               <span className="text-xs text-gray-500">
                                 {tc.last_executed ? formatDate(tc.last_executed) : t('reports_never')}
                               </span>
@@ -522,7 +529,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                   variant="outline"
                   size="sm"
                   disabled={traceabilityPage === 0}
-                  onClick={() => setTraceabilityPage((p) => Math.max(0, p - 1))}
+                  onClick={() => goToPage(Math.max(0, traceabilityPage - 1))}
                 >
                   {isRTL
                     ? <ChevronRight className="h-4 w-4 me-1" />
@@ -533,7 +540,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                   variant="outline"
                   size="sm"
                   disabled={(traceabilityPage + 1) * TRACEABILITY_PAGE_SIZE >= (traceabilityData.matched_requirements ?? 0)}
-                  onClick={() => setTraceabilityPage((p) => p + 1)}
+                  onClick={() => goToPage(traceabilityPage + 1)}
                 >
                   {t('reports_paginationNext')}
                   {isRTL

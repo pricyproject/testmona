@@ -17,7 +17,7 @@ export function SectionNav({ ctx }: { ctx: ReportsData }) {
   ];
 
   return (
-    <nav aria-label={t('reportsPageTitle')} className="grid grid-cols-1 gap-3 md:grid-cols-3">
+    <nav aria-label={t('reportsPageTitle')} className="grid grid-cols-3 gap-2 sm:gap-3">
       {sections.map((section) => {
         const Icon = section.icon;
         const loading = sectionLoading(section.key);
@@ -27,7 +27,7 @@ export function SectionNav({ ctx }: { ctx: ReportsData }) {
             key={section.key}
             to={{ pathname: `/projects/${projectId}/reports/${section.key}`, search }}
             aria-current={active ? 'page' : undefined}
-            className={`rounded-lg border p-4 text-start transition-all ${
+            className={`rounded-lg border p-3 text-start transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:p-4 ${
               active
                 ? 'border-blue-500 bg-blue-50 text-blue-900 shadow-xs dark:border-blue-500 dark:bg-blue-950/30 dark:text-blue-100'
                 : 'border-gray-200 bg-white text-gray-700 hover:border-blue-300 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300'
@@ -40,7 +40,7 @@ export function SectionNav({ ctx }: { ctx: ReportsData }) {
               </div>
               {loading && <Loader2 className="h-4 w-4 animate-spin text-blue-500" />}
             </div>
-            <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">{section.desc}</p>
+            <p className="mt-2 hidden text-xs text-gray-500 dark:text-gray-400 md:block">{section.desc}</p>
           </Link>
         );
       })}

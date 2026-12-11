@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Activity, AlertCircle, ArrowDownRight, ArrowUpRight, Bug, Calendar, CheckCircle, Clock,
-  Download, Info, Loader2, Minus, RefreshCw, Settings, Target, TrendingDown, TrendingUp, Users,
+  Download, Info, Loader2, Minus, Settings, Target, TrendingDown, TrendingUp, Users,
   XCircle, Zap, GripVertical,
 } from 'lucide-react';
 import {
@@ -55,9 +55,9 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
   const navigate = useNavigate();
   const { search } = useLocation();
   const {
-    timeRange, setTimeRange, isEditMode, handleToggleEditMode, loadDashboardAnalytics,
+    timeRange, setTimeRange, isEditMode, handleToggleEditMode,
     handleExportReport, dashboardAnalytics, analyticsTimeSeries, dashboardWidgets,
-    setDashboardWidgets, error, selectedProject, layoutLoading, layoutSaving,
+    setDashboardWidgets, selectedProject, layoutLoading, layoutSaving, canWrite, handleCancelEditMode,
   } = ctx;
   const isLoading = ctx.sectionLoading('overview');
 
@@ -114,7 +114,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
   }, [trendPoints]);
 
   const sensors = useSensors(
-    useSensor(PointerSensor),
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
 
@@ -131,7 +131,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
   // Per-widget metadata: definition (for tooltip), whether a rising value is good,
   // and a drill-down target (an in-page section or an external route).
   const widgetMeta: Record<string, WidgetMeta> = {
-    coverage: { def: t('reports_widgetDefCoverage'), goodOnUp: true, drill: { section: 'coverage-risk' } },
+    coverage: { def: t('reports_widgetDefCoverage'), goodOnUp: true, drill: { section: 'activity' } },
     passRate: { def: t('reports_widgetDefPassRate'), goodOnUp: true, drill: { section: 'coverage-risk' } },
     failureTrends: {
       def: t('reports_widgetDefFailureTrends'),
@@ -158,7 +158,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             ) : (
               <div className="text-center text-gray-500">
                 <AlertCircle className="h-6 w-6 mx-auto mb-1 text-gray-400" />
-                <div className="text-sm">{error || t('reports_noAnalyticsData')}</div>
+                <div className="text-sm">{t('reports_noAnalyticsData')}</div>
               </div>
             )}
           </CardContent>
@@ -206,7 +206,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
     return (
       <Card
-        className={`h-full ${interactive ? 'cursor-pointer transition-colors hover:border-blue-400 dark:hover:border-blue-500' : ''}`}
+        className={`h-full ${interactive ? 'cursor-pointer transition-colors hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:border-blue-500' : ''}`}
         onClick={interactive ? handleDrill : undefined}
         role={interactive ? 'button' : undefined}
         tabIndex={interactive ? 0 : undefined}
@@ -216,13 +216,13 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             handleDrill();
           }
         }}
-        aria-label={interactive ? t(widget.title) : undefined}
+        aria-label={interactive ? `${t(widget.title as any)}: ${fmtMetric(data.current)}${valueSuffix}` : undefined}
       >
         <CardHeader className="pb-2">
           <div className="flex items-center justify-between gap-1">
             <CardTitle className="text-sm font-medium text-gray-600 dark:text-gray-400">{t(widget.title as any)}</CardTitle>
             {m && (
-              <span title={m.def} aria-label={m.def} className="text-gray-400">
+              <span title={m.def} aria-label={m.def} onClick={(e) => e.stopPropagation()} className="text-gray-400">
                 <Info className="h-3.5 w-3.5" />
               </span>
             )}
@@ -308,11 +308,11 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
           ) : !trendPoints.length || !trendStats.hasSignal ? (
             <div className="flex h-72 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-4 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
               <Activity className="mb-2 h-8 w-8 text-gray-400" />
-              {!analyticsTimeSeries && error ? error : t('reports_noTrendData')}
+              {t('reports_noTrendData')}
             </div>
           ) : (
             <>
-              {trendStats.activeDays > 1 && <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+              {trendStats.activeDays >= 3 && <div className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
                 <span className={insightTone} aria-hidden>
                   <InsightIcon className="h-4 w-4" />
                 </span>
@@ -320,7 +320,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               </div>}
               {/* Charts stay LTR internally; RTL users instead get a reversed time
                   axis so the direction of time reads correctly in every locale. */}
-              <div className="mt-1 h-72" dir="ltr">
+              <div className="mt-1 h-72" dir="ltr" role="img" aria-label={t('reports_trendChartAria', { executed: trendStats.executed, pass: Math.round(trendStats.avgPassRate) })}>
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={trendPoints} margin={{ top: 12, right: 12, left: -8, bottom: 0 }}>
                     <defs>
@@ -354,6 +354,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                       className="text-gray-400"
                       width={34}
                       tickFormatter={(value) => `${value}%`}
+                      label={{ value: t('reports_axisRate'), angle: -90, position: 'insideLeft', fill: 'currentColor', fontSize: 10 }}
                     />
                     <YAxis
                       yAxisId="count"
@@ -364,6 +365,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                       tick={{ fontSize: 11, fill: 'currentColor' }}
                       className="text-gray-400"
                       width={34}
+                      label={{ value: t('reports_axisCount'), angle: 90, position: 'insideRight', fill: 'currentColor', fontSize: 10 }}
                     />
                     <Tooltip
                       content={(props) => <TrendTooltip {...props} hidden={hiddenSeries} />}
@@ -398,7 +400,6 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                       yAxisId="rate"
                       type="monotone"
                       dataKey="passRate"
-                      connectNulls
                       name={seriesLabel('passRate')}
                       hide={!!hiddenSeries.passRate}
                       stroke="#10b981"
@@ -452,8 +453,8 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-4 flex-wrap">
-          <Select value={timeRange} onValueChange={setTimeRange}>
-            <SelectTrigger className="w-32">
+          <Select value={timeRange} onValueChange={setTimeRange} disabled={isLoading}>
+            <SelectTrigger className="w-32" aria-label={t('reports_periodLabel')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -463,14 +464,13 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               <SelectItem value="90d">{t('reports_timeLast90d')}</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant={isEditMode ? 'default' : 'outline-solid'} onClick={handleToggleEditMode} disabled={layoutLoading || layoutSaving}>
+          {canWrite && <Button variant={isEditMode ? 'default' : 'outline-solid'} onClick={handleToggleEditMode} disabled={layoutLoading || layoutSaving}>
             {layoutLoading || layoutSaving ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Settings className="h-4 w-4 me-2" />}
             {isEditMode ? t('reports_saveLayout') : t('reports_customize')}
-          </Button>
-          <Button variant="outline" onClick={() => loadDashboardAnalytics()} disabled={isLoading}>
-            <RefreshCw className="h-4 w-4 mr-2" />
-            {t('reports_refresh')}
-          </Button>
+          </Button>}
+          {isEditMode && <Button variant="outline" onClick={handleCancelEditMode} disabled={layoutSaving}>
+            {t('cancel')}
+          </Button>}
           {dashboardAnalytics?.generated_at && (
             <span className="text-xs text-gray-500 dark:text-gray-400">
               {t('reports_updatedTime', { time: formatDateTime(dashboardAnalytics.generated_at, { timeStyle: 'medium' }) })}
@@ -479,7 +479,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
         </div>
         <div className="flex gap-2">
           <Button variant="outline" onClick={handleExportReport} disabled={isLoading}>
-            <Download className="h-4 w-4 mr-2" />
+            <Download className="h-4 w-4 me-2" />
             {t('reports_exportDashboard')}
           </Button>
         </div>
@@ -487,7 +487,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
       {isLoading && (
         <div className="flex items-center justify-center py-8">
-          <Loader2 className="h-8 w-8 animate-spin text-blue-600 mr-2" />
+          <Loader2 className="h-8 w-8 animate-spin text-blue-600 me-2" />
           <span className="text-gray-600">{t('reports_loadingAnalyticsData')}</span>
         </div>
       )}
@@ -536,7 +536,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_defectsFound')}</span>
-                <Badge variant="destructive">{fmtMetric(dashboardAnalytics?.recent_activity?.defects_found ?? 0)}</Badge>
+                <Badge variant={(dashboardAnalytics?.recent_activity?.defects_found ?? 0) > 0 ? 'destructive' : 'secondary'}>{fmtMetric(dashboardAnalytics?.recent_activity?.defects_found ?? 0)}</Badge>
               </div>
             </div>
           </CardContent>
@@ -561,7 +561,9 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_productivityScore')}</span>
-                <Badge className="bg-green-600">{fmtMetric(dashboardAnalytics?.team_performance?.productivity_score ?? 0)}%</Badge>
+                {(dashboardAnalytics?.team_performance?.productivity_score ?? 0) > 0
+                  ? <Badge className="bg-green-600">{fmtMetric(dashboardAnalytics?.team_performance?.productivity_score ?? 0)}%</Badge>
+                  : <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.team_performance?.productivity_score ?? 0)}%</Badge>}
               </div>
             </div>
           </CardContent>
@@ -586,9 +588,9 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_releaseDeadline')}</span>
-                <Badge variant="destructive">{dashboardAnalytics?.upcoming_items?.milestone?.target_date
+                <Badge variant={dashboardAnalytics?.upcoming_items?.milestone?.target_date || (dashboardAnalytics?.upcoming_items?.release_deadline && dashboardAnalytics.upcoming_items.release_deadline !== 'N/A') ? 'secondary' : 'outline'}>{dashboardAnalytics?.upcoming_items?.milestone?.target_date
                   ? formatDate(dashboardAnalytics.upcoming_items.milestone.target_date, { dateStyle: 'medium', timeZone: 'UTC' })
-                  : (dashboardAnalytics?.upcoming_items?.release_deadline ?? 'N/A')}</Badge>
+                  : (dashboardAnalytics?.upcoming_items?.release_deadline ?? t('notAvailable'))}</Badge>
               </div>
             </div>
           </CardContent>
@@ -609,7 +611,7 @@ function SortableWidget({ widget, label, children }: { widget: DashboardWidgetDe
       <button
         type="button"
         ref={setActivatorNodeRef}
-        className="absolute bottom-2 end-2 z-10 cursor-grab touch-none rounded-md border bg-background p-1 shadow-xs"
+        className="absolute bottom-2 end-2 z-10 cursor-grab touch-none rounded-md border bg-background p-2 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         {...attributes}
         {...listeners}
         aria-label={label}

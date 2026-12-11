@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useToast } from '@/hooks/use-toast';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
@@ -43,7 +44,21 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   const [layoutSaving, setLayoutSaving] = useState(false);
   const layoutLookupSucceeded = useRef(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [timeRange, setTimeRange] = useState('7d');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [timeRangeState, setTimeRangeState] = useState(() => {
+    const fromUrl = searchParams.get('time_range');
+    return fromUrl && ['24h', '7d', '30d', '90d'].includes(fromUrl) ? fromUrl : '7d';
+  });
+  const timeRange = timeRangeState;
+  // Keep the range in the URL (linkable / refresh-safe); replace so no history spam.
+  const setTimeRange = useCallback((value: string) => {
+    setTimeRangeState(value);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (value === '7d') next.delete('time_range'); else next.set('time_range', value);
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
   const [isEditMode, setIsEditMode] = useState(false);
   const [loadingByTab, setLoadingByTab] = useState<Partial<Record<LoadKey, boolean>>>({});
   const setTabLoading = (tab: LoadKey, value: boolean) =>
@@ -153,8 +168,9 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
         analyticsAPI.getAnalyticsTimeSeries(selectedProject, timeRange),
       ]);
       if (!isLatestRequest('dashboard', seq)) return true;
-      setDashboardAnalytics(data.status === 'fulfilled' ? data.value : null);
-      setAnalyticsTimeSeries(timeSeries.status === 'fulfilled' ? timeSeries.value : null);
+      // Keep previously loaded data on a failed refresh (stale + error banner beats blank).
+      setDashboardAnalytics((prev) => data.status === 'fulfilled' ? data.value : prev);
+      setAnalyticsTimeSeries((prev) => timeSeries.status === 'fulfilled' ? timeSeries.value : prev);
       return recordPartialFailures('dashboard', t('reports_errorDashboardAnalytics'), [data, timeSeries]);
     } finally {
       endRequest('dashboard', seq);
@@ -185,7 +201,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load granular insights:', err);
       if (!isLatestRequest('granular', seq)) return false;
-      setGranularInsights(null);
+      // keep previous insights on transient failure
       setError('granular', t('reports_errorGranularInsights'));
       return false;
     } finally {
@@ -252,7 +268,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load traceability data:', err);
       if (!isLatestRequest('traceability', seq)) return false;
-      setTraceabilityData(null);
+      // keep previous traceability data on transient failure
       setError('traceability', t('reports_errorTraceabilityData'));
       return false;
     } finally {
@@ -274,8 +290,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       ]);
       if (!isLatestRequest('coverage', seq)) return true;
       const reports = coverage.status === 'fulfilled' ? coverage.value : null;
-      setCoverageReports((Array.isArray(reports) ? reports : [reports]).filter(Boolean));
-      setTestExecutionStatus(executionStatus.status === 'fulfilled' ? executionStatus.value : null);
+      if (coverage.status === 'fulfilled') setCoverageReports((Array.isArray(reports) ? reports : [reports]).filter(Boolean));
+      setTestExecutionStatus((prev) => executionStatus.status === 'fulfilled' ? executionStatus.value : prev);
       return recordPartialFailures('coverage', t('reports_errorCoverageData'), [coverage, executionStatus]);
     } finally {
       endRequest('coverage', seq);
@@ -295,7 +311,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load activity statistics:', err);
       if (!isLatestRequest('activity', seq)) return false;
-      setActivityStats(null);
+      // keep previous activity stats on transient failure
       setError('activity', t('reports_errorActivityStatistics'));
       return false;
     } finally {
@@ -318,7 +334,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load test activity:', err);
       if (!isLatestRequest('test-activity', seq)) return false;
-      setTestActivity(null);
+      // keep previous test activity on transient failure
       setError('test-activity', t('reports_errorTestActivity'));
       return false;
     } finally {
@@ -353,7 +369,6 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       setIsEditMode(true);
       return;
     }
-    setIsEditMode(false);
     setLayoutSaving(true);
     const shouldSync = Boolean(userId && canWrite);
     const local = saveWidgetLayout(selectedProject, userId, dashboardWidgets, shouldSync);
@@ -393,6 +408,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       console.error('Failed to sync layout to backend:', err);
     } finally {
       setLayoutSaving(false);
+      setIsEditMode(false);
     }
     const saved = synced || local;
     toast({
@@ -403,6 +419,12 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
           : shouldSync ? t('reports_toast_layoutPartialSave') : t('reports_toast_layoutSavedLocal'),
       variant: saved ? 'default' : 'destructive',
     });
+  };
+
+  // Discard in-progress reorder: restore the last saved local layout.
+  const handleCancelEditMode = () => {
+    if (selectedProject != null) setDashboardWidgets(loadWidgetLayout(selectedProject, userId).widgets);
+    setIsEditMode(false);
   };
 
   // Refresh the data for the active section and report the outcome honestly.
@@ -552,6 +574,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     loadTestActivity,
     handleGenerateCoverageReport,
     handleToggleEditMode,
+    handleCancelEditMode,
+    canWrite,
     handleGenerateAnalytics,
     handleExportReport,
   };

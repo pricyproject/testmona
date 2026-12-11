@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/authStore';
 import { isAdminUser } from '@/utils/roles';
 import { ReportsData } from '@/hooks/useReportsData';
+import { formatNumber } from '@/utils/datetime';
 
 type TFunc = ReturnType<typeof useTranslation>['t'];
 
@@ -52,7 +53,18 @@ const ENTITY_ICONS: Record<string, React.ReactNode> = {
 const humanize = (value: string) => String(value || '').replace(/_/g, ' ').trim();
 
 export function ActivitySection({ ctx }: { ctx: ReportsData }) {
-  const { t, isRTL } = useTranslation();
+  const { t, isRTL, language } = useTranslation();
+  const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 0 });
+  const actionLabel = (a: string) => {
+    const m: Record<string, string> = { create: 'create', update: 'edit', edit: 'edit', delete: 'delete', execute: 'execute', logout: 'logout' };
+    const k = m[a.toLowerCase()];
+    return k ? t(k as any) : humanize(a);
+  };
+  const entityLabel = (e: string) => {
+    const m: Record<string, string> = { test_case: 'testCase', test_suite: 'testSuite', test_run: 'testRun', defect: 'defect', user: 'user', project: 'project' };
+    const k = m[e.toLowerCase()];
+    return k ? t(k as any) : humanize(e);
+  };
   const { formatDate } = useDateFormat();
   const isAdmin = isAdminUser(useAuthStore((s) => s.user));
   const {
@@ -81,7 +93,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
     const total = Number(activityStats?.total_activities || 0);
     const maxAction = Math.max(1, ...activityCounts.map((a) => Number(a.count || 0)));
     const maxEntity = Math.max(1, ...entityCounts.map((e) => Number(e.count || 0)));
-    const contributors = activityStats?.total_contributors ?? new Set(topUsers.map((u) => u.user_id)).size;
+    const contributors = Number(activityStats?.total_contributors || 0) > 0 ? Number(activityStats.total_contributors) : new Set(topUsers.map((u) => u.user_id)).size;
 
     const countOf = (...actions: string[]) =>
       activityCounts
@@ -189,7 +201,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
           </div>
         ) : (
           <>
-            <div className="h-72" dir="ltr">
+            <div className="h-72" dir="ltr" role="img" aria-label={t('reports_activityChartAria', { added: fmtNum(chart.totals.added), modified: fmtNum(chart.totals.modified), executed: fmtNum(chart.totals.executed) })}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chart.points} margin={{ top: 8, right: 8, left: -16, bottom: 0 }} barGap={2} barCategoryGap="22%">
                   <CartesianGrid strokeDasharray="4 6" vertical={false} stroke="currentColor" className="text-gray-200 dark:text-gray-700" />
@@ -197,7 +209,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
                   <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'currentColor' }} className="text-gray-400" width={36} />
                   <Tooltip
                     cursor={{ fill: 'currentColor', className: 'text-gray-100 dark:text-gray-700', fillOpacity: 0.4 }}
-                    contentStyle={{ borderRadius: 10, border: '1px solid #e5e7eb', fontSize: 12, boxShadow: '0 4px 12px rgba(0,0,0,0.08)' }}
+                    content={<ActivityTooltip />}
                   />
                   <Bar dataKey="added" name={t('reports_activityLegendAdded')} stackId="a" fill="#10b981" maxBarSize={28} />
                   <Bar dataKey="modified" name={t('reports_activityLegendModified')} stackId="a" fill="#3b82f6" maxBarSize={28} />
@@ -257,32 +269,32 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
           tone="blue"
           label={t('reports_activityKpiTotal')}
           hint={t('reports_activityKpiTotalHint')}
-          value={stats.total}
+          value={fmtNum(stats.total)}
         />
         <KpiTile
           icon={<Users className="h-4 w-4" />}
           tone="violet"
           label={t('reports_activityKpiContributors')}
           hint={t('reports_activityKpiContributorsHint')}
-          value={stats.contributors}
+          value={fmtNum(stats.contributors)}
         />
         <KpiTile
           icon={<Plus className="h-4 w-4" />}
           tone="emerald"
           label={t('reports_activityKpiCreated')}
-          value={stats.created}
+          value={fmtNum(stats.created)}
         />
         <KpiTile
           icon={<Edit3 className="h-4 w-4" />}
           tone="blue"
           label={t('reports_activityKpiUpdated')}
-          value={stats.updated}
+          value={fmtNum(stats.updated)}
         />
         <KpiTile
           icon={<Minus className="h-4 w-4" />}
           tone="rose"
           label={t('reports_activityKpiDeleted')}
-          value={stats.deleted}
+          value={fmtNum(stats.deleted)}
         />
       </div>
 
@@ -303,7 +315,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
               <BreakdownRow
                 key={a.action}
                 icon={<ActionGlyph action={String(a.action || '')} />}
-                label={humanize(String(a.action || ''))}
+                label={actionLabel(String(a.action || ''))}
                 count={count}
                 share={stats.share(count)}
                 barWidth={(count / stats.maxAction) * 100}
@@ -324,7 +336,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
               <BreakdownRow
                 key={e.entity_type}
                 icon={ENTITY_ICONS[String(e.entity_type || '').toLowerCase()] ?? <Package className="h-4 w-4" />}
-                label={humanize(String(e.entity_type || ''))}
+                label={entityLabel(String(e.entity_type || ''))}
                 count={count}
                 share={stats.share(count)}
                 barWidth={(count / stats.maxEntity) * 100}
@@ -356,7 +368,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate text-sm font-medium text-gray-800 dark:text-gray-100">{name}</span>
-                        <span className="shrink-0 text-sm font-semibold text-gray-700 dark:text-gray-200">{count}</span>
+                        <span className="shrink-0 text-sm font-semibold text-gray-700 dark:text-gray-200">{fmtNum(count)}</span>
                       </div>
                       <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-gray-800">
                         <div className="h-full rounded-full bg-blue-500" style={{ width: `${(count / maxUser) * 100}%` }} />
@@ -411,7 +423,7 @@ function KpiTile({
   icon: React.ReactNode;
   label: string;
   hint?: string;
-  value: number;
+  value: number | string;
   tone: 'blue' | 'violet' | 'emerald' | 'rose';
 }) {
   const tones: Record<string, string> = {
@@ -434,10 +446,11 @@ function KpiTile({
 }
 
 function ChartTotal({ color, label, value }: { color: string; label: string; value: number }) {
+  const { language } = useTranslation();
   return (
     <div className="flex items-center gap-2">
       <span className={cn('h-2.5 w-2.5 rounded-full', color)} />
-      <span className="text-sm font-semibold text-gray-800 dark:text-gray-100">{value}</span>
+      <span className="text-sm font-semibold text-gray-800 dark:text-gray-100">{formatNumber(value, language, { maximumFractionDigits: 0 })}</span>
       <span className="text-xs text-gray-500 dark:text-gray-400">{label}</span>
     </div>
   );
@@ -488,6 +501,7 @@ function BreakdownRow({
   barWidth: number;
   barClass: string;
 }) {
+  const { language } = useTranslation();
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-3">
@@ -497,11 +511,11 @@ function BreakdownRow({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs text-gray-400">{share}%</span>
-          <span className="text-sm font-semibold text-gray-800 dark:text-gray-100">{count}</span>
+          <span className="text-sm font-semibold text-gray-800 dark:text-gray-100">{formatNumber(count, language, { maximumFractionDigits: 0 })}</span>
         </div>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-gray-800">
-        <div className={cn('h-full rounded-full transition-all', barClass)} style={{ width: `${Math.max(2, Math.min(100, barWidth))}%` }} />
+        <div className={cn('h-full rounded-full transition-all', barClass)} style={{ width: `${Math.min(100, Math.max(0, barWidth))}%` }} />
       </div>
     </div>
   );
@@ -516,4 +530,24 @@ function ActionGlyph({ action }: { action: string }) {
     : action.toLowerCase() === 'execute' ? <Play className="h-3 w-3" />
     : <Activity className="h-3 w-3" />;
   return <span className={cn('flex h-5 w-5 items-center justify-center rounded-md', tone.chip)}>{icon}</span>;
+}
+
+function ActivityTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="min-w-[9rem] rounded-lg border border-gray-200 bg-white/95 px-3 py-2 text-xs shadow-lg dark:border-gray-700 dark:bg-gray-900/95">
+      {label && <p className="mb-1 font-semibold text-gray-700 dark:text-gray-200">{label}</p>}
+      <div className="space-y-1">
+        {payload.map((row: any) => (
+          <div key={row.dataKey} className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: row.color || row.fill }} />
+              {row.name}
+            </span>
+            <span className="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{row.value}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }

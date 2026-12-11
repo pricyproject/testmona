@@ -30,7 +30,7 @@ import {
 import { analyticsAPI, getApiErrorMessage } from '@/lib/api';
 import { ReportsData } from '@/hooks/useReportsData';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
-import { parseServerDate } from '@/utils/datetime';
+import { parseServerDate, formatNumber } from '@/utils/datetime';
 import { reportPeriodLabel } from '@/components/reports/reportsUtils';
 
 interface Props {
@@ -111,7 +111,8 @@ const upcomingCount = (upcoming: any, countKey: string, listKey: string) =>
   upcoming?.[countKey] ?? (Array.isArray(upcoming?.[listKey]) ? upcoming[listKey].length : 0);
 
 export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props) {
-  const { t, isRTL } = useTranslation();
+  const { t, isRTL, language } = useTranslation();
+  const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 1 });
   const { formatDate, formatDateTime } = useDateFormat();
   const { toast } = useToast();
   const {
@@ -131,6 +132,10 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
   const [previewReport, setPreviewReport] = useState<any>(null);
   const [previewContent, setPreviewContent] = useState<any>(null);
   const [formError, setFormError] = useState('');
+  const formErrorRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
+  const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => { if (formError) formErrorRef.current?.focus(); }, [formError]);
   const [revokeTarget, setRevokeTarget] = useState<any>(null);
   const busy = creating || busyReportId !== null;
 
@@ -145,7 +150,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
 
   const recipients = useMemo(
     () => newReport.access_level === 'restricted'
-      ? [...new Set(newReport.shared_with.split(',').map((entry) => entry.trim().toLowerCase()).filter(Boolean))]
+      ? [...new Set(newReport.shared_with.split(/[\s,;]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean))]
       : [],
     [newReport.access_level, newReport.shared_with],
   );
@@ -195,6 +200,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
       setActiveTab('manage');
       setPreviewReport(created);
       setPreviewContent(created?.report_content ?? {});
+      if (window.innerWidth < 1024) setTimeout(() => previewRef.current?.scrollIntoView({ block: 'start' }), 50);
       await loadShareableReports(0);
       toast({ title: t('reports_toast_reportCreated'), description: t('reports_toast_reportCreatedDesc', { title: payload.title }) });
     } catch (err) {
@@ -227,7 +233,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
       }
       toast({ title: t('reports_toast_linkCopied'), description: t('reports_toast_linkCopiedDesc') });
     } catch {
-      toast({ title: t('reports_toast_couldNotCopyLink'), description: url, variant: 'destructive' });
+      toast({ title: t('reports_toast_couldNotCopyLink'), variant: 'destructive' });
     }
   };
 
@@ -362,7 +368,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
               <TabsContent value="manage" className="max-h-[62vh] overflow-y-auto pr-1">
                 {isLoading && (
                   <div className="flex items-center justify-center py-8">
-                    <Loader2 className="h-6 w-6 animate-spin text-blue-600 mr-2" />
+                    <Loader2 className="h-6 w-6 animate-spin text-blue-600 me-2" />
                     <span className="text-gray-600">{t('reports_loadingShareable')}</span>
                   </div>
                 )}
@@ -400,7 +406,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                               <div className="min-w-0">
                                 <CardTitle className="truncate text-base">{report.title}</CardTitle>
                                 <p className="text-sm text-gray-600">
-                                  {t('reports_sharedByUser', { user: report.created_by_display || `#${report.created_by ?? 'N/A'}`, views: report.view_count || 0 })}
+                                  {t('reports_sharedByUser', { user: report.created_by_display || (report.created_by != null ? `#${report.created_by}` : t('notAvailable')), views: report.view_count || 0 })}
                                 </p>
                                 <p className="text-xs text-gray-500">
                                   {reportPeriodLabel(metadata, t, formatDate)} • {t(`reports_snapshotMode_${metadata.snapshot_mode || 'snapshot'}`)}
@@ -418,7 +424,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                           <CardContent>
                             <div className="flex flex-col gap-3">
                               <div className="grid gap-1 text-sm text-gray-600 sm:grid-cols-2">
-                                <p>
+                                <p className="break-all">
                                   {t('reports_sharedWithLabel')}{' '}
                                   {Array.isArray(report.shared_with) && report.shared_with.length
                                     ? report.shared_with.join(', ')
@@ -452,7 +458,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                                       <RefreshCcw className="h-4 w-4 me-2" />
                                       {t('reports_regenerate')}
                                     </Button>
-                                    <Button variant="outline" size="sm" onClick={() => setRevokeTarget(report)} disabled={busy} className="text-red-600 hover:text-red-700">
+                                    <Button variant="outline" size="sm" onClick={(e) => { revokeTriggerRef.current = e.currentTarget; setRevokeTarget(report); }} disabled={busy} className="text-red-600 hover:text-red-700">
                                       <Trash2 className="h-4 w-4 me-2" />
                                       {t('reports_revoke')}
                                     </Button>
@@ -481,7 +487,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
               <TabsContent value="create" className="max-h-[62vh] overflow-y-auto pr-1">
                 <div className="grid gap-4">
                   {formError && (
-                    <Alert variant="destructive">
+                    <Alert ref={formErrorRef} tabIndex={-1} variant="destructive" className="focus:outline-none">
                       <AlertCircle className="h-4 w-4" />
                       <AlertDescription>{formError}</AlertDescription>
                     </Alert>
@@ -501,7 +507,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                     </div>
 
                     <div>
-                      <Label>{t('reportType')}</Label>
+                      <Label htmlFor={`${formId}-type`}>{t('reportType')}</Label>
                       <Select
                         value={newReport.report_type}
                         onValueChange={(value) => setNewReport({
@@ -510,7 +516,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                           include_sections: reportTypeSections[value] || defaultReport.include_sections,
                         })}
                       >
-                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectTrigger id={`${formId}-type`}><SelectValue /></SelectTrigger>
                         <SelectContent>
                           {reportTypeOptions.map((option) => (
                             <SelectItem key={option} value={option}>{t(`reports_reportType_${option}`)}</SelectItem>
@@ -520,9 +526,9 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                     </div>
 
                     <div>
-                      <Label>{t('reports_periodLabel')}</Label>
+                      <Label htmlFor={`${formId}-period`}>{t('reports_periodLabel')}</Label>
                       <Select value={newReport.time_range} onValueChange={(value) => setNewReport({ ...newReport, time_range: value })}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectTrigger id={`${formId}-period`}><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="24h">{t('reports_timeLast24h')}</SelectItem>
                           <SelectItem value="7d">{t('reports_timeLast7d')}</SelectItem>
@@ -547,9 +553,9 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                     )}
 
                     <div>
-                      <Label>{t('accessLevel')}</Label>
+                      <Label htmlFor={`${formId}-access`}>{t('accessLevel')}</Label>
                       <Select value={newReport.access_level} onValueChange={(value) => setNewReport({ ...newReport, access_level: value })}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectTrigger id={`${formId}-access`}><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="public">{t('reports_access_public')}</SelectItem>
                           <SelectItem value="restricted">{t('reports_access_restricted')}</SelectItem>
@@ -590,6 +596,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                       <div className="flex items-center gap-2">
                         <span className="text-sm">{t(`reports_snapshotMode_${newReport.snapshot_mode}`)}</span>
                         <Switch
+                          aria-label={t('reports_snapshotModeTitle')}
                           checked={newReport.snapshot_mode === 'live'}
                           onCheckedChange={(checked) => setNewReport({ ...newReport, snapshot_mode: checked ? 'live' : 'snapshot' })}
                         />
@@ -613,7 +620,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                   <div className="flex justify-end gap-2">
                     <Button variant="outline" disabled={creating} onClick={() => { setNewReport({ ...defaultReport }); setFormError(''); }}>{t('reports_reset')}</Button>
                     <Button onClick={handleCreateReport} disabled={busy || !selectedProject}>
-                      {creating ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Share2 className="h-4 w-4 mr-2" />}
+                      {creating ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Share2 className="h-4 w-4 me-2" />}
                       {creating ? t('creating') : t('createReport')}
                     </Button>
                   </div>
@@ -622,7 +629,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
             </Tabs>
           </div>
 
-          <aside className="min-w-0 rounded-lg border dark:border-gray-700 p-4">
+          <aside ref={previewRef} className="min-w-0 scroll-mt-4 rounded-lg border dark:border-gray-700 p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div>
                 <p className="font-medium">{t('reports_inlinePreviewTitle')}</p>
@@ -661,7 +668,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                 </div>
 
                 <p className="text-xs text-gray-500">
-                  {t('reports_previewGeneratedBy', { user: previewContent.generated_by || 'N/A' })}
+                  {t('reports_previewGeneratedBy', { user: previewContent.generated_by || t('notAvailable') })}
                   {previewContent.generated_at ? t('reports_previewGeneratedAt', { time: formatDateTime(previewContent.generated_at) }) : ''}
                 </p>
 
@@ -679,7 +686,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                       ] as [string, string, string][]).map(([key, label, unit]) => (
                         <div key={key} className="rounded-lg border dark:border-gray-700 px-3 py-2">
                           <div className="text-xs text-gray-500">{t(label)}</div>
-                          <div className="text-lg font-semibold">{previewContent.kpis[key] ?? 0}{unit}</div>
+                          <div className="text-lg font-semibold">{fmtNum(previewContent.kpis[key] ?? 0)}{unit}</div>
                         </div>
                       ))}
                     </div>
@@ -699,7 +706,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                       ] as [string, string][]).map(([key, label]) => (
                         <div key={key} className="flex justify-between border-b border-gray-100 dark:border-gray-800 py-1">
                           <span className="text-gray-600">{t(label)}</span>
-                          <span className="font-medium">{previewContent.summary[key] ?? 0}</span>
+                          <span className="font-medium">{fmtNum(previewContent.summary[key] ?? 0)}</span>
                         </div>
                       ))}
                     </div>
@@ -716,7 +723,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                         ['defects_found', '', 'reports_activityDefectsFound'],
                       ] as [string, string, string][]).map(([key, legacyKey, label]) => (
                         <div key={key} className="rounded-lg border dark:border-gray-700 px-2 py-2">
-                          <div className="text-lg font-semibold">{activityValue(previewContent.recent_activity, key, legacyKey)}</div>
+                          <div className="text-lg font-semibold">{fmtNum(activityValue(previewContent.recent_activity, key, legacyKey))}</div>
                           <div className="text-xs text-gray-500">{t(label)}</div>
                         </div>
                       ))}
@@ -760,7 +767,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                         ['productivity_score', 'reports_teamProductivityScore'],
                       ] as [string, string][]).map(([key, label]) => (
                         <div key={key} className="rounded-lg border dark:border-gray-700 px-2 py-2">
-                          <div className="text-lg font-semibold">{previewContent.team_performance[key] ?? 0}</div>
+                          <div className="text-lg font-semibold">{fmtNum(previewContent.team_performance[key] ?? 0)}</div>
                           <div className="text-xs text-gray-500">{t(label)}</div>
                         </div>
                       ))}
@@ -850,7 +857,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
           className="sm:max-w-[400px]"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            manageTabRef.current?.focus();
+            (revokeTriggerRef.current ?? manageTabRef.current)?.focus();
           }}
         >
           <DialogHeader>

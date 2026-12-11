@@ -59,7 +59,7 @@ export function CollapsibleSection({
         </div>
         {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      <div id={panelId} hidden={!isOpen} className="px-4 pb-4 sm:px-6 sm:pb-6">{isOpen ? children : null}</div>
+      <div id={panelId} hidden={!isOpen} className="px-4 pb-4 sm:px-6 sm:pb-6">{children}</div>
     </section>
   );
 }

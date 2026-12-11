@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useNavigate, useOutletContext, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { Button } from '@/components/ui/button';
+import { useToast } from '@/hooks/use-toast';
 import { AlertCircle, ArrowUpRight, BarChart3, Loader2, Share2 } from 'lucide-react';
 import { ReportsData, useReportsData } from '@/hooks/useReportsData';
 import { SectionNav } from '@/components/reports/SectionNav';
@@ -18,7 +19,7 @@ type ScopedReportEntity = {
 
 const parsePositiveId = (value: string | null): number | null => {
   const parsed = Number(value);
-  return /^\d+$/.test(value ?? '') && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  return /^[1-9]\d*$/.test(value ?? '') && Number.isSafeInteger(parsed) ? parsed : null;
 };
 
 /**
@@ -39,12 +40,15 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { t, isRTL } = useTranslation();
+  const { toast } = useToast();
+  const invalidSectionToastShown = useRef(false);
   const activeSection = sectionFromPath(location.pathname);
   const numericProjectId = parsePositiveId(projectId ?? null);
   const ctx = useReportsData(numericProjectId, activeSection);
   const [shareOpen, setShareOpen] = useState(false);
   const shareTriggerRef = useRef<HTMLButtonElement>(null);
   const [scopedEntity, setScopedEntity] = useState<ScopedReportEntity | null>(null);
+  const [scopeInvalid, setScopeInvalid] = useState(false);
 
   const { error, sectionLoading, handleGenerateAnalytics } = ctx;
   const isLoading = sectionLoading(activeSection);
@@ -57,8 +61,18 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
   }, [testPlanId, milestoneId]);
 
   useEffect(() => {
+    const state = location.state as { reportsInvalidSection?: boolean } | null;
+    if (state?.reportsInvalidSection && !invalidSectionToastShown.current) {
+      invalidSectionToastShown.current = true;
+      toast({ title: t('reports_invalidSectionToast'), description: t('reports_invalidSectionToastDesc'), variant: 'destructive' });
+      navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, location.search, location.hash, navigate, toast, t]);
+
+  useEffect(() => {
     let cancelled = false;
     setScopedEntity(null);
+    setScopeInvalid(false);
     if (!scope || !numericProjectId) return;
 
     const loadScope = async () => {
@@ -66,7 +80,8 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
         const entity = scope.type === 'test-plan'
           ? await testPlansAPI.getById(scope.id)
           : await milestonesAPI.getById(scope.id);
-        if (cancelled || entity?.project_id !== numericProjectId) return;
+        if (cancelled) return;
+        if (entity?.project_id !== numericProjectId) { setScopeInvalid(true); return; }
         const routeId = entity.project_seq ?? entity.id ?? scope.id;
         setScopedEntity({
           type: scope.type,
@@ -77,7 +92,7 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
             : `/projects/${numericProjectId}/milestones/${routeId}`,
         });
       } catch {
-        if (!cancelled) setScopedEntity(null);
+        if (!cancelled) { setScopedEntity(null); setScopeInvalid(true); }
       }
     };
 
@@ -116,6 +131,19 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
             {t('viewScopedReport')}
             <ArrowUpRight className="h-3.5 w-3.5" />
           </Button>
+        </div>
+      )}
+
+      {testPlanId && milestoneId && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{t('reports_scopeBothIgnored')}</span>
+        </div>
+      )}
+      {scopeInvalid && scope && !scopedEntity && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{t('reports_scopeInvalid')}</span>
         </div>
       )}
 

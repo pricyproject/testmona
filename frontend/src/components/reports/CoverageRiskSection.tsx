@@ -7,16 +7,18 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Activity, AlertCircle, BarChart3, Loader2, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
 import { ReportsData } from '@/hooks/useReportsData';
+import { formatNumber } from '@/utils/datetime';
 import { TraceabilityMatrixPanel } from '@/components/reports/TraceabilityMatrixPanel';
 import { CollapsibleSection } from '@/components/reports/CollapsibleSection';
 
 export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 1 });
   const { formatDateTime } = useDateFormat();
   const {
     coverageReports, testExecutionStatus, handleGenerateCoverageReport, errorByTab,
     setTraceabilityFilters, setTraceabilityPage, setSearchQuery,
-    granularInsights, granularFilter, setGranularFilter, loadGranularInsights,
+    granularInsights, granularFilter, setGranularFilter, loadGranularInsights, timeRange, setTimeRange,
   } = ctx;
   const coverageLoading = !!ctx.loadingByTab.coverage;
   const granularLoading = !!ctx.loadingByTab.granular;
@@ -27,13 +29,14 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
   const [matrixOpen, setMatrixOpen] = useState(false);
   const [granularOpen, setGranularOpen] = useState(false);
 
-  // Animate the coverage ring from 0 on mount instead of snapping to value.
+  const coveragePct = Math.max(0, Math.min(100, Number(latestCoverage?.coverage_percentage) || 0));
+  // Animate the coverage ring from 0 whenever the coverage value arrives/changes.
   const [ringReady, setRingReady] = useState(false);
   useEffect(() => {
+    setRingReady(false);
     const frame = requestAnimationFrame(() => setRingReady(true));
     return () => cancelAnimationFrame(frame);
-  }, []);
-  const coveragePct = Math.max(0, Math.min(100, Number(latestCoverage?.coverage_percentage) || 0));
+  }, [coveragePct]);
 
   const drillIntoPriority = (priority: string) => {
     setTraceabilityFilters({ priority, coverage_status: 'all', test_status: 'all', search: '' });
@@ -63,10 +66,10 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
         <div key={status} className="space-y-1">
           <div className="flex justify-between gap-2 text-sm">
             <span>{label}</span>
-            <span className="font-bold">{Math.round(percentage)}% ({t('reports_testsCount', { count })})</span>
+            <span className="font-bold">{Math.round(percentage)}% ({t('reports_testsCount', { count: fmtNum(count) })})</span>
           </div>
           <div className="h-2 w-full rounded-full bg-gray-100 dark:bg-gray-800">
-            <div className={`h-2 rounded-full ${color}`} style={{ width: `${percentage}%` }} />
+            <div className={`h-2 rounded-full ${color}`} style={{ width: `${Math.min(100, Math.max(0, percentage))}%` }} />
           </div>
         </div>
       );
@@ -104,7 +107,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
               <CardContent>
                 <div className="flex flex-col items-center justify-center py-6">
                   <div className="relative w-48 h-48">
-                    <svg className="w-full h-full" viewBox="0 0 36 36">
+                    <svg className="w-full h-full" aria-hidden="true" viewBox="0 0 36 36">
                       <path
                         className="text-gray-200 dark:text-gray-700 stroke-current"
                         strokeWidth="3"
@@ -127,11 +130,11 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                   </div>
                   <div className="grid grid-cols-2 gap-8 mt-8 w-full">
                     <div className="text-center">
-                      <p className="text-2xl font-bold text-green-600">{latestCoverage?.covered_requirements || 0}</p>
+                      <p className="text-2xl font-bold text-green-600">{fmtNum(latestCoverage?.covered_requirements || 0)}</p>
                       <p className="text-xs text-gray-500 uppercase font-medium">{t('reports_coveredLabel')}</p>
                     </div>
                     <div className="text-center">
-                      <p className="text-2xl font-bold text-red-600">{(latestCoverage?.total_requirements || 0) - (latestCoverage?.covered_requirements || 0)}</p>
+                      <p className="text-2xl font-bold text-red-600">{fmtNum((latestCoverage?.total_requirements || 0) - (latestCoverage?.covered_requirements || 0))}</p>
                       <p className="text-xs text-gray-500 uppercase font-medium">{t('reports_uncoveredLabel')}</p>
                     </div>
                   </div>
@@ -159,7 +162,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
 
                     <div className="text-center p-3 bg-green-50 dark:bg-green-900/20 rounded-lg mb-4">
                       <p className="text-lg font-bold text-green-600">
-                        {testExecutionStatus?.execution_rate !== undefined ? Math.round(testExecutionStatus.execution_rate) + '%' : '...'}
+                        {testExecutionStatus?.execution_rate !== undefined ? Math.round(testExecutionStatus.execution_rate) + '%' : '—'}
                       </p>
                       <p className="text-xs text-gray-600">
                         {t('reports_testsExecutedOf', {
@@ -215,7 +218,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                       <div
                         key={priority}
                         className={`p-4 rounded-xl border dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 ${
-                          clickable ? 'cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 transition-colors' : ''
+                          clickable ? 'cursor-pointer hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:border-blue-500 transition-colors' : ''
                         }`}
                         onClick={clickable ? () => drillIntoPriority(priority) : undefined}
                         role={clickable ? 'button' : undefined}
@@ -233,11 +236,11 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                           <span className="text-xl font-bold">{detail.total > 0 ? `${Math.round(detail.coverage)}%` : '—'}</span>
                         </div>
                         <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                          <div className="bg-blue-600 h-2 rounded-full" style={{ width: `${detail.total > 0 ? detail.coverage : 0}%` }}></div>
+                          <div className="bg-blue-600 h-2 rounded-full" style={{ width: `${detail.total > 0 ? Math.min(100, Math.max(0, detail.coverage)) : 0}%` }}></div>
                         </div>
                         <p className="text-xs text-gray-500 mt-2">
                           {detail.total > 0
-                            ? t('reports_reqsCovered', { covered: detail.covered, total: detail.total })
+                            ? t('reports_reqsCovered', { covered: fmtNum(detail.covered), total: fmtNum(detail.total) })
                             : t('reports_noReqsAtPriority')}
                         </p>
                       </div>
@@ -254,7 +257,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
       </CollapsibleSection>
 
       {/* Requirement → Test Case traceability matrix (with open defects) */}
-      <div ref={matrixRef} tabIndex={-1} aria-label={t('reportsTabTraceability')}>
+      <div ref={matrixRef} tabIndex={-1} className="scroll-mt-24" aria-label={t('reportsTabTraceability')}>
         <CollapsibleSection
           title={t('reportsTabTraceability')}
           subtitle={t('traceabilityMatrixSubtitle')}
@@ -273,6 +276,17 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
         onOpenChange={setGranularOpen}
         actions={(
           <div className="flex items-center gap-2">
+            <Select value={timeRange} onValueChange={(v) => { setGranularOpen(true); setTimeRange(v); }}>
+              <SelectTrigger className="w-32" aria-label={t('reports_periodLabel')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="24h">{t('reports_timeLast24h')}</SelectItem>
+                <SelectItem value="7d">{t('reports_timeLast7d')}</SelectItem>
+                <SelectItem value="30d">{t('reports_timeLast30d')}</SelectItem>
+                <SelectItem value="90d">{t('reports_timeLast90d')}</SelectItem>
+              </SelectContent>
+            </Select>
             <Select value={granularFilter} onValueChange={(v) => { setGranularOpen(true); setGranularFilter(v as 'all' | 'failed' | 'slow'); }}>
               <SelectTrigger className="w-40" aria-label={t('reportsTabGranular')}>
                 <SelectValue />
@@ -311,8 +325,11 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
             {insights.map((insight, index) => (
               <Card key={`${insight.category}-${insight.metric}-${index}`}>
                 <CardHeader className="pb-2">
-                  <Badge variant="outline" className="w-fit text-xs">{insight.category}</Badge>
-                  <CardTitle className="text-sm font-medium text-gray-600 mt-2">{insight.metric}</CardTitle>
+                  <Badge variant="outline" className="w-fit text-xs">{insight.category_key ? t(`reports_granularCat${insight.category_key[0].toUpperCase()}${insight.category_key.slice(1)}` as any) : insight.category}</Badge>
+                  <CardTitle className="text-sm font-medium text-gray-600 mt-2">{insight.metric_key ? t(({
+                    coverage: 'reports_widgetTitleCoverage', passRate: 'reports_widgetTitlePassRate', failureTrends: 'reports_widgetTitleFailureTrends',
+                    flakiness: 'reports_widgetTitleFlakiness', cycleTime: 'reports_widgetTitleCycleTime', defectDensity: 'reports_widgetTitleDefectDensity',
+                  } as Record<string, string>)[insight.metric_key] || insight.metric) : insight.metric}</CardTitle>
                 </CardHeader>
                 <CardContent>
                   <div className="flex items-center gap-2">
@@ -333,7 +350,9 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                       );
                     })()}
                   </div>
-                  {insight.details && <p className="text-xs text-gray-500 mt-2">{insight.details}</p>}
+                  {typeof insight.change === 'number'
+                    ? <p className="text-xs text-gray-500 mt-2">{t('reports_granularVsPrevious', { change: `${fmtNum(insight.change)}${insight.metric_key === 'cycleTime' ? 'h' : insight.metric_key === 'defectDensity' ? '' : '%'}` })}</p>
+                    : insight.details && <p className="text-xs text-gray-500 mt-2">{insight.details}</p>}
                 </CardContent>
               </Card>
             ))}

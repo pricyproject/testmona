@@ -1180,6 +1180,9 @@ def generate_dashboard_analytics(db: Session, project_id: int, time_period: str 
     
     # Calculate trends
     def calculate_trend(current: int | float, previous: int | float) -> dict[str, int | float | str]:
+        if previous == 0:
+            # No baseline period: don't fabricate an improvement trend.
+            return {"current": current, "trend": "stable", "change": 0}
         change = round(current - previous, 2)
         trend = "up" if change > 0 else "down" if change < 0 else "stable"
         return {"current": current, "trend": trend, "change": change}

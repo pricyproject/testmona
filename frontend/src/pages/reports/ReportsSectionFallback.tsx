@@ -5,5 +5,5 @@ import { Navigate, useLocation, useParams } from 'react-router-dom';
 export function ReportsSectionFallback() {
   const { projectId } = useParams<{ projectId: string }>();
   const { search, hash } = useLocation();
-  return <Navigate to={{ pathname: `/projects/${projectId}/reports`, search, hash }} replace />;
+  return <Navigate to={{ pathname: `/projects/${projectId}/reports/overview`, search, hash }} replace state={{ reportsInvalidSection: true }} />;
 }
