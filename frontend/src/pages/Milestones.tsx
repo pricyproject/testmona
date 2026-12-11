@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertCircle,
@@ -20,6 +20,7 @@ import {
   Pencil,
   PlayCircle,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   Target,
@@ -57,13 +58,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { milestonesAPI, testPlansAPI } from '@/lib/api';
 import { Milestone, MilestoneHealth, MilestoneStats, MilestoneStatus } from '@/types';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { DateField } from '@/components/ui/DateField';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
+import { useToast } from '@/hooks/use-toast';
 import { useTestPlanMembers, type TestPlanMember } from '@/hooks/queries/testPlans';
 
 type TFn = (key: any, params?: Record<string, string | number>) => string;
@@ -114,6 +116,9 @@ export function Milestones() {
   const { t, isRTL } = useTranslation();
   const currentProjectId = useMemo(() => parsePositiveInteger(projectId), [projectId]);
   const { canWrite } = useProjectPermissions(currentProjectId);
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const milestonesQuery = useQuery({
     queryKey: ['milestones', 'list', currentProjectId],
@@ -122,21 +127,50 @@ export function Milestones() {
         loadAllMilestones(currentProjectId as number),
         milestonesAPI.getStats(currentProjectId as number).catch(() => null),
       ]);
-      const items = Array.isArray(milestoneData) ? milestoneData : [];
-      return { items, stats: statsData || calculateStats(items) };
+      const items = Array.isArray(milestoneData?.items) ? milestoneData.items : [];
+      return { items, truncated: milestoneData?.truncated ?? false, stats: statsData || calculateStats(items) };
     },
     enabled: currentProjectId != null && !Number.isNaN(currentProjectId),
   });
   const milestones: Milestone[] = milestonesQuery.data?.items ?? [];
+  const milestonesTruncated = milestonesQuery.data?.truncated ?? false;
   const stats: MilestoneStats = milestonesQuery.data?.stats ?? emptyStats;
   const isLoading = currentProjectId != null && !Number.isNaN(currentProjectId) && milestonesQuery.isLoading;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | MilestoneStatus>('all');
-  const [healthFilter, setHealthFilter] = useState<'all' | MilestoneHealth>('all');
-  const [sortBy, setSortBy] = useState<'target' | 'risk' | 'progress'>('risk');
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  // Filter/view state lives in the URL so a filtered view survives refresh,
+  // sharing, and Back from the detail page.
+  const initialStatus = searchParams.get('status');
+  const initialHealth = searchParams.get('health');
+  const initialSort = searchParams.get('sort');
+  const initialView = searchParams.get('view');
+  const [searchQuery, setSearchQueryState] = useState(() => searchParams.get('q') ?? '');
+  const [statusFilter, setStatusFilterState] = useState<'all' | MilestoneStatus>(
+    initialStatus && (statusOptions as string[]).includes(initialStatus) ? (initialStatus as MilestoneStatus) : 'all',
+  );
+  const [healthFilter, setHealthFilterState] = useState<'all' | MilestoneHealth>(
+    initialHealth && (healthOptions as string[]).includes(initialHealth) ? (initialHealth as MilestoneHealth) : 'all',
+  );
+  const [sortBy, setSortByState] = useState<'target' | 'risk' | 'progress'>(
+    initialSort === 'target' || initialSort === 'progress' ? initialSort : 'risk',
+  );
+  const [viewMode, setViewModeState] = useState<ViewMode>(initialView === 'list' ? 'list' : 'grid');
+
+  const syncToUrl = (patch: Record<string, string | null>) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      for (const [key, value] of Object.entries(patch)) {
+        if (value) next.set(key, value);
+        else next.delete(key);
+      }
+      return next;
+    }, { replace: true });
+  };
+  const setSearchQuery = (value: string) => { setSearchQueryState(value); syncToUrl({ q: value || null }); };
+  const setStatusFilter = (value: 'all' | MilestoneStatus) => { setStatusFilterState(value); syncToUrl({ status: value === 'all' ? null : value }); };
+  const setHealthFilter = (value: 'all' | MilestoneHealth) => { setHealthFilterState(value); syncToUrl({ health: value === 'all' ? null : value }); };
+  const setSortBy = (value: 'target' | 'risk' | 'progress') => { setSortByState(value); syncToUrl({ sort: value === 'risk' ? null : value }); };
+  const setViewMode = (value: ViewMode) => { setViewModeState(value); syncToUrl({ view: value === 'grid' ? null : value }); };
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingMilestone, setEditingMilestone] = useState<Milestone | null>(null);
   const [form, setForm] = useState<MilestoneFormState>(defaultForm);
@@ -190,13 +224,16 @@ export function Milestones() {
         return matchesSearch && matchesStatus && matchesHealth;
       })
       .sort((a, b) => {
+        let primary: number;
         if (sortBy === 'progress') {
-          return b.execution_progress - a.execution_progress;
+          primary = b.execution_progress - a.execution_progress;
+        } else if (sortBy === 'target') {
+          primary = getDateValue(a.target_date) - getDateValue(b.target_date);
+        } else {
+          primary = getRiskWeight(b) - getRiskWeight(a);
         }
-        if (sortBy === 'target') {
-          return getDateValue(a.target_date) - getDateValue(b.target_date);
-        }
-        return getRiskWeight(b) - getRiskWeight(a);
+        // Deterministic tie-break so equal rows don't shuffle between loads.
+        return primary || a.title.localeCompare(b.title) || a.id - b.id;
       });
   }, [milestones, searchQuery, statusFilter, healthFilter, sortBy]);
 
@@ -236,8 +273,21 @@ export function Milestones() {
     setIsDialogOpen(true);
   };
 
-  const closeDialog = () => {
+  const initialFormSnapshot: MilestoneFormState = editingMilestone
+    ? {
+        title: editingMilestone.title,
+        description: editingMilestone.description || '',
+        targetDate: editingMilestone.target_date ? toDateInputValue(editingMilestone.target_date) : '',
+        actualDate: editingMilestone.actual_date ? toDateInputValue(editingMilestone.actual_date) : '',
+        status: editingMilestone.status,
+        ownerId: editingMilestone.owner_id ? String(editingMilestone.owner_id) : '',
+      }
+    : defaultForm;
+  const isFormDirty = JSON.stringify(form) !== JSON.stringify(initialFormSnapshot);
+
+  const closeDialog = (force = false) => {
     if (isSubmitting) return;
+    if (!force && isFormDirty && !window.confirm(t('discardUnsavedChanges'))) return;
     setIsDialogOpen(false);
     setEditingMilestone(null);
     setForm(defaultForm);
@@ -286,7 +336,8 @@ export function Milestones() {
       // Build a base payload; only include target_date in update when actually changed
       const description = form.description.trim() || null;
       const targetDateIso = form.targetDate ? dateInputToIso(form.targetDate) : null;
-      const actualDateIso = form.actualDate ? dateInputToIso(form.actualDate) : null;
+      // An actual date only exists on completion; never send one otherwise.
+      const actualDateIso = form.status === 'completed' && form.actualDate ? dateInputToIso(form.actualDate) : null;
 
       if (editingMilestone) {
         const previousTargetDate = editingMilestone.target_date ? toDateInputValue(editingMilestone.target_date) : '';
@@ -310,6 +361,7 @@ export function Milestones() {
             count: editingMilestone.linked_test_plans.length,
             plans: editingMilestone.linked_test_plans,
             targetDateIso,
+            targetDateLabel: form.targetDate,
           });
         }
       } else {
@@ -324,7 +376,8 @@ export function Milestones() {
         });
       }
 
-      closeDialog();
+      toast({ title: t(editingMilestone ? 'milestoneUpdatedSuccessfully' : 'milestoneCreatedSuccessfully') });
+      closeDialog(true);
       await loadMilestones();
     } catch (err: any) {
       console.error('Failed to save milestone:', err);
@@ -343,42 +396,58 @@ export function Milestones() {
   };
 
   const [pendingDeleteMilestone, setPendingDeleteMilestone] = useState<Milestone | null>(null);
-  const [pendingPlanSync, setPendingPlanSync] = useState<{ count: number; plans: { id: number }[]; targetDateIso: string | null } | null>(null);
+  const [pendingPlanSync, setPendingPlanSync] = useState<{ count: number; plans: { id: number }[]; targetDateIso: string | null; targetDateLabel?: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isSyncingPlans, setIsSyncingPlans] = useState(false);
 
   const confirmPlanSync = async () => {
     const pending = pendingPlanSync;
-    setPendingPlanSync(null);
-    if (!pending) return;
+    if (!pending || isSyncingPlans) return;
     // The milestone itself already saved; a plan-date sync failure (e.g. a
-    // plan whose start date is after the new target) warns visibly.
+    // plan whose start date is after the new target) warns visibly. Keep the
+    // dialog open while syncing and retain only the failed plans for retry.
+    setIsSyncingPlans(true);
     try {
-      await Promise.all(
+      const results = await Promise.allSettled(
         pending.plans.map((plan) =>
           testPlansAPI.update(plan.id, { target_end_date: pending.targetDateIso }),
         ),
       );
-    } catch (syncErr) {
-      console.warn('Milestone saved, but syncing linked plan dates failed:', syncErr);
-      setError(t('failedToUpdateTestPlan'));
+      const failedPlans = pending.plans.filter((_, i) => results[i].status === 'rejected');
+      await queryClient.invalidateQueries({ queryKey: ['testPlans'] });
+      await loadMilestones();
+      if (failedPlans.length === 0) {
+        setPendingPlanSync(null);
+        toast({ title: t('milestonePlanDatesSynced', { count: pending.plans.length }) });
+      } else {
+        console.warn(`Failed to sync ${failedPlans.length} linked test plan date(s)`);
+        setPendingPlanSync({ ...pending, count: failedPlans.length, plans: failedPlans });
+        setError(t('milestonePlanSyncFailedPartial'));
+      }
+    } finally {
+      setIsSyncingPlans(false);
     }
   };
 
   const deleteMilestone = async () => {
     const milestone = pendingDeleteMilestone;
-    if (!milestone) return;
+    if (!milestone || isDeleting) return;
     if (milestone.test_plan_count > 0 || milestone.test_run_count > 0) {
       setError(t('unlinkMilestoneLinksBeforeDelete'));
       setPendingDeleteMilestone(null);
       return;
     }
-    setPendingDeleteMilestone(null);
 
+    setIsDeleting(true);
     try {
       setError(null);
       await milestonesAPI.delete(milestone.id);
+      setPendingDeleteMilestone(null);
+      toast({ title: t('milestoneDeletedSuccessfully') });
       await loadMilestones();
     } catch (err: any) {
       console.error('Failed to delete milestone:', err);
+      setPendingDeleteMilestone(null);
       if (err.response?.status === 409) {
         setError(err.response?.data?.detail || t('unlinkMilestoneLinksBeforeDelete'));
       } else if (err.response?.status === 403) {
@@ -386,6 +455,8 @@ export function Milestones() {
       } else {
         setError(t('failedToDeleteMilestone'));
       }
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -434,6 +505,7 @@ export function Milestones() {
                 editing={editingMilestone}
                 existingMilestones={milestones}
                 members={members}
+                membersLoading={membersQuery.isLoading}
                 form={form}
                 setForm={setForm}
                 formError={formError}
@@ -446,11 +518,11 @@ export function Milestones() {
 
           {/* Stat strip */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-            <HeroStat icon={Target} label={t('activeMilestones')} value={activeCount} hint={t('totalMilestonesCount', { count: stats.total })} />
-            <HeroStat icon={Gauge} label={t('executionProgress')} value={`${stats.averageExecutionProgress}%`} hint={t('fromLinkedTestRuns')} tone="primary" />
-            <HeroStat icon={ShieldAlert} label={t('qualityRisks')} value={stats.atRisk} hint={t('openDefectsCount', { count: stats.openDefects })} tone={stats.atRisk > 0 ? 'amber' : 'default'} />
-            <HeroStat icon={Clock} label={t('milestoneOverdue')} value={stats.overdue} hint={t('pastTargetDate')} tone={stats.overdue > 0 ? 'red' : 'default'} />
-            <HeroStat icon={CheckCircle2} label={t('milestoneStatusCompleted')} value={stats.completed} hint={t('percentOfPortfolio', { value: completedPct })} tone={stats.completed > 0 ? 'emerald' : 'default'} />
+            <HeroStat icon={Target} label={t('activeMilestones')} value={isLoading ? '—' : activeCount} hint={t('totalMilestonesCount', { count: stats.total })} />
+            <HeroStat icon={Gauge} label={t('executionProgress')} value={isLoading ? '—' : `${stats.averageExecutionProgress}%`} hint={t('fromLinkedTestRuns')} tone="primary" />
+            <HeroStat icon={ShieldAlert} label={t('qualityRisks')} value={isLoading ? '—' : stats.atRisk} hint={t('openDefectsCount', { count: stats.openDefects })} tone={stats.atRisk > 0 ? 'amber' : 'default'} />
+            <HeroStat icon={Clock} label={t('milestoneOverdue')} value={isLoading ? '—' : stats.overdue} hint={t('pastTargetDate')} tone={stats.overdue > 0 ? 'red' : 'default'} />
+            <HeroStat icon={CheckCircle2} label={t('milestoneStatusCompleted')} value={isLoading ? '—' : stats.completed} hint={t('percentOfPortfolio', { value: completedPct })} tone={stats.completed > 0 ? 'emerald' : 'default'} />
           </div>
 
           {/* Health distribution bar */}
@@ -461,7 +533,26 @@ export function Milestones() {
       {error && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            <span>{error}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => { void milestonesQuery.refetch(); }}
+              disabled={milestonesQuery.isFetching}
+            >
+              {milestonesQuery.isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {t('retry')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {milestonesTruncated && !isLoading && (
+        <Alert>
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{t('milestoneListTruncated', { count: milestones.length })}</AlertDescription>
         </Alert>
       )}
 
@@ -472,13 +563,37 @@ export function Milestones() {
           <Input
             value={searchQuery}
             placeholder={t('searchMilestones')}
-            className={`h-10 border-transparent bg-muted/50 focus-visible:bg-background ${isRTL ? 'pr-9' : 'pl-9'}`}
+            aria-label={t('searchMilestones')}
+            className={`h-10 border-transparent bg-muted/50 focus-visible:bg-background ${isRTL ? 'pr-9' : 'pl-9'} ${searchQuery ? (isRTL ? 'pl-9' : 'pr-9') : ''}`}
             onChange={(event) => setSearchQuery(event.target.value)}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label={t('clearSearch')}
+              title={t('clearSearch')}
+              className={`absolute top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition hover:text-foreground ${isRTL ? 'left-2' : 'right-2'}`}
+            >
+              <XCircle className="h-4 w-4" />
+            </button>
+          )}
         </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          className="h-10 w-10 shrink-0"
+          onClick={() => { void milestonesQuery.refetch(); }}
+          disabled={milestonesQuery.isFetching}
+          aria-label={t('refresh')}
+          title={t('refresh')}
+        >
+          <RefreshCw className={`h-4 w-4 ${milestonesQuery.isFetching ? 'animate-spin' : ''}`} />
+        </Button>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:flex lg:items-center">
           <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as 'all' | MilestoneStatus)}>
-            <SelectTrigger className="h-10 lg:w-[150px]"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="h-10 lg:w-[150px]" aria-label={t('status')}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('allStatuses')}</SelectItem>
               {statusOptions.map((status) => (
@@ -487,7 +602,7 @@ export function Milestones() {
             </SelectContent>
           </Select>
           <Select value={healthFilter} onValueChange={(value) => setHealthFilter(value as 'all' | MilestoneHealth)}>
-            <SelectTrigger className="h-10 lg:w-[150px]"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="h-10 lg:w-[150px]" aria-label={t('healthLabel')}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('allHealthStates')}</SelectItem>
               {healthOptions.map((health) => (
@@ -496,7 +611,7 @@ export function Milestones() {
             </SelectContent>
           </Select>
           <Select value={sortBy} onValueChange={(value) => setSortBy(value as 'target' | 'risk' | 'progress')}>
-            <SelectTrigger className="h-10 lg:w-[160px]"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="h-10 lg:w-[160px]" aria-label={t('sortLabel')}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="risk">{t('sortByRisk')}</SelectItem>
               <SelectItem value="target">{t('sortByTargetDate')}</SelectItem>
@@ -514,6 +629,10 @@ export function Milestones() {
       {/* ── Content ────────────────────────────────────────────────────── */}
       {isLoading ? (
         <MilestoneSkeletons viewMode={viewMode} />
+      ) : error && milestones.length === 0 ? (
+        // Load failed: the alert above (with Retry) is the state; don't also
+        // claim "no milestones found" and offer Create.
+        null
       ) : filteredMilestones.length === 0 ? (
         <EmptyState
           t={t}
@@ -547,21 +666,24 @@ export function Milestones() {
       <Dialog
         open={pendingPlanSync !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingPlanSync(null);
+          if (!open && !isSyncingPlans) setPendingPlanSync(null);
         }}
       >
         <DialogContent isRTL={isRTL} className="sm:max-w-[400px]">
           <DialogHeader>
-            <DialogTitle>{t('confirm')}</DialogTitle>
+            <DialogTitle>{t('syncMilestoneDatesTitle')}</DialogTitle>
             <DialogDescription>
-              {pendingPlanSync ? t('syncMilestonePlanDatesConfirm', { count: pendingPlanSync.count }) : ''}
+              {pendingPlanSync
+                ? `${t('syncMilestonePlanDatesConfirm', { count: pendingPlanSync.count })}${pendingPlanSync.targetDateLabel ? ` (${pendingPlanSync.targetDateLabel})` : ''}`
+                : ''}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPendingPlanSync(null)}>
+            <Button variant="outline" onClick={() => setPendingPlanSync(null)} disabled={isSyncingPlans}>
               {t('cancel')}
             </Button>
-            <Button onClick={confirmPlanSync}>
+            <Button onClick={confirmPlanSync} disabled={isSyncingPlans} className="gap-2">
+              {isSyncingPlans && <Loader2 className="h-4 w-4 animate-spin" />}
               {t('confirm')}
             </Button>
           </DialogFooter>
@@ -571,21 +693,31 @@ export function Milestones() {
       <Dialog
         open={pendingDeleteMilestone !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingDeleteMilestone(null);
+          if (!open && !isDeleting) setPendingDeleteMilestone(null);
         }}
       >
         <DialogContent isRTL={isRTL} className="sm:max-w-[400px]">
           <DialogHeader>
-            <DialogTitle>{t('delete')}</DialogTitle>
+            <DialogTitle>{t('deleteMilestoneTitle')}</DialogTitle>
             <DialogDescription>
-              {pendingDeleteMilestone ? t('confirmDeleteMilestone', { title: pendingDeleteMilestone.title }) : ''}
+              {pendingDeleteMilestone
+                ? pendingDeleteMilestone.test_plan_count > 0 || pendingDeleteMilestone.test_run_count > 0
+                  ? t('unlinkMilestoneLinksBeforeDelete')
+                  : t('confirmDeleteMilestone', { title: pendingDeleteMilestone.title })
+                : ''}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPendingDeleteMilestone(null)}>
+            <Button variant="outline" onClick={() => setPendingDeleteMilestone(null)} disabled={isDeleting}>
               {t('cancel')}
             </Button>
-            <Button variant="destructive" onClick={deleteMilestone}>
+            <Button
+              variant="destructive"
+              onClick={deleteMilestone}
+              disabled={isDeleting || !pendingDeleteMilestone || pendingDeleteMilestone.test_plan_count > 0 || pendingDeleteMilestone.test_run_count > 0}
+              className="gap-2"
+            >
+              {isDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
               {t('delete')}
             </Button>
           </DialogFooter>
@@ -651,13 +783,17 @@ function HealthDistribution({ counts, total, t }: { counts: Record<MilestoneHeal
         <span className="text-xs font-medium text-muted-foreground">{t('healthDistribution')}</span>
         <span className="text-xs text-muted-foreground">{t('totalMilestonesCount', { count: total })}</span>
       </div>
-      <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted">
+      <div
+        className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted"
+        role="img"
+        aria-label={present.map((h) => `${healthMeta(h, t).label}: ${counts[h]} (${Math.round((counts[h] / total) * 100)}%)`).join(', ')}
+      >
         {present.map((health) => (
           <div
             key={health}
             className={`${getHealthBarClass(health)} transition-all`}
             style={{ width: `${(counts[health] / total) * 100}%` }}
-            title={`${healthMeta(health, t).label}: ${counts[health]}`}
+            title={`${healthMeta(health, t).label}: ${counts[health]} (${Math.round((counts[health] / total) * 100)}%)`}
           />
         ))}
       </div>
@@ -691,7 +827,7 @@ function ViewToggleButton({
       onClick={onClick}
       aria-pressed={active}
       title={label}
-      className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition ${
+      className={`flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition ${
         active
           ? 'bg-background text-foreground shadow-sm'
           : 'text-muted-foreground hover:text-foreground'
@@ -704,13 +840,12 @@ function ViewToggleButton({
 }
 
 function MilestoneActionsMenu({ milestone, t, projectId, navigate, onEdit, onDelete }: CardProps) {
-  const linked = milestone.test_plan_count > 0 || milestone.test_run_count > 0;
   // Milestones are project planning artifacts: deletion is a manager+ action.
   const { canManageProject, canWrite } = useProjectPermissions(projectId);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" aria-label={t('manageMilestone')}>
+        <Button variant="ghost" size="icon" className="h-9 w-9 text-muted-foreground" aria-label={t('manageMilestone')}>
           <MoreHorizontal className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>
@@ -726,10 +861,12 @@ function MilestoneActionsMenu({ milestone, t, projectId, navigate, onEdit, onDel
           {t('openMilestoneDetail')}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        {canWrite && (
         <DropdownMenuItem onClick={() => navigate(`/projects/${projectId}/test-plans?milestone_id=${milestone.id}&source=milestone&create=1`)}>
           <Plus className="mr-2 h-3.5 w-3.5" />
           {t('createTestPlan')}
         </DropdownMenuItem>
+        )}
         <DropdownMenuItem onClick={() => navigate(`/projects/${projectId}/test-plans?milestone_id=${milestone.id}&source=milestone`)}>
           <ClipboardList className="mr-2 h-3.5 w-3.5" />
           {t('viewTestPlans')}
@@ -750,10 +887,8 @@ function MilestoneActionsMenu({ milestone, t, projectId, navigate, onEdit, onDel
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              disabled={linked}
               onClick={() => onDelete(milestone)}
               className="text-red-600 focus:text-red-700 dark:text-red-400"
-              title={linked ? t('unlinkMilestoneLinksBeforeDelete') : undefined}
             >
               <Trash2 className="mr-2 h-3.5 w-3.5" />
               {t('delete')}
@@ -781,6 +916,7 @@ function formatMilestoneDate(
 
 function MilestoneCard(props: CardProps) {
   const { milestone, t, isRTL, projectId, navigate } = props;
+  const { canWrite } = useProjectPermissions(projectId);
   const { formatDate: fmtDate } = useDateFormat();
   const health = healthMeta(milestone.health, t);
   const status = statusMeta(milestone.status, t);
@@ -812,7 +948,7 @@ function MilestoneCard(props: CardProps) {
             className={`block w-full ${isRTL ? 'text-right' : 'text-left'}`}
             title={t('openMilestoneDetail')}
           >
-            <h3 className="truncate text-lg font-semibold tracking-tight transition group-hover:text-primary">
+            <h3 className="truncate text-lg font-semibold tracking-tight transition group-hover:text-primary" title={milestone.title}>
               {milestone.title}
             </h3>
           </button>
@@ -829,7 +965,7 @@ function MilestoneCard(props: CardProps) {
             <span className="font-medium text-muted-foreground">{t('executionProgress')}</span>
             <span className="font-semibold text-foreground">{clampPercent(milestone.execution_progress)}%</span>
           </div>
-          <ResultBar milestone={milestone} />
+          <ResultBar milestone={milestone} t={t} />
           <ResultLegend milestone={milestone} t={t} />
         </div>
 
@@ -847,7 +983,7 @@ function MilestoneCard(props: CardProps) {
             <CalendarDays className="h-3.5 w-3.5" />
             {milestone.target_date ? formatMilestoneDate(milestone.target_date, fmtDate) : t('noTargetDate')}
           </span>
-          {milestone.test_plan_count === 0 ? (
+          {milestone.test_plan_count === 0 && canWrite ? (
             <Button
               size="sm"
               variant="outline"
@@ -871,6 +1007,7 @@ function MilestoneCard(props: CardProps) {
 
 function MilestoneRow(props: CardProps) {
   const { milestone, t, isRTL, projectId, navigate } = props;
+  const { formatDate: fmtDate } = useDateFormat();
   const health = healthMeta(milestone.health, t);
   const HealthIcon = health.icon;
   const days = getDaysRemaining(milestone.target_date);
@@ -897,6 +1034,12 @@ function MilestoneRow(props: CardProps) {
           </Badge>
           <ScheduleBadge days={days} milestone={milestone} t={t} />
         </div>
+        <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+          <CalendarDays className="h-3.5 w-3.5" />
+          {milestone.target_date ? formatMilestoneDate(milestone.target_date, fmtDate) : t('noTargetDate')}
+          <span aria-hidden="true">·</span>
+          <span>{clampPercent(milestone.execution_progress)}%</span>
+        </p>
       </div>
 
       {/* Progress */}
@@ -905,7 +1048,7 @@ function MilestoneRow(props: CardProps) {
           <span className="text-muted-foreground">{t('executionProgress')}</span>
           <span className="font-semibold">{clampPercent(milestone.execution_progress)}%</span>
         </div>
-        <ResultBar milestone={milestone} />
+        <ResultBar milestone={milestone} t={t} />
       </div>
 
       {/* Pass rate */}
@@ -926,20 +1069,25 @@ function MilestoneRow(props: CardProps) {
   );
 }
 
-function ResultBar({ milestone }: { milestone: Milestone }) {
-  const { passed_count: passed, failed_count: failed, blocked_count: blocked, not_started_count: notStarted } = milestone;
-  const total = passed + failed + blocked + notStarted;
+function ResultBar({ milestone, t }: { milestone: Milestone; t?: TFn }) {
+  const { passed_count: passed, failed_count: failed, blocked_count: blocked, skipped_count: skipped, not_started_count: notStarted } = milestone;
+  const total = passed + failed + blocked + skipped + notStarted;
   if (total === 0) {
     return <div className="h-2 w-full rounded-full bg-muted" />;
   }
-  const seg = (value: number, className: string, key: string) =>
-    value > 0 ? <div key={key} className={className} style={{ width: `${(value / total) * 100}%` }} /> : null;
+  const seg = (value: number, className: string, key: string, title?: string) =>
+    value > 0 ? <div key={key} className={className} style={{ width: `${(value / total) * 100}%` }} title={title} /> : null;
   return (
-    <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
-      {seg(passed, 'bg-emerald-500', 'p')}
-      {seg(failed, 'bg-red-500', 'f')}
-      {seg(blocked, 'bg-amber-500', 'b')}
-      {seg(notStarted, 'bg-slate-300 dark:bg-slate-600', 'n')}
+    <div
+      className="flex h-2 w-full overflow-hidden rounded-full bg-muted"
+      role={t ? 'img' : undefined}
+      aria-label={t ? `${t('passed')} ${passed}, ${t('failed')} ${failed}, ${t('blocked')} ${blocked}, ${t('skipped')} ${skipped}, ${t('notStarted')} ${notStarted}` : undefined}
+    >
+      {seg(passed, 'bg-emerald-500', 'p', t ? `${t('passed')}: ${passed}` : undefined)}
+      {seg(failed, 'bg-red-500', 'f', t ? `${t('failed')}: ${failed}` : undefined)}
+      {seg(blocked, 'bg-amber-500', 'b', t ? `${t('blocked')}: ${blocked}` : undefined)}
+      {seg(skipped, 'bg-violet-400 dark:bg-violet-500', 's', t ? `${t('skipped')}: ${skipped}` : undefined)}
+      {seg(notStarted, 'bg-slate-300 dark:bg-slate-600', 'n', t ? `${t('notStarted')}: ${notStarted}` : undefined)}
     </div>
   );
 }
@@ -949,6 +1097,7 @@ function ResultLegend({ milestone, t }: { milestone: Milestone; t: TFn }) {
     { color: 'bg-emerald-500', label: t('passed'), value: milestone.passed_count },
     { color: 'bg-red-500', label: t('failed'), value: milestone.failed_count },
     { color: 'bg-amber-500', label: t('blocked'), value: milestone.blocked_count },
+    { color: 'bg-violet-400 dark:bg-violet-500', label: t('skipped'), value: milestone.skipped_count },
     { color: 'bg-slate-300 dark:bg-slate-600', label: t('notStarted'), value: milestone.not_started_count },
   ];
   return (
@@ -1003,7 +1152,7 @@ function ScheduleBadge({ days, milestone, t }: { days: number | null; milestone:
     return (
       <Badge variant="outline" className="gap-1 border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
         <Clock className="h-3 w-3" />
-        {t('daysOverdue', { count: Math.abs(days) })}
+        {Math.abs(days) === 1 ? t('daysOverdueOne') : t('daysOverdue', { count: Math.abs(days) })}
       </Badge>
     );
   }
@@ -1014,7 +1163,7 @@ function ScheduleBadge({ days, milestone, t }: { days: number | null; milestone:
       className={`gap-1 ${soon ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300' : 'text-muted-foreground'}`}
     >
       <Clock className="h-3 w-3" />
-      {days === 0 ? t('dueToday') : t('daysRemaining', { count: days })}
+      {days === 0 ? t('dueToday') : days === 1 ? t('daysRemainingOne') : t('daysRemaining', { count: days })}
     </Badge>
   );
 }
@@ -1102,6 +1251,7 @@ function MilestoneFormDialog({
   editing,
   existingMilestones,
   members,
+  membersLoading = false,
   form,
   setForm,
   formError,
@@ -1114,6 +1264,7 @@ function MilestoneFormDialog({
   editing: Milestone | null;
   existingMilestones: Milestone[];
   members: TestPlanMember[];
+  membersLoading?: boolean;
   form: MilestoneFormState;
   setForm: React.Dispatch<React.SetStateAction<MilestoneFormState>>;
   formError: string | null;
@@ -1162,7 +1313,7 @@ function MilestoneFormDialog({
       }}
     >
       {/* Header */}
-      <DialogHeader className="space-y-0 border-b border-border p-6">
+      <DialogHeader className="sticky top-0 z-10 space-y-0 border-b border-border bg-background p-6">
         <div className="flex items-start gap-3.5">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
             <Target className="h-5 w-5" />
@@ -1179,22 +1330,25 @@ function MilestoneFormDialog({
         {/* Title */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <Label htmlFor="milestone-title">{t('milestoneTitle')}</Label>
+            <Label htmlFor="milestone-title">{t('milestoneTitle')} <span aria-hidden="true">*</span></Label>
             <span className={`text-xs tabular-nums ${form.title.length >= TITLE_MAX ? 'text-red-600' : 'text-muted-foreground'}`}>
               {form.title.length}/{TITLE_MAX}
             </span>
           </div>
           <Input
             id="milestone-title"
+            autoFocus
+            required
             value={form.title}
             maxLength={TITLE_MAX}
             placeholder={t('milestoneTitlePlaceholder')}
             aria-invalid={isDuplicate}
+            aria-describedby={isDuplicate ? 'milestone-duplicate-error' : undefined}
             className={isDuplicate ? 'border-red-400 focus-visible:ring-red-400/40' : undefined}
             onChange={(event) => update({ title: event.target.value })}
           />
           {isDuplicate && (
-            <p className="flex items-center gap-1.5 text-xs font-medium text-red-600">
+            <p id="milestone-duplicate-error" role="alert" className="flex items-center gap-1.5 text-xs font-medium text-red-600">
               <AlertCircle className="h-3.5 w-3.5" />
               {t('duplicateMilestoneTitle')}
             </p>
@@ -1226,8 +1380,8 @@ function MilestoneFormDialog({
 
         {/* Status — segmented selector */}
         <div className="space-y-2">
-          <Label>{t('pickStatus')}</Label>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <Label id="milestone-status-label">{t('pickStatus')}</Label>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-labelledby="milestone-status-label">
             {statusOptions.map((status) => {
               const meta = statusMeta(status, t);
               const StatusIcon = meta.icon;
@@ -1237,7 +1391,8 @@ function MilestoneFormDialog({
                   key={status}
                   type="button"
                   onClick={() => update({ status })}
-                  aria-pressed={active}
+                  role="radio"
+                  aria-checked={active}
                   className={`flex flex-col items-center gap-1.5 rounded-xl border p-3 text-center text-xs font-medium transition ${
                     active
                       ? `${meta.className} ring-2 ring-primary/30`
@@ -1252,28 +1407,39 @@ function MilestoneFormDialog({
           </div>
         </div>
 
-        {/* Owner */}
-        {members.length > 0 && (
-          <div className="space-y-2">
-            <Label>{t('milestoneOwnerLabel')}</Label>
-            <Select
-              value={form.ownerId || 'none'}
-              onValueChange={(value) => update({ ownerId: value === 'none' ? '' : value })}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder={t('unassigned')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">{t('unassigned')}</SelectItem>
-                {members.map((m) => (
-                  <SelectItem key={m.user_id} value={String(m.user_id)}>
-                    {m.full_name || m.username}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">{t('milestoneOwnerHint')}</p>
-          </div>
+        {/* Owner — always rendered (with loading state) so it never pops in/out
+            or silently hides a previously assigned owner. */}
+        <div className="space-y-2">
+          <Label htmlFor="milestone-owner">{t('milestoneOwnerLabel')}</Label>
+          <Select
+            value={form.ownerId || 'none'}
+            onValueChange={(value) => update({ ownerId: value === 'none' ? '' : value })}
+            disabled={membersLoading}
+          >
+            <SelectTrigger id="milestone-owner">
+              <SelectValue placeholder={t('unassigned')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">{t('unassigned')}</SelectItem>
+              {form.ownerId && !members.some((m) => String(m.user_id) === form.ownerId) && (
+                <SelectItem value={form.ownerId}>#{form.ownerId}</SelectItem>
+              )}
+              {members.map((m) => (
+                <SelectItem key={m.user_id} value={String(m.user_id)}>
+                  {m.full_name || m.username}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">{t('milestoneOwnerHint')}</p>
+        </div>
+
+        {/* Cancellation warning */}
+        {form.status === 'cancelled' && editing?.status !== 'cancelled' && (
+          <p className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            {t('cancelMilestoneWarning')}
+          </p>
         )}
 
         {/* Dates */}
@@ -1296,7 +1462,7 @@ function MilestoneFormDialog({
             </p>
           </div>
 
-          {(form.status === 'completed' || form.actualDate) && (
+          {form.status === 'completed' && (
             <div className="space-y-2">
               <Label htmlFor="milestone-actual">{t('actualDate')}</Label>
               <div className="relative">
@@ -1360,7 +1526,7 @@ function MilestoneFormDialog({
       </div>
 
       {/* Footer */}
-      <DialogFooter className="border-t border-border p-6">
+      <DialogFooter className="sticky bottom-0 border-t border-border bg-background p-6">
         <Button variant="outline" onClick={onCancel} disabled={isSubmitting}>{t('cancel')}</Button>
         <Button onClick={onSubmit} disabled={submitDisabled} className="gap-2">
           {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -1372,9 +1538,9 @@ function MilestoneFormDialog({
 }
 
 function scheduleHint(days: number, t: TFn): string {
-  if (days < 0) return t('daysOverdue', { count: Math.abs(days) });
+  if (days < 0) return Math.abs(days) === 1 ? t('daysOverdueOne') : t('daysOverdue', { count: Math.abs(days) });
   if (days === 0) return t('dueToday');
-  return t('daysRemaining', { count: days });
+  return days === 1 ? t('daysRemainingOne') : t('daysRemaining', { count: days });
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -1429,16 +1595,19 @@ function parsePositiveInteger(value?: string): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-async function loadAllMilestones(projectId: number): Promise<Milestone[]> {
+async function loadAllMilestones(projectId: number): Promise<{ items: Milestone[]; truncated: boolean }> {
   const pageSize = 500;
+  const cap = 5000;
   const items: Milestone[] = [];
-  for (let skip = 0; skip < 5000; skip += pageSize) {
+  for (let skip = 0; skip < cap; skip += pageSize) {
     const page = await milestonesAPI.getAll(projectId, skip, pageSize);
     if (!Array.isArray(page) || page.length === 0) break;
     items.push(...page);
     if (page.length < pageSize) break;
+    // A full page at the cap may mean more rows exist than we loaded.
+    if (items.length >= cap) return { items, truncated: true };
   }
-  return items;
+  return { items, truncated: false };
 }
 
 function clampPercent(value: number) {

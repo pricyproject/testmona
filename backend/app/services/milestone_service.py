@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Iterable, List
 
 from sqlalchemy import func, or_
@@ -56,13 +56,13 @@ def _is_overdue(milestone: Milestone) -> bool:
     target_date = milestone.target_date
     if target_date.tzinfo is None:
         target_date = target_date.replace(tzinfo=timezone.utc)
+    else:
+        target_date = target_date.astimezone(timezone.utc)
 
-    # Targets stored at midnight UTC represent "by end of that day"; only flag overdue
-    # once the entire target day has elapsed, so a milestone due today isn't marked overdue.
-    if target_date.timetz() == time(0, 0, tzinfo=timezone.utc):
-        target_date = target_date + timedelta(days=1)
-
-    return target_date <= datetime.now(timezone.utc)
+    # A target date means "by end of that (UTC) day" regardless of the stored
+    # time-of-day (midnight from some clients, noon from the web UI). Compare
+    # calendar dates so the backend agrees with the frontend's days-remaining.
+    return target_date.date() < datetime.now(timezone.utc).date()
 
 
 def _derive_health(
@@ -74,14 +74,23 @@ def _derive_health(
     blocked_results: int,
     blocked_plans: int,
     progress: int,
+    passed_results: int = 0,
+    has_results: bool = False,
 ) -> str:
     if milestone.status == MilestoneStatus.CANCELLED:
         return "cancelled"
+    # Status is authoritative: a deliberately completed milestone stays
+    # "completed" even if late results/defects appear afterwards.
+    if milestone.status == MilestoneStatus.COMPLETED:
+        return "completed"
     if critical_defects > 0 or blocked_results > 0 or blocked_plans > 0:
         return "blocked"
     if _is_overdue(milestone) or failed_results > 0 or open_defects >= 5:
         return "at_risk"
-    if milestone.status == MilestoneStatus.COMPLETED or progress >= 100:
+    # 100% execution only means "completed" when real results were executed
+    # and at least one passed -- an all-skipped milestone (or one falling back
+    # to a manually stored 100% with no results) is not completed.
+    if has_results and passed_results > 0 and progress >= 100:
         return "completed"
     if progress > 0 or milestone.status == MilestoneStatus.IN_PROGRESS:
         return "in_progress"
@@ -208,7 +217,18 @@ def enrich_milestone(db: Session, milestone: Milestone) -> Milestone:
         blocked_results=blocked_results,
         blocked_plans=blocked_plans,
         progress=execution_progress,
+        passed_results=passed_results,
+        has_results=total_results > 0,
     )
+    # Transient id sets so portfolio stats can de-duplicate entities shared
+    # between milestones (a run/defect/case linked to two milestones must be
+    # counted once). Not part of the API schema.
+    milestone._stat_ids = {
+        "plans": set(test_plan_ids),
+        "runs": set(test_run_ids),
+        "cases": {r.test_case_id for r in results if r.test_case_id is not None},
+        "open_defects": {d.id for d in defects if d.status in OPEN_DEFECT_STATUSES},
+    }
     milestone.linked_test_plans = [
         {
             "id": plan.id,
@@ -261,7 +281,14 @@ def recompute_milestone_progress(db: Session, milestone: Milestone, *, commit: b
     # keeps whatever progress was set by hand.
     enrich_milestone(db, milestone)
     total = getattr(milestone, "result_count", 0) or 0
-    executed = total - (getattr(milestone, "not_started_count", 0) or 0)
+    # Only recognised executed statuses count -- mirrors execution_progress
+    # in enrich_milestone (unknown statuses must not inflate progress).
+    executed = (
+        (getattr(milestone, "passed_count", 0) or 0)
+        + (getattr(milestone, "failed_count", 0) or 0)
+        + (getattr(milestone, "blocked_count", 0) or 0)
+        + (getattr(milestone, "skipped_count", 0) or 0)
+    )
     new_progress = _percentage(executed, total)
 
     changed = False
@@ -336,6 +363,18 @@ def get_project_milestone_stats(db: Session, project_id: int) -> dict:
     milestones = db.query(Milestone).filter(Milestone.project_id == project_id).all()
     enriched = enrich_milestones(db, milestones)
 
+    def _union_count(key: str, fallback_attr: str) -> int:
+        ids: set = set()
+        summed = 0
+        for m in enriched:
+            stat_ids = getattr(m, "_stat_ids", None) or {}
+            bucket = stat_ids.get(key)
+            if bucket:
+                ids |= bucket
+            summed += getattr(m, fallback_attr, 0) or 0
+        # De-duplicated union when ids are available; otherwise the naive sum.
+        return len(ids) if ids else summed
+
     return {
         "total": len(enriched),
         "planned": len([m for m in enriched if m.status == MilestoneStatus.PLANNED]),
@@ -344,10 +383,10 @@ def get_project_milestone_stats(db: Session, project_id: int) -> dict:
         "cancelled": len([m for m in enriched if m.status == MilestoneStatus.CANCELLED]),
         "overdue": len([m for m in enriched if getattr(m, "is_overdue", False)]),
         "atRisk": len([m for m in enriched if getattr(m, "health", "") in {"at_risk", "blocked"}]),
-        "testPlans": sum(getattr(m, "test_plan_count", 0) for m in enriched),
-        "testRuns": sum(getattr(m, "test_run_count", 0) for m in enriched),
-        "testCases": sum(getattr(m, "test_case_count", 0) for m in enriched),
-        "openDefects": sum(getattr(m, "open_defect_count", 0) for m in enriched),
+        "testPlans": _union_count("plans", "test_plan_count"),
+        "testRuns": _union_count("runs", "test_run_count"),
+        "testCases": _union_count("cases", "test_case_count"),
+        "openDefects": _union_count("open_defects", "open_defect_count"),
         "averageExecutionProgress": round(
             sum(getattr(m, "execution_progress", 0) for m in enriched if m.status != MilestoneStatus.CANCELLED) /
             max(1, sum(1 for m in enriched if m.status != MilestoneStatus.CANCELLED))

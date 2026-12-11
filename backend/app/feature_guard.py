@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from .database import get_db
 from .features import is_feature_enabled
-from .models import ExecutionEnvironment, GlobalParameter, Project, SharedStep, SharedStepTemplate, TestCase, TestCaseSection, TestDataset, TestSuite
+from .models import ExecutionEnvironment, GlobalParameter, Milestone, Project, SharedStep, SharedStepTemplate, TestCase, TestCaseSection, TestDataset, TestSuite
 
 
 def _coerce_id(raw) -> Optional[int]:
@@ -67,7 +67,7 @@ async def _resolve_project_id(request: Request, db: Session) -> Optional[int]:
     # Entity-id routes (e.g. PUT /shared-steps/{step_id}): resolve the project
     # from the entity itself. A missing row or a null project (global scope)
     # skips the check here; the handler still 404s / permission-checks.
-    for param_name, model in (("step_id", SharedStep), ("template_id", SharedStepTemplate), ("param_id", GlobalParameter), ("dataset_id", TestDataset), ("environment_id", ExecutionEnvironment)):
+    for param_name, model in (("step_id", SharedStep), ("template_id", SharedStepTemplate), ("param_id", GlobalParameter), ("dataset_id", TestDataset), ("environment_id", ExecutionEnvironment), ("milestone_id", Milestone)):
         entity_id = _coerce_id(
             request.path_params.get(param_name)
             or request.query_params.get(param_name)

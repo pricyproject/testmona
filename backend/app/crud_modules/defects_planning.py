@@ -486,7 +486,9 @@ def get_milestones(db: Session, project_id: int = None, skip: int = 0, limit: in
     # Filter on any explicit project_id (including 0), only skip filter when caller passes None
     if project_id is not None:
         query = query.filter(Milestone.project_id == project_id)
-    return query.offset(skip).limit(limit).all()
+    # Deterministic order so offset/limit pagination cannot duplicate or
+    # skip rows between pages.
+    return query.order_by(Milestone.id.asc()).offset(skip).limit(limit).all()
 
 
 def create_milestone(db: Session, milestone: MilestoneCreate):

@@ -537,6 +537,15 @@ def notify_test_plan_assignee(
         )
 
 
+def _validate_milestone_owner(db: Session, owner_id: int, project_id: int) -> None:
+    """Owner must be an active user with read access to the project."""
+    owner = db.query(models.User).filter(models.User.id == owner_id).first()
+    if owner is None or not getattr(owner, "is_active", True):
+        raise HTTPException(status_code=400, detail="Owner user not found")
+    if not rbac.has_permission(owner, "read", project_id, db):
+        raise HTTPException(status_code=400, detail="Owner is not a member of this project")
+
+
 def notify_milestone_owner_assigned(
     db: Session,
     milestone: "models.Milestone",
@@ -3587,11 +3596,19 @@ def register_requirements_defects_plans_routes(app):
 
         # Validate the owner (if any) exists before persisting.
         if milestone.owner_id is not None:
-            owner = db.query(models.User).filter(models.User.id == milestone.owner_id).first()
-            if owner is None:
-                raise HTTPException(status_code=400, detail="Owner user not found")
+            _validate_milestone_owner(db, milestone.owner_id, milestone.project_id)
 
-        milestone_data = milestone.model_copy(update={"created_by": current_user.id})
+        # A milestone created directly as completed gets the same invariants
+        # as one completed via PUT; a non-completed one never carries an
+        # actual date or a forced 100% progress.
+        create_updates = {"created_by": current_user.id}
+        if milestone.status == schemas.MilestoneStatus.COMPLETED:
+            create_updates["progress_percentage"] = 100
+            if not milestone.actual_date:
+                create_updates["actual_date"] = datetime.now(timezone.utc)
+        else:
+            create_updates["actual_date"] = None
+        milestone_data = milestone.model_copy(update=create_updates)
         db_milestone = create_milestone(db=db, milestone=milestone_data)
 
         notify_milestone_owner_assigned(db, db_milestone, current_user)
@@ -3630,7 +3647,8 @@ def register_requirements_defects_plans_routes(app):
         milestones = get_milestones(db, project_id=project_id, skip=skip, limit=limit)
         return enrich_milestones(db, milestones)
 
-    @app.get("/milestones/{milestone_id}", response_model=schemas.Milestone)
+    @app.get("/milestones/{milestone_id}", response_model=schemas.Milestone,
+             dependencies=[Depends(require_project_feature("milestones"))])
     def read_milestone_endpoint(
         milestone_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -3645,7 +3663,8 @@ def register_requirements_defects_plans_routes(app):
 
         return enrich_milestone(db, milestone)
 
-    @app.put("/milestones/{milestone_id}", response_model=schemas.Milestone)
+    @app.put("/milestones/{milestone_id}", response_model=schemas.Milestone,
+             dependencies=[Depends(require_project_feature("milestones"))])
     def update_milestone_endpoint(
         milestone: schemas.MilestoneUpdate,
         milestone_id: int = Path(..., ge=1),
@@ -3671,22 +3690,24 @@ def register_requirements_defects_plans_routes(app):
         # Validate the (possibly new) owner, and capture the prior one so we only
         # notify on a real change (and never re-notify when other fields are edited).
         if "owner_id" in update_data and update_data["owner_id"] is not None:
-            owner = db.query(models.User).filter(models.User.id == update_data["owner_id"]).first()
-            if owner is None:
-                raise HTTPException(status_code=400, detail="Owner user not found")
+            _validate_milestone_owner(db, update_data["owner_id"], db_milestone.project_id)
         prior_owner_id = db_milestone.owner_id
         if update_data.get("status") == schemas.MilestoneStatus.COMPLETED:
-            current_health = enrich_milestone(db, db_milestone)
-            if (
-                getattr(current_health, "critical_defect_count", 0) > 0
-                or getattr(current_health, "failed_count", 0) > 0
-                or getattr(current_health, "blocked_count", 0) > 0
-                or getattr(current_health, "not_started_count", 0) > 0
-            ):
-                raise HTTPException(
-                    status_code=409,
-                    detail="Milestone cannot be completed while critical defects, failed, blocked, or not-tested results remain.",
-                )
+            # Guard only the transition into completed; re-saving an already
+            # completed milestone (e.g. fixing its title) must not be blocked
+            # by results recorded after completion.
+            if db_milestone.status != schemas.MilestoneStatus.COMPLETED:
+                current_health = enrich_milestone(db, db_milestone)
+                if (
+                    getattr(current_health, "critical_defect_count", 0) > 0
+                    or getattr(current_health, "failed_count", 0) > 0
+                    or getattr(current_health, "blocked_count", 0) > 0
+                    or getattr(current_health, "not_started_count", 0) > 0
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Milestone cannot be completed while critical defects, failed, blocked, or not-tested results remain.",
+                    )
             update_data.setdefault("progress_percentage", 100)
             if not update_data.get("actual_date") and not db_milestone.actual_date:
                 update_data["actual_date"] = datetime.now(timezone.utc)
@@ -3694,8 +3715,22 @@ def register_requirements_defects_plans_routes(app):
             schemas.MilestoneStatus.PLANNED,
             schemas.MilestoneStatus.IN_PROGRESS,
             schemas.MilestoneStatus.CANCELLED,
-        } and "actual_date" not in update_data:
+        }:
+            # Any non-completed status clears the actual date, even when the
+            # client always sends the field.
             update_data["actual_date"] = None
+            if db_milestone.status == schemas.MilestoneStatus.COMPLETED and "progress_percentage" not in update_data:
+                # Reopening: stored progress must follow real execution, not
+                # the forced 100% from completion.
+                current_health = enrich_milestone(db, db_milestone)
+                total = getattr(current_health, "result_count", 0) or 0
+                executed = (
+                    (getattr(current_health, "passed_count", 0) or 0)
+                    + (getattr(current_health, "failed_count", 0) or 0)
+                    + (getattr(current_health, "blocked_count", 0) or 0)
+                    + (getattr(current_health, "skipped_count", 0) or 0)
+                )
+                update_data["progress_percentage"] = round(executed / total * 100) if total else 0
         db_milestone = update_milestone(
             db,
             milestone_id=milestone_id,
@@ -3728,7 +3763,8 @@ def register_requirements_defects_plans_routes(app):
 
         return enrich_milestone(db, db_milestone)
 
-    @app.delete("/milestones/{milestone_id}", response_model=schemas.MessageResponse)
+    @app.delete("/milestones/{milestone_id}", response_model=schemas.MessageResponse,
+                dependencies=[Depends(require_project_feature("milestones"))])
     def delete_milestone_endpoint(
         milestone_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -3777,7 +3813,8 @@ def register_requirements_defects_plans_routes(app):
 
         return {"message": "Milestone deleted successfully"}
 
-    @app.get("/milestones/stats/{project_id}")
+    @app.get("/milestones/stats/{project_id}",
+             dependencies=[Depends(require_project_feature("milestones"))])
     def get_milestone_stats(
         project_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -3793,7 +3830,8 @@ def register_requirements_defects_plans_routes(app):
     # ``GET /milestones/{id}/test-plans`` endpoint was unused and divergent and
     # has been removed.
 
-    @app.get("/milestones/{milestone_id}/runs", response_model=List[schemas.TestRun])
+    @app.get("/milestones/{milestone_id}/runs", response_model=List[schemas.TestRun],
+             dependencies=[Depends(require_project_feature("milestones"))])
     def get_milestone_runs(
         milestone_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),

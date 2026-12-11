@@ -1,6 +1,6 @@
 from pydantic import AliasChoices, BaseModel, EmailStr, field_validator, HttpUrl, model_validator, Field
 from typing import List, Optional, Dict, Any, Union
-from datetime import datetime
+from datetime import datetime, timezone
 from ..models import Priority, Status, TestStatus, ResultStatus, Role, Permission, CustomFieldType, TestType, RecycleBinType, RequirementStatus, DefectStatus, DefectSeverity, DefectPriority, DefectLinkType, MilestoneStatus, NotificationType, StepCategory, StepComplexity, DocStatus
 import re
 
@@ -154,6 +154,14 @@ class TestPlan(TestPlanBase):
         from_attributes = True
 
 
+def _validate_actual_date_not_future(v):
+    if v is not None:
+        value = v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+        if value.astimezone(timezone.utc).date() > datetime.now(timezone.utc).date():
+            raise ValueError('Actual date cannot be in the future')
+    return v
+
+
 # Milestone Schemas
 class MilestoneBase(BaseModel):
     title: str
@@ -186,6 +194,11 @@ class MilestoneBase(BaseModel):
         if v < 0 or v > 100:
             raise ValueError('Progress percentage must be between 0 and 100')
         return v
+
+    @field_validator('actual_date')
+    @classmethod
+    def validate_actual_date(cls, v):
+        return _validate_actual_date_not_future(v)
     
 
 class MilestoneCreate(MilestoneBase):
@@ -226,6 +239,11 @@ class MilestoneUpdate(BaseModel):
         if v is not None and (v < 0 or v > 100):
             raise ValueError('Progress percentage must be between 0 and 100')
         return v
+
+    @field_validator('actual_date')
+    @classmethod
+    def validate_actual_date(cls, v):
+        return _validate_actual_date_not_future(v)
     
 
 class MilestoneLinkedTestPlan(BaseModel):

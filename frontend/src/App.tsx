@@ -497,7 +497,9 @@ function AppWithRouter() {
         } />
         <Route path="/projects/:projectId/milestones/:milestoneId" element={
           <ProjectGuard>
-            <MilestoneDetail />
+            <FeatureGuard feature="milestones">
+              <MilestoneDetail />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/members" element={
