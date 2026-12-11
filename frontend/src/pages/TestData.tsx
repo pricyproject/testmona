@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Database, Loader2, Plus, Trash2, Pencil, X } from 'lucide-react';
 
@@ -29,7 +29,7 @@ import {
 
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
-import { usePermissions } from '@/hooks/usePermissions';
+import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { datasetsAPI, getApiErrorMessage, type TestDataset } from '@/lib/api';
 
 interface DatasetForm {
@@ -60,10 +60,11 @@ function datasetToForm(ds: TestDataset): DatasetForm {
 
 export function TestData() {
   const { projectId } = useParams<{ projectId: string }>();
-  const projectIdNum = projectId ? parseInt(projectId) : null;
+  const parsedProjectId = projectId ? Number(projectId) : null;
+  const projectIdNum = parsedProjectId != null && Number.isInteger(parsedProjectId) && parsedProjectId > 0 ? parsedProjectId : null;
   const { t, isRTL } = useTranslation();
   const { toast } = useToast();
-  const { canWrite } = usePermissions();
+  const { canWrite, canDelete } = useProjectPermissions(projectIdNum);
 
   const [datasets, setDatasets] = useState<TestDataset[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,16 +73,27 @@ export function TestData() {
   const [form, setForm] = useState<DatasetForm>(emptyForm);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TestDataset | null>(null);
+  const [initialForm, setInitialForm] = useState<DatasetForm>(emptyForm);
+  const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const load = async () => {
-    if (!projectIdNum) return;
+    const seq = ++loadSeqRef.current;
+    if (!projectIdNum) {
+      setDatasets([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      setDatasets(await datasetsAPI.list(projectIdNum));
+      const result = await datasetsAPI.list(projectIdNum);
+      if (loadSeqRef.current === seq) setDatasets(result);
     } catch (err) {
-      toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToLoadDatasets')), variant: 'destructive' });
+      if (loadSeqRef.current === seq) {
+        toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToLoadDatasets')), variant: 'destructive' });
+      }
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) setLoading(false);
     }
   };
 
@@ -93,13 +105,26 @@ export function TestData() {
   const openCreate = () => {
     setEditingId(null);
     setForm(emptyForm);
+    setInitialForm(emptyForm);
     setDialogOpen(true);
   };
 
   const openEdit = (ds: TestDataset) => {
+    const initial = datasetToForm(ds);
     setEditingId(ds.id);
-    setForm(datasetToForm(ds));
+    setForm(initial);
+    setInitialForm(initial);
     setDialogOpen(true);
+  };
+
+  const isFormDirty = JSON.stringify(form) !== JSON.stringify(initialForm);
+
+  const handleDialogOpenChange = (open: boolean) => {
+    if (!open && isFormDirty) {
+      setShowUnsavedDialog(true);
+      return;
+    }
+    setDialogOpen(open);
   };
 
   // --- grid editing helpers ---
@@ -159,9 +184,11 @@ export function TestData() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
+    // Plain Enter in the name/grid must not submit and discard grid edits;
+    // only an explicit Ctrl+Enter saves (matching the other asset pages).
+    if (e.ctrlKey && e.key === 'Enter') {
       e.preventDefault();
-      handleSave();
+      void handleSave();
     }
   };
 
@@ -209,12 +236,16 @@ export function TestData() {
                 <div className="flex items-start justify-between gap-2">
                   <CardTitle className="text-base truncate" title={ds.name}>{ds.name}</CardTitle>
                   <div className="flex items-center gap-1 shrink-0">
-                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(ds)} title={t('edit')}>
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget(ds)} title={t('delete')}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    {canWrite && (
+                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(ds)} title={t('edit')}>
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                    {canDelete && (
+                      <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setDeleteTarget(ds)} title={t('delete')}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
                 </div>
                 {ds.description && <p className="text-xs text-muted-foreground line-clamp-2">{ds.description}</p>}
@@ -232,7 +263,7 @@ export function TestData() {
         </div>
       )}
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
         <DialogContent className="max-w-3xl" onKeyDown={handleKeyDown}>
           <DialogHeader>
             <DialogTitle>{editingId == null ? t('newDataset') : t('editDataset')}</DialogTitle>
@@ -243,7 +274,7 @@ export function TestData() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>{t('name')}</Label>
-                <Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} autoFocus placeholder={t('datasetNamePlaceholder')} />
+                <Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} autoFocus maxLength={150} placeholder={t('datasetNamePlaceholder')} />
               </div>
               <div className="space-y-2">
                 <Label>{t('description')}</Label>
@@ -271,6 +302,7 @@ export function TestData() {
                             <Input
                               value={p}
                               onChange={(e) => setParamName(i, e.target.value)}
+                              maxLength={100}
                               placeholder={t('columnNamePlaceholder')}
                               className="h-8 font-mono text-xs"
                             />
@@ -310,6 +342,7 @@ export function TestData() {
                             <Input
                               value={row[cIdx] ?? ''}
                               onChange={(e) => setCell(rIdx, cIdx, e.target.value)}
+                              maxLength={2000}
                               className="h-8 text-xs"
                             />
                           </td>
@@ -326,7 +359,8 @@ export function TestData() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>{t('cancel')}</Button>
+            <span className="text-xs text-muted-foreground sm:mr-auto">{t('ctrlEnterToSubmit')}</span>
+            <Button variant="outline" onClick={() => handleDialogOpenChange(false)} disabled={saving}>{t('cancel')}</Button>
             <Button onClick={handleSave} disabled={saving || !!validationError}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
               {t('save')}
@@ -334,6 +368,19 @@ export function TestData() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={showUnsavedDialog} onOpenChange={(open) => !open && setShowUnsavedDialog(false)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('unsavedChanges')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('unsavedChangesModalMessage')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('keepEditingModal')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { setShowUnsavedDialog(false); setDialogOpen(false); }}>{t('discardChanges')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={deleteTarget != null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>

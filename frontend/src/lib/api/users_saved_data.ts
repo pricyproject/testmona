@@ -103,7 +103,7 @@ export const datasetsAPI = {
     const response = await api.post('/test-datasets', payload);
     return response.data;
   },
-  update: async (id: number, payload: { name?: string; description?: string; parameters?: string[]; rows?: Record<string, string>[]; is_active?: boolean }): Promise<TestDataset> => {
+  update: async (id: number, payload: { name?: string; description?: string; parameters?: string[]; rows?: Record<string, string>[] }): Promise<TestDataset> => {
     const response = await api.put(`/test-datasets/${id}`, payload);
     return response.data;
   },

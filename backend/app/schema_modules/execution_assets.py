@@ -405,6 +405,12 @@ class GlobalParameter(GlobalParameterBase):
 
 
 # Test Dataset (case-level parameterization) Schemas
+MAX_DATASET_PARAMETERS = 100
+MAX_DATASET_ROWS = 1000
+MAX_DATASET_PARAMETER_LENGTH = 100
+MAX_DATASET_CELL_LENGTH = 2000
+
+
 def _normalize_dataset(parameters, rows):
     """Validate a dataset's columns + rows.
 
@@ -414,11 +420,15 @@ def _normalize_dataset(parameters, rows):
     """
     if not isinstance(parameters, list) or not parameters:
         raise ValueError("parameters must be a non-empty list of column names")
+    if len(parameters) > MAX_DATASET_PARAMETERS:
+        raise ValueError(f"a dataset may have at most {MAX_DATASET_PARAMETERS} parameters")
     cleaned_params: List[str] = []
     for raw in parameters:
         name = str(raw).strip()
         if not name:
             raise ValueError("parameter names cannot be empty")
+        if len(name) > MAX_DATASET_PARAMETER_LENGTH:
+            raise ValueError(f"parameter names must be at most {MAX_DATASET_PARAMETER_LENGTH} characters")
         if name in cleaned_params:
             raise ValueError(f"duplicate parameter name: {name}")
         cleaned_params.append(name)
@@ -428,6 +438,8 @@ def _normalize_dataset(parameters, rows):
         rows = []
     if not isinstance(rows, list):
         raise ValueError("rows must be a list of objects")
+    if len(rows) > MAX_DATASET_ROWS:
+        raise ValueError(f"a dataset may have at most {MAX_DATASET_ROWS} rows")
     cleaned_rows: List[Dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -435,7 +447,13 @@ def _normalize_dataset(parameters, rows):
         unknown = set(row.keys()) - param_set
         if unknown:
             raise ValueError(f"row has unknown parameters: {sorted(unknown)}")
-        cleaned_rows.append({p: ("" if row.get(p) is None else str(row.get(p))) for p in cleaned_params})
+        cleaned_row: Dict[str, Any] = {}
+        for p in cleaned_params:
+            cell = "" if row.get(p) is None else str(row.get(p))
+            if len(cell) > MAX_DATASET_CELL_LENGTH:
+                raise ValueError(f"cell values must be at most {MAX_DATASET_CELL_LENGTH} characters")
+            cleaned_row[p] = cell
+        cleaned_rows.append(cleaned_row)
     return cleaned_params, cleaned_rows
 
 
@@ -446,9 +464,17 @@ class TestDatasetBase(BaseModel):
     rows: List[Dict[str, Any]] = Field(default_factory=list)
     is_active: bool = True
 
+    @field_validator("name")
+    @classmethod
+    def validate_dataset_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("dataset name is required")
+        return cleaned
+
 
 class TestDatasetCreate(TestDatasetBase):
-    project_id: int
+    project_id: int = Field(..., ge=1)
 
     @model_validator(mode="after")
     def _validate(self):
@@ -461,7 +487,17 @@ class TestDatasetUpdate(BaseModel):
     description: Optional[str] = None
     parameters: Optional[List[str]] = None
     rows: Optional[List[Dict[str, Any]]] = None
-    is_active: Optional[bool] = None
+    # ``is_active`` intentionally absent: deletion uses DELETE's stricter check.
+
+    @field_validator("name")
+    @classmethod
+    def validate_dataset_update_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("dataset name is required")
+        return cleaned
 
     @model_validator(mode="after")
     def _validate(self):

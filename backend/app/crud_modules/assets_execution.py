@@ -275,12 +275,14 @@ def get_test_dataset(db: Session, dataset_id: int):
 
 
 def get_test_dataset_by_name(db: Session, name: str, project_id: int):
+    # Case-insensitive, trimmed comparison so "Foo"/"foo"/" Foo" collide.
+    normalized_name = (name or "").strip().lower()
     return (
         db.query(TestDataset)
         .filter(
-            TestDataset.name == name,
+            func.lower(func.trim(TestDataset.name)) == normalized_name,
             TestDataset.project_id == project_id,
-            TestDataset.is_active == True,
+            TestDataset.is_active == True,  # noqa: E712
         )
         .first()
     )

@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 
 def register_dataset_routes(app) -> None:
 
+    def require_project_exists(db: Session, project_id: int) -> None:
+        if db.query(models.Project).filter(models.Project.id == project_id).first() is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
     @app.get("/test-datasets", response_model=List[schemas.TestDataset],
              dependencies=[Depends(require_project_feature("test_data"))])
     def list_test_datasets(
@@ -30,11 +34,13 @@ def register_dataset_routes(app) -> None:
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
+        require_project_exists(db, project_id)
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         return crud.get_test_datasets(db, project_id=project_id)
 
-    @app.get("/test-datasets/{dataset_id}", response_model=schemas.TestDataset)
+    @app.get("/test-datasets/{dataset_id}", response_model=schemas.TestDataset,
+             dependencies=[Depends(require_project_feature("test_data"))])
     def read_test_dataset(
         dataset_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -54,6 +60,7 @@ def register_dataset_routes(app) -> None:
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
+        require_project_exists(db, payload.project_id)
         if not rbac.has_permission(current_user, "write", payload.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -68,7 +75,8 @@ def register_dataset_routes(app) -> None:
         data["created_by"] = current_user.id
         return crud.create_test_dataset(db, dataset=data)
 
-    @app.put("/test-datasets/{dataset_id}", response_model=schemas.TestDataset)
+    @app.put("/test-datasets/{dataset_id}", response_model=schemas.TestDataset,
+             dependencies=[Depends(require_project_feature("test_data"))])
     def update_test_dataset(
         payload: schemas.TestDatasetUpdate,
         dataset_id: int = Path(..., ge=1),
@@ -100,7 +108,8 @@ def register_dataset_routes(app) -> None:
 
         return crud.update_test_dataset(db, dataset_id=dataset_id, dataset=changes)
 
-    @app.delete("/test-datasets/{dataset_id}", status_code=204)
+    @app.delete("/test-datasets/{dataset_id}", status_code=204,
+             dependencies=[Depends(require_project_feature("test_data"))])
     def delete_test_dataset(
         dataset_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
