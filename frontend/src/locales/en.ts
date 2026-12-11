@@ -3008,6 +3008,7 @@ export const en = {
   apiTokenMinLength: 'API token must be at least 8 characters',
   projectKeyRequired: 'Project key/namespace is required',
   projectKeyMinLength: 'Project key must be at least 2 characters',
+  projectKeyFormat: 'Project key must be in prefix/name format for this tracker',
   syncDefectWithExternal: 'Sync Defect with External Tracker',
   syncDefectWithExternalDesc: 'Select an integration to sync this defect with an external issue tracker',
   selectIntegration: 'Select Integration',

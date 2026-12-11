@@ -109,6 +109,29 @@ class LinearClient(BaseClient):
                         'success': False,
                         'message': f'GraphQL error: {data["errors"][0].get("message")}'
                     }
+                # Also verify the configured team exists/accessible — viewer
+                # alone passing doesn't mean issue creation will work.
+                if self.team_key:
+                    team_response = self._make_request(
+                        'POST',
+                        f"{self.api_url}/graphql",
+                        headers=self.headers,
+                        json={
+                            'query': 'query($teamKey: String!) { team(key: $teamKey) { id name } }',
+                            'variables': {'teamKey': self.team_key},
+                        },
+                    )
+                    if team_response.status_code != 200:
+                        return {
+                            'success': False,
+                            'message': f'Connected to Linear but cannot access team {self.team_key}: {team_response.status_code}',
+                        }
+                    team_data = team_response.json()
+                    if 'errors' in team_data or not team_data.get('data', {}).get('team'):
+                        return {
+                            'success': False,
+                            'message': f'Connected to Linear but team {self.team_key} was not found',
+                        }
                 return {
                     'success': True,
                     'message': 'Successfully connected to Linear',

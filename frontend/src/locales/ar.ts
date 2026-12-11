@@ -2874,6 +2874,7 @@ export const ar = {
     apiTokenMinLength: 'رمز API يجب أن يكون 8 أحرف على الأقل',
     projectKeyRequired: 'مفتاح المشروع/مساحة الاسم مطلوب',
     projectKeyMinLength: 'مفتاح المشروع يجب أن يكون حرفين على الأقل',
+    projectKeyFormat: 'يجب أن يكون مفتاح المشروع بصيغة البادئة/الاسم لهذا المتتبع',
     syncDefectWithExternal: 'مزامنة العيب مع متتبع خارجي',
     syncDefectWithExternalDesc: 'حدد تكاملاً لمزامنة هذا العيب مع متتبع مشاكل خارجي',
     selectIntegration: 'اختر التكامل',

@@ -593,12 +593,15 @@ def create_issue_tracker_integration(
     if not has_permission(current_user, "manage_projects", project_id, db):
         raise HTTPException(status_code=403, detail="Manage projects permission required")
     
-    return crud_defect_management.create_issue_tracker_integration(
-        db=db,
-        integration=integration,
-        project_id=project_id,
-        created_by=current_user.id
-    )
+    try:
+        return crud_defect_management.create_issue_tracker_integration(
+            db=db,
+            integration=integration,
+            project_id=project_id,
+            created_by=current_user.id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 @router.put("/projects/{project_id}/issue-tracker-integrations/{integration_id}", response_model=schemas.IssueTrackerIntegration)
 def update_issue_tracker_integration(
@@ -619,11 +622,14 @@ def update_issue_tracker_integration(
     # Ensure the integration belongs to this project
     _get_project_integration_or_404(db, project_id, integration_id)
 
-    return crud_defect_management.update_issue_tracker_integration(
-        db=db,
-        integration_id=integration_id,
-        integration_update=integration_update
-    )
+    try:
+        return crud_defect_management.update_issue_tracker_integration(
+            db=db,
+            integration_id=integration_id,
+            integration_update=integration_update
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 @router.delete("/projects/{project_id}/issue-tracker-integrations/{integration_id}")
 def delete_issue_tracker_integration(
@@ -674,11 +680,47 @@ def test_issue_tracker_connection(
         'tracker_type': integration.tracker_type,
         'api_url': integration.api_url,
         'api_token': integration.api_token,  # This will be decrypted by the model
+        'username': integration.username,
         'project_key': integration.project_key
     }
-    
+
     result = SyncService.test_connection(integration_dict)
+    # Persist the outcome so the card badge reflects reality instead of
+    # staying "not_synced" forever.
+    integration.sync_status = 'synced' if result.get('success') else 'error'
+    integration.sync_error = None if result.get('success') else (result.get('message') or 'Connection test failed')
+    db.commit()
     return result
+
+@router.post("/projects/{project_id}/issue-tracker-integrations/test-connection")
+def test_issue_tracker_connection_draft(
+    project_id: int,
+    payload: schemas.IssueTrackerDraftTest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    """Test connection with unsaved form values (no integration is persisted)."""
+    if not has_permission(current_user, "view", project_id, db):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if not has_permission(current_user, "manage_projects", project_id, db):
+        raise HTTPException(status_code=403, detail="Manage projects permission required")
+
+    api_token = payload.api_token.strip() if payload.api_token else None
+    if not api_token and payload.integration_id:
+        existing = _get_project_integration_or_404(db, project_id, payload.integration_id)
+        api_token = existing.api_token
+    if not api_token:
+        raise HTTPException(status_code=400, detail="API token is required to test the connection")
+
+    from app.sync_service import SyncService
+    return SyncService.test_connection({
+        'tracker_type': payload.tracker_type,
+        'api_url': payload.api_url,
+        'api_token': api_token,
+        'username': payload.username,
+        'project_key': payload.project_key,
+    })
+
 
 @router.post("/projects/{project_id}/defects-management/{defect_id}/sync-with-external")
 def sync_defect_with_external(
@@ -707,7 +749,11 @@ def sync_defect_with_external(
     # Check if integration is active
     if not integration.is_active:
         raise HTTPException(status_code=400, detail="Integration is inactive. Please activate it first.")
-    
+
+    # Manual defect sync pushes data out; import-only integrations must not export.
+    if (integration.sync_direction or "bidirectional").lower() == "import":
+        raise HTTPException(status_code=400, detail="Integration is import-only; defect sync is not allowed.")
+
     # Check for duplicate sync (if already synced and action is create)
     if sync_data.action == 'create' and defect.external_issue_id:
         return {
@@ -759,9 +805,9 @@ def sync_defect_with_external(
             'app_name': app_name,
             'title': defect.title,
             'description': defect.description,
-            'severity': defect.severity,
-            'priority': defect.priority,
-            'status': defect.status,
+            'severity': defect.severity.value if hasattr(defect.severity, 'value') else defect.severity,
+            'priority': defect.priority.value if hasattr(defect.priority, 'value') else defect.priority,
+            'status': defect.status.value if hasattr(defect.status, 'value') else defect.status,
             'steps_to_reproduce': defect.steps_to_reproduce,
             'expected_result': defect.expected_result,
             'actual_result': defect.actual_result,
@@ -778,6 +824,7 @@ def sync_defect_with_external(
             'tracker_type': integration.tracker_type,
             'api_url': integration.api_url,
             'api_token': integration.api_token,
+            'username': integration.username,
             'project_key': integration.project_key,
             'name': integration.name
         }
@@ -790,24 +837,35 @@ def sync_defect_with_external(
         else:
             logger.error(f"Sync failure: Defect {defect.defect_id} sync failed. Error: {result.get('message')}")
         
-        # Update defect with sync result
-        defect.external_issue_id = result.get('issue_id')
-        defect.external_issue_url = result.get('issue_url')
-        defect.external_sync_status = 'synced'
-        defect.sync_status = 'synced'
-        defect.sync_error = None
+        # Only a successful sync may overwrite the external link; a failure
+        # keeps the previous link and marks the defect/integration as errored.
+        if result.get('success'):
+            if result.get('issue_id'):
+                defect.external_issue_id = result.get('issue_id')
+            if result.get('issue_url'):
+                defect.external_issue_url = result.get('issue_url')
+            defect.external_sync_status = 'synced'
+            from datetime import datetime, UTC
+            defect.external_last_sync = datetime.now(UTC)
+            integration.sync_status = 'synced'
+            integration.last_sync = defect.external_last_sync
+            integration.sync_error = None
+        else:
+            defect.external_sync_status = 'error'
+            integration.sync_status = 'error'
+            integration.sync_error = result.get('message') or 'Sync failed'
         db.commit()
-        
+
         return result
-        
+
     except Exception as e:
         logger.error(f"Sync error: {str(e)}")
-        # Update defect sync status to error
+        # Update defect sync status to error (keep any existing external link)
         defect.external_sync_status = 'error'
-        defect.sync_status = 'error'
-        defect.sync_error = str(e)
+        integration.sync_status = 'error'
+        integration.sync_error = str(e)
         db.commit()
-        
+
         return {"success": False, "message": str(e)}
 
 # Defect Templates Endpoints

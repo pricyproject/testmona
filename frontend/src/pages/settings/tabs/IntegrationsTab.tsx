@@ -1,6 +1,6 @@
 // Issue-tracker Integrations tab, extracted from the SettingsPage monolith and
 // rebuilt on the shared settings primitives.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link as LinkIcon, Plus, FolderTree, Loader2, RefreshCw, Edit, Trash2, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,7 +26,7 @@ import { cn } from '@/lib/utils';
 import { SettingsSection, SettingsEmptyState } from '../components/SettingsPrimitives';
 import {
   useIntegrations, IntegrationForm, emptyIntegrationForm,
-  syncStatusBadgeClass, validateIntegrationForm, trackerPlaceholders,
+  syncStatusBadgeClass, syncStatusLabel, validateIntegrationForm, trackerPlaceholders,
 } from '../hooks/useIntegrations';
 
 const TRACKER_TYPES: Array<{ value: string; label: string }> = [
@@ -43,28 +43,42 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
   const { formatDateTime } = useDateFormat();
   const { appName } = useAppName();
   const data = useIntegrations(projectId);
-  const { canManageProject } = useProjectPermissions(data.selectedProjectId);
+  const { canManageProject, permissions } = useProjectPermissions(data.selectedProjectId);
+  const permissionsLoading = !permissions;
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<IssueTrackerIntegration | null>(null);
   const [form, setForm] = useState<IntegrationForm>(emptyIntegrationForm());
+  const [initialForm, setInitialForm] = useState<IntegrationForm>(emptyIntegrationForm());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [toDelete, setToDelete] = useState<IssueTrackerIntegration | null>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const apiUrlInputRef = useRef<HTMLInputElement>(null);
+  const tokenInputRef = useRef<HTMLInputElement>(null);
+  const projectKeyInputRef = useRef<HTMLInputElement>(null);
 
   const ph = trackerPlaceholders(form.tracker_type, t);
 
+  const isFormDirty = JSON.stringify(form) !== JSON.stringify(initialForm);
+  const requestCloseForm = () => {
+    if (!isFormDirty || window.confirm(t('discardChangesPrompt'))) setFormOpen(false);
+  };
+
   const openAdd = () => {
     setEditing(null);
-    setForm(emptyIntegrationForm());
+    const fresh = emptyIntegrationForm();
+    setForm(fresh);
+    setInitialForm(fresh);
     setErrors({});
     setTouched({});
     setFormOpen(true);
   };
   const openEdit = (integration: IssueTrackerIntegration) => {
     setEditing(integration);
-    setForm({
+    const initial: IntegrationForm = {
       name: integration.name,
       tracker_type: integration.tracker_type,
       api_url: integration.api_url,
@@ -73,23 +87,43 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
       project_key: integration.project_key || '',
       sync_direction: integration.sync_direction,
       is_active: integration.is_active,
-    });
+    };
+    setForm(initial);
+    setInitialForm(initial);
     setErrors({});
     setTouched({});
     setFormOpen(true);
   };
 
-  const submit = async () => {
+  const updateField = (field: keyof IntegrationForm, value: string | boolean) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    setErrors((prev) => (prev[field as string] ? { ...prev, [field as string]: '' } : prev));
+  };
+
+  const validateOrFocus = (): boolean => {
     setTouched({ name: true, api_url: true, api_token: true, project_key: true });
     const validation = validateIntegrationForm(form, editing !== null, t);
-    if (Object.keys(validation).length > 0) {
-      setErrors(validation);
-      return;
-    }
+    if (Object.keys(validation).length === 0) return true;
+    setErrors(validation);
+    const firstInvalid = validation.name ? nameInputRef.current
+      : validation.api_url ? apiUrlInputRef.current
+      : validation.api_token ? tokenInputRef.current
+      : projectKeyInputRef.current;
+    firstInvalid?.focus();
+    return false;
+  };
+
+  const submit = async () => {
+    if (!validateOrFocus()) return;
     setSaving(true);
     const ok = await data.saveIntegration(form, editing);
     setSaving(false);
     if (ok) setFormOpen(false);
+  };
+
+  const testDraft = async () => {
+    if (!validateOrFocus()) return;
+    await data.testDraftConnection(form, editing);
   };
 
   const fieldError = (field: string) => (touched[field] && errors[field] ? errors[field] : '');
@@ -156,35 +190,37 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
             </Button>
           </div>
         ) : data.integrations.length === 0 ? (
-          <SettingsEmptyState icon={LinkIcon} title={t('noIntegrationsTitle')} description={t('noIntegrationsDesc')} />
+          <SettingsEmptyState icon={LinkIcon} title={t('noIntegrationsTitle')} description={t('noIntegrationsDesc')} action={<Button onClick={openAdd} disabled={!canManageProject}><Plus className="mr-2 h-4 w-4 rtl:ml-2 rtl:mr-0" />{t('addIntegration')}</Button>} />
         ) : (
           <div className="space-y-3">
             {data.integrations.map((integration) => (
               <div key={integration.id} className="flex items-start justify-between gap-4 rounded-lg border border-border/60 bg-card p-4">
                 <div className="min-w-0 flex-1">
                   <div className="mb-2 flex flex-wrap items-center gap-2">
-                    <h4 className="font-semibold text-foreground">{integration.name}</h4>
+                    <h4 className="font-semibold text-foreground break-words">{integration.name}</h4>
                     {!integration.is_active && <Badge variant="outline" className="text-xs">{t('inactive')}</Badge>}
-                    <Badge variant="outline" className="capitalize">{integration.tracker_type}</Badge>
-                    {integration.project_key && <Badge variant="outline">{integration.project_key}</Badge>}
-                    <Badge className={cn('border-transparent', syncStatusBadgeClass(integration.sync_status))}>{integration.sync_status}</Badge>
+                    <Badge variant="outline">{TRACKER_TYPES.find((tr) => tr.value === integration.tracker_type)?.label ?? integration.tracker_type}</Badge>
+                    {integration.project_key && <Badge variant="outline" className="break-all">{integration.project_key}</Badge>}
+                    <Badge className={cn('border-transparent', syncStatusBadgeClass(integration.sync_status))}>{syncStatusLabel(integration.sync_status, t)}</Badge>
                   </div>
+                  <p className="text-xs text-muted-foreground break-all">{integration.api_url}</p>
+                  <p className="text-xs text-muted-foreground">{t('syncDirection')}: {integration.sync_direction === 'import' ? t('importOnly', { appName }) : integration.sync_direction === 'export' ? t('exportOnly', { appName }) : t('bidirectional')}</p>
                   {integration.last_sync && (
                     <p className="text-xs text-muted-foreground">{t('lastSync')}: {formatDateTime(integration.last_sync)}</p>
                   )}
                   {integration.sync_error && (
-                    <p className="mt-1 inline-flex items-center gap-1 text-xs text-destructive">
-                      <AlertCircle className="h-3 w-3" />{integration.sync_error}
+                    <p className="mt-1 flex items-start gap-1 text-xs text-destructive break-words">
+                      <AlertCircle className="h-3 w-3 shrink-0 mt-0.5" /><span>{integration.sync_error}</span>
                     </p>
                   )}
                 </div>
-                {canManageProject && (
+                {(canManageProject || permissionsLoading) && (
                   <div className="flex shrink-0 gap-2">
-                    <Button size="sm" variant="outline" aria-label={t('testConnection')} onClick={() => data.testConnection(integration.id)} disabled={data.testingId !== null}>
-                      {data.testingId === integration.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                    <Button size="sm" variant="outline" aria-label={t('testConnection')} title={t('testConnection')} aria-busy={data.testingIds.has(integration.id)} onClick={() => data.testConnection(integration.id)} disabled={data.testingIds.has(integration.id) || !canManageProject}>
+                      {data.testingIds.has(integration.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
                     </Button>
-                    <Button size="sm" variant="outline" aria-label={t('editIntegration')} onClick={() => openEdit(integration)}><Edit className="h-4 w-4" /></Button>
-                    <Button size="sm" variant="outline" aria-label={t('confirmDeleteIntegration')} onClick={() => setToDelete(integration)} className="text-destructive hover:text-destructive">
+                    <Button size="sm" variant="outline" aria-label={t('editIntegration')} title={t('editIntegration')} disabled={!canManageProject} onClick={() => openEdit(integration)}><Edit className="h-4 w-4" /></Button>
+                    <Button size="sm" variant="outline" aria-label={t('confirmDeleteIntegration')} title={t('confirmDeleteIntegration')} disabled={!canManageProject} onClick={() => setToDelete(integration)} className="text-destructive hover:text-destructive">
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>
@@ -195,45 +231,60 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
         )}
       </SettingsSection>
 
-      <AlertDialog open={!!toDelete} onOpenChange={(open) => !open && setToDelete(null)}>
+      <AlertDialog open={!!toDelete} onOpenChange={(open) => { if (!open && !deleting) setToDelete(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('confirmDeleteIntegration')}</AlertDialogTitle>
             <AlertDialogDescription>{t('confirmDeleteIntegrationDesc', { name: toDelete?.name || '' })}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleting}>{t('cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              onClick={async () => { const target = toDelete; setToDelete(null); if (target) await data.deleteIntegration(target); }}
+              disabled={deleting}
+              onClick={async () => {
+                const target = toDelete;
+                if (!target) return;
+                setDeleting(true);
+                const ok = await data.deleteIntegration(target);
+                setDeleting(false);
+                if (ok) setToDelete(null);
+              }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
+              {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin rtl:ml-2 rtl:mr-0" />}
               {t('delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+      <Dialog open={formOpen} onOpenChange={(open) => { if (open) setFormOpen(true); else requestCloseForm(); }}>
         <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-[700px]">
           <DialogHeader>
             <DialogTitle>{editing ? t('editIntegration') : t('addIntegrationTitle')}</DialogTitle>
             <DialogDescription>{editing ? t('updateIntegrationConfiguration') : t('configureNewIntegration')}</DialogDescription>
           </DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="i-name">{t('integrationNameLabel')} *</Label>
                 <Input
-                  id="i-name" placeholder={ph.name} value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  onBlur={() => setTouched({ ...touched, name: true })}
+                  id="i-name" ref={nameInputRef} placeholder={ph.name} value={form.name} required aria-required="true"
+                  onChange={(e) => updateField('name', e.target.value)}
+                  onBlur={() => setTouched((prev) => ({ ...prev, name: true }))}
                   aria-invalid={Boolean(fieldError('name'))}
+                  aria-describedby={fieldError('name') ? 'i-name-error' : undefined}
                 />
-                {fieldError('name') && <p className="text-xs text-destructive">{fieldError('name')}</p>}
+                {fieldError('name') && <p id="i-name-error" className="text-xs text-destructive">{fieldError('name')}</p>}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="i-tracker">{t('trackerType')} *</Label>
-                <Select value={form.tracker_type} onValueChange={(value) => { setForm({ ...form, tracker_type: value }); setErrors({ ...errors, project_key: '' }); }}>
+                <Select value={form.tracker_type} onValueChange={(value) => {
+                  // Tracker-specific fields from the previous tracker are stale.
+                  setForm((prev) => ({ ...prev, tracker_type: value, api_url: '', project_key: '', username: '' }));
+                  setErrors((prev) => ({ ...prev, project_key: '', api_url: '' }));
+                }}>
                   <SelectTrigger id="i-tracker"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {TRACKER_TYPES.map((tr) => <SelectItem key={tr.value} value={tr.value}>{tr.label}</SelectItem>)}
@@ -245,49 +296,54 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
             <div className="space-y-2">
               <Label htmlFor="i-url">{t('apiUrlLabel')} *</Label>
               <Input
-                id="i-url" placeholder={ph.apiUrl} value={form.api_url}
-                onChange={(e) => setForm({ ...form, api_url: e.target.value })}
-                onBlur={() => setTouched({ ...touched, api_url: true })}
+                id="i-url" ref={apiUrlInputRef} placeholder={ph.apiUrl} value={form.api_url} required aria-required="true"
+                onChange={(e) => updateField('api_url', e.target.value)}
+                onBlur={() => setTouched((prev) => ({ ...prev, api_url: true }))}
                 aria-invalid={Boolean(fieldError('api_url'))}
+                aria-describedby={fieldError('api_url') ? 'i-url-error' : undefined}
               />
-              {fieldError('api_url') && <p className="text-xs text-destructive">{fieldError('api_url')}</p>}
+              {fieldError('api_url') && <p id="i-url-error" className="text-xs text-destructive">{fieldError('api_url')}</p>}
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="i-username">{t('usernameEmail')}</Label>
-                <Input id="i-username" placeholder={t('usernameEmailPlaceholder')} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+                <Input id="i-username" placeholder={t('usernameEmailPlaceholder')} value={form.username} onChange={(e) => updateField('username', e.target.value)} />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="i-token">{t('apiTokenLabel')} {!editing ? '*' : ''}</Label>
                 <Input
-                  id="i-token" type="password"
+                  id="i-token" ref={tokenInputRef} type="password" autoComplete="off"
                   placeholder={editing ? t('apiTokenLeaveBlank') : t('apiTokenPlaceholder')}
                   value={form.api_token}
-                  onChange={(e) => setForm({ ...form, api_token: e.target.value })}
-                  onBlur={() => setTouched({ ...touched, api_token: true })}
+                  required={!editing}
+                  aria-required={!editing}
+                  onChange={(e) => updateField('api_token', e.target.value)}
+                  onBlur={() => setTouched((prev) => ({ ...prev, api_token: true }))}
                   aria-invalid={Boolean(fieldError('api_token'))}
+                  aria-describedby={fieldError('api_token') ? 'i-token-error' : 'i-token-hint'}
                 />
-                {fieldError('api_token') && <p className="text-xs text-destructive">{fieldError('api_token')}</p>}
-                <p className="text-xs text-muted-foreground">{t('tokenEncryptedSecurely')}</p>
+                {fieldError('api_token') && <p id="i-token-error" className="text-xs text-destructive">{fieldError('api_token')}</p>}
+                <p id="i-token-hint" className="text-xs text-muted-foreground">{t('tokenEncryptedSecurely')}</p>
               </div>
             </div>
 
             <div className="space-y-2">
               <Label htmlFor="i-key">{ph.projectKeyLabel} *</Label>
               <Input
-                id="i-key" placeholder={ph.projectKey} value={form.project_key}
-                onChange={(e) => setForm({ ...form, project_key: e.target.value })}
-                onBlur={() => setTouched({ ...touched, project_key: true })}
+                id="i-key" ref={projectKeyInputRef} placeholder={ph.projectKey} value={form.project_key} required aria-required="true"
+                onChange={(e) => updateField('project_key', e.target.value)}
+                onBlur={() => setTouched((prev) => ({ ...prev, project_key: true }))}
                 aria-invalid={Boolean(fieldError('project_key'))}
+                aria-describedby={fieldError('project_key') ? 'i-key-error' : 'i-key-hint'}
               />
-              {fieldError('project_key') && <p className="text-xs text-destructive">{fieldError('project_key')}</p>}
-              <p className="text-xs text-muted-foreground">{ph.projectKeyDesc}</p>
+              {fieldError('project_key') && <p id="i-key-error" className="text-xs text-destructive">{fieldError('project_key')}</p>}
+              <p id="i-key-hint" className="text-xs text-muted-foreground">{ph.projectKeyDesc}</p>
             </div>
 
             <div className="space-y-2">
               <Label htmlFor="i-direction">{t('syncDirection')}</Label>
-              <Select value={form.sync_direction} onValueChange={(value) => setForm({ ...form, sync_direction: value })}>
+              <Select value={form.sync_direction} onValueChange={(value) => updateField('sync_direction', value)}>
                 <SelectTrigger id="i-direction"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="import">{t('importOnly', { appName })}</SelectItem>
@@ -298,7 +354,7 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
             </div>
 
             <div className="flex items-center gap-3">
-              <Switch id="i-active" checked={form.is_active} onCheckedChange={(c) => setForm({ ...form, is_active: c })} />
+              <Switch id="i-active" checked={form.is_active} onCheckedChange={(c) => updateField('is_active', c)} />
               <Label htmlFor="i-active" className="cursor-pointer">{t('enableThisIntegration')}</Label>
             </div>
 
@@ -309,12 +365,17 @@ export function IntegrationsTab({ projectId }: { projectId?: number }) {
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setFormOpen(false)} disabled={saving}>{t('cancel')}</Button>
-            <Button onClick={submit} disabled={saving}>
+            <Button type="button" variant="outline" onClick={() => void testDraft()} disabled={saving || data.testingDraft}>
+              {data.testingDraft && <Loader2 className="mr-2 h-4 w-4 animate-spin rtl:ml-2 rtl:mr-0" />}
+              {t('testConnection')}
+            </Button>
+            <Button type="button" variant="outline" onClick={requestCloseForm} disabled={saving}>{t('cancel')}</Button>
+            <Button type="submit" disabled={saving}>
               {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin rtl:ml-2 rtl:mr-0" />}
               {editing ? t('updateIntegration') : t('createIntegration')}
             </Button>
           </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

@@ -5014,6 +5014,7 @@ export const fa = {
     apiTokenMinLength: 'توکن API باید حداقل ۸ کاراکتر باشد',
     projectKeyRequired: 'کلید/فضای‌نام پروژه الزامی است',
     projectKeyMinLength: 'کلید پروژه باید حداقل ۲ کاراکتر باشد',
+    projectKeyFormat: 'کلید پروژه برای این ردیاب باید در قالب پیشوند/نام باشد',
     syncDefectWithExternal: 'همگام‌سازی نقص با ردیاب خارجی',
     syncDefectWithExternalDesc: 'برای همگام‌سازی این نقص با یک ردیاب مسائل خارجی، یک یکپارچه‌سازی انتخاب کنید',
     selectIntegration: 'انتخاب یکپارچه‌سازی',

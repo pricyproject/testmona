@@ -233,6 +233,14 @@ export const defectManagementAPI = {
     return response.data;
   },
 
+  testIssueTrackerConnectionDraft: async (
+    projectId: number,
+    payload: { tracker_type: string; api_url: string; api_token?: string; username?: string; project_key?: string; integration_id?: number },
+  ): Promise<any> => {
+    const response = await api.post(`/projects/${projectId}/issue-tracker-integrations/test-connection`, payload);
+    return response.data;
+  },
+
   syncDefectWithExternal: async (projectId: number, defectId: number, syncData: {
     integration_id: number;
     sync_type?: string;

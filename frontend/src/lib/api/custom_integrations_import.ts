@@ -112,7 +112,7 @@ export const jiraAPI = {
     return response.data;
   },
   createIntegration: async (integration: any) => {
-    const response = await api.post('/jira-integrations', integration);
+    const response = await api.post('/jira-integrations/', integration);
     return response.data;
   },
   deleteIntegration: async (integrationId: number) => {
@@ -121,10 +121,6 @@ export const jiraAPI = {
   },
   testConnection: async (integrationId: number) => {
     const response = await api.post(`/jira-integrations/${integrationId}/test-connection`);
-    return response.data;
-  },
-  syncIssues: async (integrationId: number) => {
-    const response = await api.post(`/jira-integrations/${integrationId}/sync`);
     return response.data;
   },
 };

@@ -502,6 +502,56 @@ class DefectHistory(DefectHistoryBase):
 
 
 # Issue Tracker Integration Schemas
+_TRACKER_TYPES = {"jira", "github", "gitlab", "azure-devops", "linear", "asana"}
+_SYNC_DIRECTIONS = {"import", "export", "bidirectional"}
+_SLASH_TRACKERS = {"github", "gitlab", "azure-devops", "asana"}
+
+
+def _clean_integration_str(value):
+    return value.strip() if isinstance(value, str) else value
+
+
+def _validate_tracker_type(value: str) -> str:
+    normalized = value.strip().lower()
+    if normalized not in _TRACKER_TYPES:
+        raise ValueError(f"tracker_type must be one of: {', '.join(sorted(_TRACKER_TYPES))}")
+    return normalized
+
+
+def _validate_sync_direction(value: str) -> str:
+    normalized = value.strip().lower()
+    if normalized not in _SYNC_DIRECTIONS:
+        raise ValueError(f"sync_direction must be one of: {', '.join(sorted(_SYNC_DIRECTIONS))}")
+    return normalized
+
+
+def _validate_api_url(value: str) -> str:
+    cleaned = value.strip().rstrip("/")
+    if len(value.strip()) > 500:
+        raise ValueError("api_url must be at most 500 characters")
+    from urllib.parse import urlparse
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("api_url must be a valid http(s) URL")
+    return cleaned
+
+
+def _validate_project_key(tracker_type: Optional[str], value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if len(cleaned) > 50:
+        raise ValueError("project_key must be at most 50 characters")
+    if tracker_type in _SLASH_TRACKERS:
+        parts = cleaned.split("/")
+        if len(parts) < 2 or not all(part.strip() for part in parts):
+            raise ValueError("project_key must be in 'prefix/name' format for this tracker")
+    elif cleaned == "":
+        raise ValueError("project_key is required")
+    return cleaned
+
+
 class IssueTrackerIntegrationBase(BaseModel):
     name: str
     tracker_type: str
@@ -513,9 +563,88 @@ class IssueTrackerIntegrationBase(BaseModel):
     sync_config: Optional[Dict[str, Any]] = None
     is_active: bool = True
 
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, value):
+        return _clean_integration_str(value)
+
+    # Base doubles as the response schema (inherited by IssueTrackerIntegration),
+    # so its validators only normalize; strict length/format checks live on
+    # Create/Update so legacy rows still serialize.
+    @field_validator("tracker_type", mode="before")
+    @classmethod
+    def _clean_tracker(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("api_url", mode="before")
+    @classmethod
+    def _clean_url(cls, value):
+        return value.strip().rstrip("/") if isinstance(value, str) else value
+
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def _clean_token(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _clean_username(cls, value):
+        cleaned = _clean_integration_str(value)
+        return cleaned or None
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 255:
+            raise ValueError("username must be at most 255 characters")
+        return value
+
+    @field_validator("sync_direction", mode="before")
+    @classmethod
+    def _clean_direction(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
 
 class IssueTrackerIntegrationCreate(IssueTrackerIntegrationBase):
-    pass
+    # Required (no default) so a missing token is a validation error, not a
+    # silently tokenless integration.
+    api_token: str
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        if not (3 <= len(value) <= 100):
+            raise ValueError("name must be between 3 and 100 characters")
+        return value
+
+    @field_validator("tracker_type", mode="before")
+    @classmethod
+    def _validate_tracker(cls, value):
+        return _validate_tracker_type(value) if isinstance(value, str) else value
+
+    @field_validator("api_url", mode="before")
+    @classmethod
+    def _validate_url(cls, value):
+        return _validate_api_url(value) if isinstance(value, str) else value
+
+    @field_validator("sync_direction", mode="before")
+    @classmethod
+    def _validate_direction(cls, value):
+        return _validate_sync_direction(value) if isinstance(value, str) else value
+    @model_validator(mode="after")
+    def _validate_key(self):
+        self.project_key = _validate_project_key(self.tracker_type, self.project_key)
+        return self
+    # Token is required on create only (response schema inherits the base
+    # validators and must tolerate a masked/None token).
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def _require_token(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise ValueError("api_token is required")
+        cleaned = value.strip() if isinstance(value, str) else value
+        if not isinstance(cleaned, str) or len(cleaned) < 8:
+            raise ValueError("api_token must be at least 8 characters")
+        return cleaned
 
 
 class IssueTrackerIntegrationUpdate(BaseModel):
@@ -528,6 +657,80 @@ class IssueTrackerIntegrationUpdate(BaseModel):
     sync_direction: Optional[str] = None
     sync_config: Optional[Dict[str, Any]] = None
     is_active: Optional[bool] = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, value):
+        return _clean_integration_str(value)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not (3 <= len(value) <= 100):
+            raise ValueError("name must be between 3 and 100 characters")
+        return value
+
+    @field_validator("tracker_type", mode="before")
+    @classmethod
+    def _validate_tracker(cls, value):
+        return _validate_tracker_type(value) if isinstance(value, str) else value
+
+    @field_validator("api_url", mode="before")
+    @classmethod
+    def _validate_url(cls, value):
+        return _validate_api_url(value) if isinstance(value, str) else value
+
+    @field_validator("api_token", mode="before")
+    @classmethod
+    def _validate_token(cls, value):
+        # Blank/None on update means "keep the stored credential" (crud skips it).
+        if value is None:
+            return None
+        cleaned = value.strip() if isinstance(value, str) else value
+        if cleaned == "":
+            return None
+        if not isinstance(cleaned, str) or len(cleaned) < 8:
+            raise ValueError("api_token must be at least 8 characters")
+        return cleaned
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _clean_username(cls, value):
+        cleaned = _clean_integration_str(value)
+        return cleaned or None
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 255:
+            raise ValueError("username must be at most 255 characters")
+        return value
+
+    @field_validator("sync_direction", mode="before")
+    @classmethod
+    def _validate_direction(cls, value):
+        return _validate_sync_direction(value) if isinstance(value, str) else value
+
+    @field_validator("project_key", mode="before")
+    @classmethod
+    def _clean_key(cls, value):
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if len(cleaned) > 50:
+                raise ValueError("project_key must be at most 50 characters")
+            return cleaned
+        return value
+
+    @model_validator(mode="after")
+    def _validate_key_pair(self):
+        # Cross-field format check when both pieces are supplied (the UI always
+        # sends the full form). Partial updates with only project_key are
+        # format-checked generically in crud against the stored tracker_type.
+        if self.tracker_type is not None and self.project_key is not None:
+            self.project_key = _validate_project_key(self.tracker_type, self.project_key)
+        elif self.project_key is not None and self.project_key == "":
+            raise ValueError("project_key is required")
+        return self
 
 
 class IssueTrackerIntegration(IssueTrackerIntegrationBase):
@@ -550,6 +753,27 @@ class IssueTrackerIntegration(IssueTrackerIntegrationBase):
 
     class Config:
         from_attributes = True
+
+
+class IssueTrackerDraftTest(BaseModel):
+    """Unsaved-form connection test. Blank token falls back to the stored
+    credential of ``integration_id`` (edit form), mirroring update semantics."""
+    tracker_type: str
+    api_url: str
+    api_token: Optional[str] = None
+    username: Optional[str] = None
+    project_key: Optional[str] = None
+    integration_id: Optional[int] = None
+
+    @field_validator("tracker_type", mode="before")
+    @classmethod
+    def _validate_tracker(cls, value):
+        return _validate_tracker_type(value) if isinstance(value, str) else value
+
+    @field_validator("api_url", mode="before")
+    @classmethod
+    def _validate_url(cls, value):
+        return _validate_api_url(value) if isinstance(value, str) else value
 
 
 # Defect Sync Schemas

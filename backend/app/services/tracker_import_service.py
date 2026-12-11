@@ -107,6 +107,8 @@ def fetch_requirement_from_tracker(db: Session, project_id: int, source: str, ur
         raise ValueError(f"No active {source.title()} integration is configured for this project.")
 
     config = _integration_config(integration)
+    if config["api_url"] and not is_safe_url(config["api_url"]):
+        raise ValueError("The configured integration URL is not allowed.")
     if not config["api_token"]:
         raise ValueError(f"The {source.title()} integration is missing an API token.")
 

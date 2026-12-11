@@ -4,10 +4,9 @@ Maps application defects to GitHub/GitLab/Jira/Azure DevOps/Linear/Asana issues 
 """
 from typing import Dict, Any, Optional, List
 from datetime import datetime
-import html
 from .github_client import GitHubClient
 from .gitlab_client import GitLabClient
-from .jira_service import JiraService
+from .jira_service import JiraService, is_safe_url
 from .azure_devops_client import AzureDevOpsClient
 from .linear_client import LinearClient
 from .asana_client import AsanaClient
@@ -18,28 +17,34 @@ class SyncService:
     DEFAULT_APP_NAME = "TestMona"
     
     @staticmethod
+    def _plain(value: Any) -> str:
+        """Normalize enums/None to their plain string value."""
+        if value is None:
+            return ""
+        return str(value.value if hasattr(value, "value") else value)
+
+    @staticmethod
     def sanitize_text(text: Optional[str]) -> str:
         """
         Sanitize text before sending to external APIs.
-        
+
         Args:
             text: Text to sanitize
-            
+
         Returns:
             Sanitized text
         """
         if not text:
             return ""
-        
-        # Convert to string if not already
-        text = str(text)
-        
-        # Escape HTML entities to prevent XSS
-        text = html.escape(text)
-        
+
+        # Enums (defect severity/priority/status) must use their value, not
+        # "DefectPriority.HIGH". Bodies are markdown/plain text on the remote
+        # trackers, so HTML-escaping would corrupt them (&lt; etc.).
+        text = SyncService._plain(text)
+
         # Remove null bytes
         text = text.replace('\x00', '')
-        
+
         # Trim whitespace
         text = text.strip()
         
@@ -257,7 +262,7 @@ class SyncService:
             'high': 'High',
             'critical': 'Highest'
         }
-        priority = priority_map.get(defect.get('priority', 'medium').lower(), 'Medium')
+        priority = priority_map.get(SyncService._plain(defect.get('priority') or 'medium').lower(), 'Medium')
         
         return {
             'summary': summary,
@@ -383,7 +388,7 @@ class SyncService:
             'medium': '2',
             'low': '3'
         }
-        priority = priority_map.get(defect.get('priority', 'medium').lower(), '2')
+        priority = priority_map.get(SyncService._plain(defect.get('priority') or 'medium').lower(), '2')
         
         return {
             'title': title,
@@ -447,7 +452,7 @@ class SyncService:
             'medium': 'Medium',
             'low': 'Low'
         }
-        priority = priority_map.get(defect.get('priority', 'medium').lower(), 'Medium')
+        priority = priority_map.get(SyncService._plain(defect.get('priority') or 'medium').lower(), 'Medium')
         
         return {
             'title': title,
@@ -511,7 +516,7 @@ class SyncService:
             'medium': 'Medium',
             'low': 'Low'
         }
-        priority = priority_map.get(defect.get('priority', 'medium').lower(), 'Medium')
+        priority = priority_map.get(SyncService._plain(defect.get('priority') or 'medium').lower(), 'Medium')
         
         return {
             'name': name,
@@ -794,8 +799,11 @@ class SyncService:
             Dict with sync result
         """
         tracker_type = integration.get('tracker_type', '').lower()
-        
+
         try:
+            # SSRF guard for every tracker (only JiraService checked before).
+            if not is_safe_url(integration.get('api_url') or ''):
+                return {'success': False, 'message': 'Invalid or unsafe URL configuration'}
             if tracker_type == 'github':
                 client = SyncService.create_github_client(integration, timeout=30)
                 issue_data = SyncService.map_defect_to_github(defect)
@@ -990,8 +998,10 @@ class SyncService:
             Dict with test result
         """
         tracker_type = integration.get('tracker_type', '').lower()
-        
+
         try:
+            if not is_safe_url(integration.get('api_url') or ''):
+                return {'success': False, 'message': 'Invalid or unsafe URL configuration'}
             if tracker_type == 'github':
                 client = SyncService.create_github_client(integration, timeout=30)
                 return client.test_connection()
@@ -1002,17 +1012,21 @@ class SyncService:
             
             elif tracker_type == 'jira':
                 client = SyncService.create_jira_client(integration, timeout=30)
-                success = client.test_connection()
-                if success:
-                    return {
-                        'success': True,
-                        'message': 'Successfully connected to Jira'
-                    }
-                else:
+                if not client.test_connection():
                     return {
                         'success': False,
                         'message': 'Failed to connect to Jira'
                     }
+                project_key = integration.get('project_key') or ''
+                if project_key and client.get_project_info() is None:
+                    return {
+                        'success': False,
+                        'message': f'Connected to Jira but project {project_key} is not accessible'
+                    }
+                return {
+                    'success': True,
+                    'message': 'Successfully connected to Jira'
+                }
             
             elif tracker_type == 'azure-devops':
                 client = SyncService.create_azure_devops_client(integration, timeout=30)

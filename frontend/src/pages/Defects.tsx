@@ -11,6 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { SavedFilters } from '@/components/SavedFilters';
 import { BulkEditDefectsDialog } from '@/components/BulkEditDefectsDialog';
 import { defectManagementAPI, IssueTrackerIntegration } from '@/lib/defectManagementAPI';
+import { validateIntegrationForm } from '@/pages/settings/hooks/useIntegrations';
 import { SearchableRequirementSelect } from '@/components/Defects/SearchableRequirementSelect';
 import { SearchableTestCaseSelect } from '@/components/Defects/SearchableTestCaseSelect';
 import { DefectComments } from '@/components/Defects/DefectComments';
@@ -620,6 +621,8 @@ export function Defects() {
   const [editingIntegration, setEditingIntegration] = useState<IssueTrackerIntegration | null>(null);
   const [integrationToDelete, setIntegrationToDelete] = useState<IssueTrackerIntegration | null>(null);
   const [testingConnectionIds, setTestingConnectionIds] = useState<Set<number>>(new Set());
+  const [isTestingDraftIntegration, setIsTestingDraftIntegration] = useState(false);
+  const [isDeletingIntegration, setIsDeletingIntegration] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   
   // Integration form state
@@ -807,24 +810,28 @@ export function Defects() {
     }, { replace: true });
   }, [urlState.create, numericProjectId, setSearchParams]);
 
+  const integrationsRequestRef = useRef(0);
   const fetchIntegrations = useCallback(async () => {
-    if (!projectId) return;
+    if (!numericProjectId) return;
 
+    const requestId = ++integrationsRequestRef.current;
     setIsLoadingIntegrations(true);
     try {
-      const data = await defectManagementAPI.getIssueTrackerIntegrations(parseInt(projectId));
+      const data = await defectManagementAPI.getIssueTrackerIntegrations(numericProjectId);
+      if (integrationsRequestRef.current !== requestId) return; // stale response
       setIntegrations(data);
     } catch (error) {
+      if (integrationsRequestRef.current !== requestId) return;
       console.error('Failed to fetch integrations:', error);
       toast({
         title: t('error'),
-        description: t('failedToLoadIntegrations'),
+        description: getApiErrorMessage(error, t('failedToLoadIntegrations')),
         variant: 'destructive',
       });
     } finally {
-      setIsLoadingIntegrations(false);
+      if (integrationsRequestRef.current === requestId) setIsLoadingIntegrations(false);
     }
-  }, [projectId, t, toast]);
+  }, [numericProjectId, t, toast]);
 
   // Defects + form reference data are fetched via react-query above; integrations
   // keep their own self-contained loader.
@@ -1624,7 +1631,7 @@ export function Defects() {
   };
 
   const handleOpenSyncDialog = (defectId: number) => {
-    if (integrations.length === 0) {
+    if (!integrations.some((i) => i.is_active)) {
       toast({
         title: t('noIntegrationsAvailable'),
         description: t('pleaseAddIntegrationFirst'),
@@ -1642,13 +1649,14 @@ export function Defects() {
 
     setIsSyncing(true);
     try {
+      const syncingDefect = defects.find((d) => d.id === syncingDefectId);
       const result = await defectManagementAPI.syncDefectWithExternal(
         parseInt(projectId),
         syncingDefectId,
         {
           integration_id: selectedSyncIntegrationId,
-          sync_type: 'bidirectional',
-          action: 'create'
+          sync_type: 'manual',
+          action: syncingDefect?.external_issue_id ? 'update' : 'create'
         }
       );
 
@@ -1671,7 +1679,7 @@ export function Defects() {
       console.error('Failed to sync defect:', error);
       toast({
         title: t('error'),
-        description: t('syncFailedDesc'),
+        description: getApiErrorMessage(error, t('syncFailedDesc')),
         variant: 'destructive',
       });
     } finally {
@@ -1737,47 +1745,8 @@ export function Defects() {
       project_key: true,
     });
 
-    // Validate form
-    const errors: Record<string, string> = {};
-    
-    // Name validation
-    if (!integrationForm.name.trim()) {
-      errors.name = t('integrationNameRequired');
-    } else if (integrationForm.name.length < 3) {
-      errors.name = t('integrationNameMinLength');
-    } else if (integrationForm.name.length > 100) {
-      errors.name = t('integrationNameMaxLength');
-    }
-
-    // API URL validation
-    if (!integrationForm.api_url.trim()) {
-      errors.api_url = t('apiUrlRequired');
-    } else {
-      try {
-        const url = new URL(integrationForm.api_url);
-        if (!['http:', 'https:'].includes(url.protocol)) {
-          errors.api_url = t('apiUrlProtocol');
-        }
-      } catch {
-        errors.api_url = t('apiUrlValidUrl');
-      }
-    }
-
-    // API Token validation (required for new integrations, optional for edits)
-    if (!editingIntegration && !integrationForm.api_token.trim()) {
-      errors.api_token = t('apiTokenRequired');
-    } else if (integrationForm.api_token && integrationForm.api_token.length < 8) {
-      errors.api_token = t('apiTokenMinLength');
-    }
-
-    // Project Key validation (required for Jira, GitHub, GitLab)
-    if (['jira', 'github', 'gitlab'].includes(integrationForm.tracker_type)) {
-      if (!integrationForm.project_key.trim()) {
-        errors.project_key = t('projectKeyRequired');
-      } else if (integrationForm.project_key.length < 2) {
-        errors.project_key = t('projectKeyMinLength');
-      }
-    }
+    // Shared validation with the Settings integrations form (single source).
+    const errors = validateIntegrationForm(integrationForm, editingIntegration !== null, t);
 
     if (Object.keys(errors).length > 0) {
       setValidationErrors(errors);
@@ -1801,12 +1770,21 @@ export function Defects() {
       return;
     }
 
+    const payload = {
+      ...integrationForm,
+      name: integrationForm.name.trim(),
+      tracker_type: integrationForm.tracker_type.trim().toLowerCase(),
+      api_url: integrationForm.api_url.trim().replace(/\/+$/, ''),
+      api_token: integrationForm.api_token.trim(),
+      username: integrationForm.username.trim(),
+      project_key: integrationForm.project_key.trim(),
+    };
     try {
       if (editingIntegration) {
         await defectManagementAPI.updateIssueTrackerIntegration(
           parseInt(projectId),
           editingIntegration.id,
-          integrationForm
+          payload
         );
         toast({
           title: t('success'),
@@ -1815,7 +1793,7 @@ export function Defects() {
       } else {
         await defectManagementAPI.createIssueTrackerIntegration(
           parseInt(projectId),
-          integrationForm
+          payload
         );
         toast({
           title: t('success'),
@@ -1830,9 +1808,41 @@ export function Defects() {
       console.error('Failed to save integration:', error);
       toast({
         title: t('error'),
-        description: t('failedToSaveIntegration'),
+        description: getApiErrorMessage(error, t('failedToSaveIntegration')),
         variant: 'destructive',
       });
+    }
+  };
+
+  const handleTestDraftIntegration = async () => {
+    if (!projectId) return;
+    setTouchedFields({ name: true, api_url: true, api_token: true, project_key: true });
+    const draftErrors = validateIntegrationForm(integrationForm, editingIntegration !== null, t);
+    if (Object.keys(draftErrors).length > 0) {
+      setValidationErrors(draftErrors);
+      toast({ title: t('validationError'), description: t('pleaseFixErrorsBeforeSaving'), variant: 'destructive' });
+      return;
+    }
+    setIsTestingDraftIntegration(true);
+    try {
+      const result = await defectManagementAPI.testIssueTrackerConnectionDraft(parseInt(projectId), {
+        tracker_type: integrationForm.tracker_type.trim().toLowerCase(),
+        api_url: integrationForm.api_url.trim().replace(/\/+$/, ''),
+        api_token: integrationForm.api_token.trim() || undefined,
+        username: integrationForm.username.trim() || undefined,
+        project_key: integrationForm.project_key.trim() || undefined,
+        integration_id: editingIntegration?.id,
+      });
+      if (result.success) {
+        toast({ title: t('success'), description: result.message || t('connectionTestPassed') });
+      } else {
+        toast({ title: t('connectionTestFailed'), description: result.message || t('connectionTestFailed'), variant: 'destructive' });
+      }
+    } catch (error) {
+      console.error('Draft connection test failed:', error);
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('connectionTestFailed')), variant: 'destructive' });
+    } finally {
+      setIsTestingDraftIntegration(false);
     }
   };
 
@@ -1841,9 +1851,9 @@ export function Defects() {
   };
 
   const confirmDeleteIntegration = async () => {
-    if (!projectId) return;
-    if (!integrationToDelete) return;
+    if (!projectId || !integrationToDelete || isDeletingIntegration) return;
 
+    setIsDeletingIntegration(true);
     try {
       await defectManagementAPI.deleteIssueTrackerIntegration(parseInt(projectId), integrationToDelete.id);
       toast({
@@ -1856,11 +1866,11 @@ export function Defects() {
       console.error('Failed to delete integration:', error);
       toast({
         title: t('error'),
-        description: t('failedToDeleteIntegration'),
+        description: getApiErrorMessage(error, t('failedToDeleteIntegration')),
         variant: 'destructive',
       });
     } finally {
-      setIntegrationToDelete(null);
+      setIsDeletingIntegration(false);
     }
   };
 
@@ -1982,7 +1992,7 @@ export function Defects() {
                               size="sm"
                               variant="outline"
                               onClick={() => handleTestConnection(integration.id)}
-                              disabled={testingConnectionIds.has(integration.id)}
+                              disabled={testingConnectionIds.has(integration.id) || !canManageProject}
                               aria-label={t('testConnection')}
                               title={t('testConnection')}
                             >
@@ -3237,11 +3247,9 @@ export function Defects() {
                 <Select
                   value={integrationForm.tracker_type}
                   onValueChange={(value) => {
-                    setIntegrationForm({...integrationForm, tracker_type: value});
-                    // Clear project key error when changing tracker type
-                    if (value !== integrationForm.tracker_type) {
-                      setValidationErrors({...validationErrors, project_key: ''});
-                    }
+                    // Tracker-specific fields from the previous tracker are stale.
+                    setIntegrationForm((prev) => ({...prev, tracker_type: value, api_url: '', project_key: '', username: ''}));
+                    setValidationErrors((prev) => ({...prev, project_key: '', api_url: ''}));
                   }}
                 >
                   <SelectTrigger>
@@ -3363,6 +3371,10 @@ export function Defects() {
             )}
           </div>
           <DialogFooter>
+            <Button type="button" variant="outline" onClick={handleTestDraftIntegration} disabled={isTestingDraftIntegration}>
+              {isTestingDraftIntegration && <Loader2 className="h-4 w-4 animate-spin me-2" />}
+              {t('testConnection')}
+            </Button>
             <Button variant="outline" onClick={() => setIsIntegrationFormOpen(false)}>
               {t('cancel')}
             </Button>
@@ -3393,12 +3405,11 @@ export function Defects() {
                   <SelectValue placeholder={t('selectAnIntegration')} />
                 </SelectTrigger>
                 <SelectContent>
-                  {integrations.map((integration) => (
+                  {integrations.filter((i) => i.is_active).map((integration) => (
                     <SelectItem key={integration.id} value={integration.id.toString()}>
                       <div className="flex items-center gap-2">
                         <span className="capitalize">{integration.tracker_type}</span>
                         <span className="text-gray-500">- {integration.name}</span>
-                        {!integration.is_active && <Badge variant="outline" className="text-xs ms-2">{t('inactive')}</Badge>}
                       </div>
                     </SelectItem>
                   ))}
@@ -3752,7 +3763,7 @@ export function Defects() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={!!integrationToDelete} onOpenChange={(open) => !open && setIntegrationToDelete(null)}>
+      <AlertDialog open={!!integrationToDelete} onOpenChange={(open) => { if (!open && !isDeletingIntegration) setIntegrationToDelete(null); }}>
         <AlertDialogContent isRTL={isRTL}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('confirmDeleteIntegration')}</AlertDialogTitle>
@@ -3761,8 +3772,9 @@ export function Defects() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmDeleteIntegration} className="bg-red-600 hover:bg-red-700">
+            <AlertDialogCancel disabled={isDeletingIntegration}>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDeleteIntegration} disabled={isDeletingIntegration} className="bg-red-600 hover:bg-red-700">
+              {isDeletingIntegration && <Loader2 className="h-4 w-4 animate-spin me-2" />}
               {t('delete')}
             </AlertDialogAction>
           </AlertDialogFooter>

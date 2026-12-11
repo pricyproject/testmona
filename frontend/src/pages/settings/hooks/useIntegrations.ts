@@ -43,7 +43,8 @@ export function useIntegrations(preferredProjectId?: number) {
   const userId = useAuthStore((state) => state.user?.id);
   const queryClient = useQueryClient();
   const [projectChoice, setSelectedProjectId] = useState<number | null | undefined>(undefined);
-  const [testingId, setTestingId] = useState<number | null>(null);
+  const [testingIds, setTestingIds] = useState<Set<number>>(new Set());
+  const [testingDraft, setTestingDraft] = useState(false);
   const projectsQuery = useQuery<Project[]>({
     queryKey: ['integrationProjects', userId],
     queryFn: () => projectsAPI.getAllPaged({ includeArchived: false }),
@@ -66,17 +67,32 @@ export function useIntegrations(preferredProjectId?: number) {
     [toast, t],
   );
 
+  const normalizeForm = useCallback((form: IntegrationForm): IntegrationForm => ({
+    name: form.name.trim(),
+    tracker_type: form.tracker_type.trim().toLowerCase(),
+    api_url: form.api_url.trim().replace(/\/+$/, ''),
+    api_token: form.api_token.trim(),
+    username: form.username.trim(),
+    project_key: form.project_key.trim(),
+    sync_direction: form.sync_direction,
+    is_active: form.is_active,
+  }), []);
+
   const saveIntegration = useCallback(async (
     form: IntegrationForm,
     editing: IssueTrackerIntegration | null,
   ): Promise<boolean> => {
-    if (!selectedProjectId) return false;
+    if (!selectedProjectId) {
+      toast({ title: t('error'), description: t('selectProjectToViewIntegrations'), variant: 'destructive' });
+      return false;
+    }
+    const payload = normalizeForm(form);
     try {
       if (editing) {
-        await defectManagementAPI.updateIssueTrackerIntegration(selectedProjectId, editing.id, form);
+        await defectManagementAPI.updateIssueTrackerIntegration(selectedProjectId, editing.id, payload);
         success(t('integrationUpdatedSuccessfully'));
       } else {
-        await defectManagementAPI.createIssueTrackerIntegration(selectedProjectId, form);
+        await defectManagementAPI.createIssueTrackerIntegration(selectedProjectId, payload);
         success(t('integrationCreatedSuccessfully'));
       }
       await queryClient.invalidateQueries({ queryKey: ['issueTrackerIntegrations', userId, selectedProjectId] });
@@ -85,35 +101,75 @@ export function useIntegrations(preferredProjectId?: number) {
       error(err, t('integrationSaveFailed'));
       return false;
     }
-  }, [selectedProjectId, success, error, t, queryClient, userId]);
+  }, [selectedProjectId, normalizeForm, success, error, t, toast, queryClient, userId]);
 
-  const deleteIntegration = useCallback(async (integration: IssueTrackerIntegration): Promise<void> => {
-    if (!selectedProjectId) return;
+  const deleteIntegration = useCallback(async (integration: IssueTrackerIntegration): Promise<boolean> => {
+    if (!selectedProjectId) return false;
     try {
       await defectManagementAPI.deleteIssueTrackerIntegration(selectedProjectId, integration.id);
       success(t('integrationDeletedSuccessfully'));
       await queryClient.invalidateQueries({ queryKey: ['issueTrackerIntegrations', userId, selectedProjectId] });
+      return true;
     } catch (err) {
       error(err, t('integrationDeleteFailed'));
+      return false;
     }
   }, [selectedProjectId, success, error, t, queryClient, userId]);
 
   const testConnection = useCallback(async (integrationId: number): Promise<void> => {
     if (!selectedProjectId) return;
-    setTestingId(integrationId);
+    setTestingIds((prev) => new Set(prev).add(integrationId));
     try {
       const result = await defectManagementAPI.testIssueTrackerConnection(selectedProjectId, integrationId);
       if (result.success) {
-        success(t('connectionTestPassed'));
+        success(result.message || t('connectionTestPassed'));
       } else {
         toast({ title: t('connectionFailed'), description: result.message || t('connectionTestFailed'), variant: 'destructive' });
       }
+      await queryClient.invalidateQueries({ queryKey: ['issueTrackerIntegrations', userId, selectedProjectId] });
     } catch (err) {
       error(err, t('connectionTestFailed'));
     } finally {
-      setTestingId(null);
+      setTestingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(integrationId);
+        return next;
+      });
     }
-  }, [selectedProjectId, success, error, toast, t]);
+  }, [selectedProjectId, success, error, toast, t, queryClient, userId]);
+
+  const testDraftConnection = useCallback(async (
+    form: IntegrationForm,
+    editing: IssueTrackerIntegration | null,
+  ): Promise<boolean> => {
+    if (!selectedProjectId) {
+      toast({ title: t('error'), description: t('selectProjectToViewIntegrations'), variant: 'destructive' });
+      return false;
+    }
+    const payload = normalizeForm(form);
+    setTestingDraft(true);
+    try {
+      const result = await defectManagementAPI.testIssueTrackerConnectionDraft(selectedProjectId, {
+        tracker_type: payload.tracker_type,
+        api_url: payload.api_url,
+        api_token: payload.api_token || undefined,
+        username: payload.username || undefined,
+        project_key: payload.project_key || undefined,
+        integration_id: editing?.id,
+      });
+      if (result.success) {
+        success(result.message || t('connectionTestPassed'));
+        return true;
+      }
+      toast({ title: t('connectionFailed'), description: result.message || t('connectionTestFailed'), variant: 'destructive' });
+      return false;
+    } catch (err) {
+      error(err, t('connectionTestFailed'));
+      return false;
+    } finally {
+      setTestingDraft(false);
+    }
+  }, [selectedProjectId, normalizeForm, success, error, toast, t]);
 
   return {
     projects,
@@ -122,10 +178,12 @@ export function useIntegrations(preferredProjectId?: number) {
     setSelectedProjectId,
     integrations: integrationsQuery.data ?? [],
     integrationsQuery,
-    testingId,
+    testingIds,
+    testingDraft,
     saveIntegration,
     deleteIntegration,
     testConnection,
+    testDraftConnection,
   };
 }
 
@@ -141,36 +199,61 @@ export function syncStatusBadgeClass(status: string): string {
   }
 }
 
-// Client-side form validation (mirrors the backend's expectations).
+const SLASH_TRACKERS = ['github', 'gitlab', 'azure-devops', 'asana'];
+
+// Client-side form validation (mirrors the backend's expectations; all
+// lengths are measured after trimming, matching the payload normalization).
 export function validateIntegrationForm(
   form: IntegrationForm,
   editing: boolean,
   t: (k: string, p?: Record<string, string | number>) => string,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
-  if (!form.name.trim()) errors.name = t('integrationNameRequired');
-  else if (form.name.length < 3) errors.name = t('integrationNameMinLength');
-  else if (form.name.length > 100) errors.name = t('integrationNameMaxLength');
+  const name = form.name.trim();
+  if (!name) errors.name = t('integrationNameRequired');
+  else if (name.length < 3) errors.name = t('integrationNameMinLength');
+  else if (name.length > 100) errors.name = t('integrationNameMaxLength');
 
-  if (!form.api_url.trim()) {
+  const apiUrl = form.api_url.trim();
+  if (!apiUrl) {
     errors.api_url = t('apiUrlRequired');
+  } else if (apiUrl.length > 500) {
+    errors.api_url = t('apiUrlValidUrl');
   } else {
     try {
-      const url = new URL(form.api_url);
+      const url = new URL(apiUrl);
       if (!['http:', 'https:'].includes(url.protocol)) errors.api_url = t('apiUrlProtocol');
     } catch {
       errors.api_url = t('apiUrlValidUrl');
     }
   }
 
-  if (!editing && !form.api_token.trim()) errors.api_token = t('apiTokenRequired');
-  else if (form.api_token && form.api_token.length < 8) errors.api_token = t('apiTokenMinLength');
+  const token = form.api_token.trim();
+  if (!editing && !token) errors.api_token = t('apiTokenRequired');
+  else if (token && token.length < 8) errors.api_token = t('apiTokenMinLength');
 
-  if (['jira', 'github', 'gitlab'].includes(form.tracker_type)) {
-    if (!form.project_key.trim()) errors.project_key = t('projectKeyRequired');
-    else if (form.project_key.length < 2) errors.project_key = t('projectKeyMinLength');
+  // project_key is required for every tracker (backend enforces the same);
+  // slash-shaped trackers additionally require "prefix/name".
+  const projectKey = form.project_key.trim();
+  if (!projectKey) errors.project_key = t('projectKeyRequired');
+  else if (projectKey.length < 2) errors.project_key = t('projectKeyMinLength');
+  else if (projectKey.length > 50) errors.project_key = t('projectKeyFormat');
+  else if (SLASH_TRACKERS.includes(form.tracker_type) && !projectKey.split('/').every((part) => part.trim())) {
+    errors.project_key = t('projectKeyFormat');
   }
   return errors;
+}
+
+export function syncStatusLabel(
+  status: string,
+  t: (k: string) => string,
+): string {
+  switch (status) {
+    case 'syncing': return t('syncing');
+    case 'synced': return t('synced');
+    case 'error': return t('syncFailed');
+    default: return t('notSynced');
+  }
 }
 
 // `projectKeyLiteral` is shown verbatim; `projectKeyI18n` is a translation key.

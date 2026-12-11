@@ -193,8 +193,16 @@ def _infer_tracker_type(defect: models.Defect) -> Optional[str]:
     url = (defect.external_issue_url or "").lower()
     if "github" in url:
         return "github"
+    if "gitlab" in url:
+        return "gitlab"
     if "/browse/" in url or "jira" in url or "atlassian" in url:
         return "jira"
+    if "visualstudio.com" in url or "dev.azure" in url:
+        return "azure-devops"
+    if "linear.app" in url:
+        return "linear"
+    if "asana.com" in url:
+        return "asana"
     return None
 
 
@@ -207,7 +215,8 @@ def _select_integration_for_defect(db: Session, defect: models.Defect):
     when there's only one.
     """
     integrations = db.query(models.IssueTrackerIntegration).filter(
-        models.IssueTrackerIntegration.project_id == defect.project_id
+        models.IssueTrackerIntegration.project_id == defect.project_id,
+        models.IssueTrackerIntegration.is_active == True,  # noqa: E712
     ).all()
     if not integrations:
         return None
@@ -243,7 +252,7 @@ def _sync_jira_status(defect: models.Defect, integration: models.IssueTrackerInt
 
         # Get available transitions
         transitions_response = requests.get(
-            f"{integration.api_url}/rest/api/3/issue/{defect.external_issue_id}/transitions",
+            f"{integration.api_url.rstrip('/')}/rest/api/3/issue/{defect.external_issue_id}/transitions",
             headers=headers,
             timeout=10, allow_redirects=False
         )
@@ -261,7 +270,7 @@ def _sync_jira_status(defect: models.Defect, integration: models.IssueTrackerInt
 
         # Perform the transition
         response = requests.post(
-            f"{integration.api_url}/rest/api/3/issue/{defect.external_issue_id}/transitions",
+            f"{integration.api_url.rstrip('/')}/rest/api/3/issue/{defect.external_issue_id}/transitions",
             headers=headers,
             json={"transition": {"id": target_transition.get("id")}},
             timeout=30, allow_redirects=False
@@ -298,9 +307,14 @@ def _sync_github_status(defect: models.Defect, integration: models.IssueTrackerI
 
         github_state = "closed" if defect_status in CLOSING_DEFECT_STATUSES else "open"
 
+        if "/" not in (integration.project_key or ""):
+            logger.warning("GitHub integration project_key must be 'owner/repo' for status sync")
+            return False
+        repo_path = "/".join(part.strip() for part in integration.project_key.split("/", 1))
+
         # Update the GitHub issue
         response = requests.patch(
-            f"{integration.api_url}/issues/{defect.external_issue_id}",
+            f"{integration.api_url.rstrip('/')}/repos/{repo_path}/issues/{defect.external_issue_id}",
             headers=headers,
             json={"state": github_state},
             timeout=30, allow_redirects=False
@@ -330,6 +344,10 @@ def _sync_defect_status_to_external(db: Session, defect: models.Defect):
         if not integration:
             return
 
+        # Import-only integrations never receive outbound status pushes.
+        if (integration.sync_direction or "bidirectional").lower() == "import":
+            return
+
         external_status = JIRA_STATUS_MAPPING.get(
             defect.status,
             str(defect.status.value if hasattr(defect.status, "value") else defect.status),
@@ -341,9 +359,17 @@ def _sync_defect_status_to_external(db: Session, defect: models.Defect):
         elif integration.tracker_type.lower() == "github":
             synced = _sync_github_status(defect, integration, defect.status)
 
-        # Persist the synced flag/timestamp written by the sync helpers — the
-        # caller already committed the status change before reaching here.
+        # Persist the outcome — helpers only mutate on success, so record the
+        # failure here instead of leaving a stale "synced" status.
         if synced:
+            integration.sync_status = "synced"
+            integration.last_sync = datetime.now(UTC)
+            integration.sync_error = None
+            db.commit()
+        else:
+            defect.external_sync_status = "error"
+            integration.sync_status = "error"
+            integration.sync_error = "Status sync to external tracker failed; see server logs"
             db.commit()
 
     except Exception as e:
@@ -557,6 +583,19 @@ def get_issue_tracker_integrations(db: Session, project_id: int):
     ).all()
 
 
+def _assert_no_duplicate_integration(db: Session, project_id: int, tracker_type: str, api_url: str, project_key: Optional[str], exclude_id: Optional[int] = None):
+    query = db.query(models.IssueTrackerIntegration).filter(
+        models.IssueTrackerIntegration.project_id == project_id,
+        models.IssueTrackerIntegration.tracker_type == (tracker_type or "").lower(),
+        models.IssueTrackerIntegration.api_url == (api_url or "").rstrip("/"),
+        models.IssueTrackerIntegration.project_key == (project_key or ""),
+    )
+    if exclude_id is not None:
+        query = query.filter(models.IssueTrackerIntegration.id != exclude_id)
+    if query.first():
+        raise ValueError("An integration with the same tracker, URL and project key already exists for this project")
+
+
 def create_issue_tracker_integration(
     db: Session,
     integration: schemas.IssueTrackerIntegrationCreate,
@@ -564,6 +603,7 @@ def create_issue_tracker_integration(
     created_by: int
 ):
     """Create a new integration"""
+    _assert_no_duplicate_integration(db, project_id, integration.tracker_type, integration.api_url, integration.project_key)
     db_integration = models.IssueTrackerIntegration(
         **integration.model_dump(),
         project_id=project_id,
@@ -587,12 +627,31 @@ def update_issue_tracker_integration(
     
     if db_integration:
         update_data = integration_update.model_dump(exclude_unset=True)
+        # Validate the *effective* tracker/project-key combination (a partial
+        # update may change only one of them).
+        effective_tracker = (update_data.get("tracker_type") or db_integration.tracker_type or "").lower()
+        effective_key = update_data.get("project_key", db_integration.project_key)
+        try:
+            from app.schema_modules.defects import _validate_project_key
+            _validate_project_key(effective_tracker, effective_key)
+        except ValueError as exc:
+            db.rollback()
+            raise ValueError(str(exc)) from exc
         for field, value in update_data.items():
             # Blank token on update means "keep the stored credential".
             if field == "api_token" and not value:
                 continue
             setattr(db_integration, field, value)
-        
+
+        try:
+            _assert_no_duplicate_integration(
+                db, db_integration.project_id, db_integration.tracker_type,
+                db_integration.api_url, db_integration.project_key, exclude_id=db_integration.id,
+            )
+        except ValueError:
+            db.rollback()
+            raise
+
         db_integration.updated_at = datetime.now(UTC)
         db.commit()
         db.refresh(db_integration)
@@ -607,6 +666,19 @@ def delete_issue_tracker_integration(db: Session, integration_id: int):
     ).first()
     
     if db_integration:
+        # Defects don't record which integration created their external issue;
+        # clear links inferred to belong to this tracker so a later auto-sync
+        # can't push them to a different tracker's integration.
+        linked = db.query(models.Defect).filter(
+            models.Defect.project_id == db_integration.project_id,
+            models.Defect.external_issue_id.isnot(None),
+        ).all()
+        for defect in linked:
+            if _infer_tracker_type(defect) == (db_integration.tracker_type or "").lower():
+                defect.external_issue_id = None
+                defect.external_issue_url = None
+                defect.external_sync_status = "not_synced"
+                defect.external_last_sync = None
         db.delete(db_integration)
         db.commit()
         return True
@@ -652,7 +724,7 @@ def test_jira_connection(integration: models.IssueTrackerIntegration):
         
         # Test basic connectivity
         response = requests.get(
-            f"{integration.api_url}/rest/api/3/myself",
+            f"{integration.api_url.rstrip('/')}/rest/api/3/myself",
             headers=headers,
             timeout=10, allow_redirects=False
         )
@@ -660,7 +732,7 @@ def test_jira_connection(integration: models.IssueTrackerIntegration):
         if response.status_code == 200:
             # Test project access
             project_response = requests.get(
-                f"{integration.api_url}/rest/api/3/project/{integration.project_key}",
+                f"{integration.api_url.rstrip('/')}/rest/api/3/project/{integration.project_key}",
                 headers=headers,
                 timeout=10, allow_redirects=False
             )
@@ -709,7 +781,7 @@ def test_github_connection(integration: models.IssueTrackerIntegration):
         
         # Test basic connectivity
         response = requests.get(
-            f"{integration.api_url}/user",
+            f"{integration.api_url.rstrip('/')}/user",
             headers=headers,
             timeout=10, allow_redirects=False
         )
@@ -802,7 +874,7 @@ def sync_with_jira(
             }
             
             response = requests.post(
-                f"{integration.api_url}/rest/api/3/issue",
+                f"{integration.api_url.rstrip('/')}/rest/api/3/issue",
                 headers=headers,
                 json=issue_data,
                 timeout=30, allow_redirects=False
@@ -811,7 +883,7 @@ def sync_with_jira(
             if response.status_code == 201:
                 issue_response = response.json()
                 external_issue_id = issue_response["key"]
-                external_issue_url = f"{integration.api_url}/browse/{external_issue_id}"
+                external_issue_url = f"{integration.api_url.rstrip('/')}/browse/{external_issue_id}"
                 
                 # Update defect with external info
                 defect.external_issue_id = external_issue_id
@@ -842,7 +914,7 @@ def sync_with_jira(
             }
             
             response = requests.put(
-                f"{integration.api_url}/rest/api/3/issue/{defect.external_issue_id}",
+                f"{integration.api_url.rstrip('/')}/rest/api/3/issue/{defect.external_issue_id}",
                 headers=headers,
                 json=issue_data,
                 timeout=30, allow_redirects=False
@@ -883,17 +955,16 @@ def sync_with_github(
             "Accept": "application/vnd.github.v3+json"
         }
         
-        # Extract owner/repo from api_url
-        # Assuming api_url is like https://api.github.com/repos/owner/repo
-        url_parts = integration.api_url.split("/")
-        if len(url_parts) >= 7:
-            owner, repo = url_parts[4], url_parts[5]
-        else:
+        # owner/repo lives in project_key (the form's api_url is the API host,
+        # e.g. https://api.github.com).
+        if "/" not in (integration.project_key or ""):
             return schemas.DefectSyncResponse(
                 success=False,
-                message="Invalid GitHub API URL format"
+                message="GitHub project_key must be in 'owner/repo' format"
             )
-        
+        repo_path = "/".join(part.strip() for part in integration.project_key.split("/", 1))
+        issues_url = f"{integration.api_url.rstrip('/')}/repos/{repo_path}/issues"
+
         if action == "create" or not defect.external_issue_id:
             # Create new issue
             issue_data = {
@@ -903,7 +974,7 @@ def sync_with_github(
             }
             
             response = requests.post(
-                f"{integration.api_url}/issues",
+                issues_url,
                 headers=headers,
                 json=issue_data,
                 timeout=30, allow_redirects=False
@@ -940,7 +1011,7 @@ def sync_with_github(
             }
             
             response = requests.patch(
-                f"{integration.api_url}/issues/{defect.external_issue_id}",
+                f"{issues_url}/{defect.external_issue_id}",
                 headers=headers,
                 json=issue_data,
                 timeout=30, allow_redirects=False

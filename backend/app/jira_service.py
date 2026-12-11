@@ -125,6 +125,14 @@ class JiraService:
         except Exception:
             return False
 
+
+def test_jira_connection(integration) -> bool:
+    """Module-level helper used by the legacy /jira-integrations routes."""
+    try:
+        return JiraService(integration).test_connection()
+    except Exception:
+        return False
+
     def get_project_info(self) -> Optional[Dict]:
         """Get Jira project information"""
         try:

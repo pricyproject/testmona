@@ -85,6 +85,18 @@ class AsanaClient(BaseClient):
             )
             
             if response.status_code == 200:
+                # Also verify the configured project is accessible.
+                if self.project_id:
+                    project_response = self._make_request(
+                        'GET',
+                        f"{self.api_url}/projects/{self.project_id}",
+                        headers=self.headers,
+                    )
+                    if project_response.status_code != 200:
+                        return {
+                            'success': False,
+                            'message': f'Connected to Asana but cannot access project {self.project_id}: {project_response.status_code}',
+                        }
                 return {
                     'success': True,
                     'message': 'Successfully connected to Asana',
