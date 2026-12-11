@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 from typing import Optional, Dict, Any, List, Union
 from datetime import datetime, timezone
 import json
@@ -55,8 +55,7 @@ class AuditTrailResponse(AuditTrailBase):
     user_full_name: Optional[str] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class AuditTrailList(BaseModel):
     items: List[AuditTrailResponse]

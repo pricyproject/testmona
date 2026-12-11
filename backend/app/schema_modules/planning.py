@@ -2,6 +2,7 @@ from pydantic import AliasChoices, BaseModel, EmailStr, field_validator, HttpUrl
 from typing import List, Optional, Dict, Any, Union
 from datetime import datetime, timezone
 from ..models import Priority, Status, TestStatus, ResultStatus, Role, Permission, CustomFieldType, TestType, RecycleBinType, RequirementStatus, DefectStatus, DefectSeverity, DefectPriority, DefectLinkType, MilestoneStatus, NotificationType, StepCategory, StepComplexity, DocStatus
+import html
 import re
 
 from .versioning import (
@@ -26,6 +27,22 @@ from .custom_fields import *
 from .integrations_settings import *
 from .requirements import *
 from .defects import *
+
+
+def _validated_escaped_description(v: Optional[str]) -> Optional[str]:
+    """Escape HTML in a test-plan description, idempotently.
+
+    Unescape before escaping (and length-checking the unescaped text) so
+    re-saving or serializing an already-stored value does not compound
+    entities or spuriously trip the length limit.
+    """
+    if v is None:
+        return None
+    unescaped = html.unescape(v)
+    if len(unescaped) > 1000:
+        raise ValueError('Description cannot exceed 1000 characters')
+    return html.escape(unescaped)
+
 
 class TestPlanBase(BaseModel):
     title: str
@@ -58,9 +75,7 @@ class TestPlanBase(BaseModel):
     @field_validator('description')
     @classmethod
     def validate_description(cls, v: Optional[str]) -> Optional[str]:
-        if v is not None and len(v) > 1000:
-            raise ValueError('Description cannot exceed 1000 characters')
-        return v
+        return _validated_escaped_description(v)
 
     @field_validator('test_objectives', 'scope_inclusions', 'scope_exclusions',
                      'test_environment', 'entry_criteria', 'exit_criteria', 'risks_assumptions')
@@ -119,9 +134,7 @@ class TestPlanUpdate(BaseModel):
     @field_validator('description')
     @classmethod
     def validate_description(cls, v: Optional[str]) -> Optional[str]:
-        if v is not None and len(v) > 1000:
-            raise ValueError('Description cannot exceed 1000 characters')
-        return v
+        return _validated_escaped_description(v)
 
     @field_validator('test_objectives', 'scope_inclusions', 'scope_exclusions',
                      'test_environment', 'entry_criteria', 'exit_criteria', 'risks_assumptions')

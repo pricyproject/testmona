@@ -66,6 +66,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useQueryClient } from '@tanstack/react-query';
 import { testPlansAPI } from '@/lib/api';
+import { decodeHtmlEntities } from '@/components/requirements/richText';
 import {
   testPlanKeys,
   useTestPlansList,
@@ -763,7 +764,7 @@ export function TestPlans() {
       });
     const next: FormState = {
       title: plan.title || '',
-      description: plan.description || '',
+      description: decodeHtmlEntities(plan.description),
       objectives: plan.test_objectives || '',
       scopeIn: plan.scope_inclusions || '',
       scopeOut: plan.scope_exclusions || '',
@@ -1796,7 +1797,7 @@ export function TestPlans() {
                         </a>
                       </h3>
                       {plan.description && (
-                        <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{plan.description}</p>
+                        <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{decodeHtmlEntities(plan.description)}</p>
                       )}
                     </div>
                     <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">

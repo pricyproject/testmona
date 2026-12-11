@@ -54,7 +54,7 @@ def _tracker_wait(retry_state) -> float:
     exc = retry_state.outcome.exception() if retry_state.outcome else None
     if isinstance(exc, RetryableTrackerError) and exc.retry_after:
         return float(exc.retry_after)
-    return wait_exponential_jitter(initial=1, max=30)(retry_state)
+    return wait_exponential_jitter(multiplier=1, max=30)(retry_state)
 
 
 def tracker_retry(max_attempts: int = 3) -> Callable:
@@ -118,7 +118,7 @@ def seq_conflict_retry(max_attempts: int = 5) -> Callable:
 
         return retry(
             retry=retry_if_exception(_is_seq_conflict),
-            wait=wait_exponential_jitter(initial=0.05, max=2),
+            wait=wait_exponential_jitter(multiplier=0.05, max=2),
             stop=stop_after_attempt(max_attempts),
             reraise=True,
         )(inner)

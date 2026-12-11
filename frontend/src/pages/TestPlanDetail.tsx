@@ -36,6 +36,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { WatchButton } from '@/components/WatchButton';
 import { testPlansAPI, testRunsAPI, getApiErrorMessage } from '@/lib/api';
+import { decodeHtmlEntities } from '@/components/requirements/richText';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -356,7 +357,7 @@ export function TestPlanDetail() {
           </div>
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">{plan.title}</h1>
-            {plan.description && <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{plan.description}</p>}
+            {plan.description && <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{decodeHtmlEntities(plan.description)}</p>}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">

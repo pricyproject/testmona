@@ -22,14 +22,17 @@ def _seed_suite_cases_envs(client):
         assert case.status_code == 200, case.text
         case_ids.append(case.json()["id"])
 
+    # Creating the cases above auto-seeds the default Development/Staging/
+    # Production environments, so use names that cannot collide with them.
+    # POST /environments returns 201 (see route definition).
     env_ids = []
-    for name, env_type in (("Staging", "staging"), ("Production", "production")):
+    for name, env_type in (("Matrix Staging", "staging"), ("Matrix Production", "production")):
         env = client.post("/environments", json={
             "name": name,
             "environment_type": env_type,
             "project_id": client.project_id,
         })
-        assert env.status_code == 200, env.text
+        assert env.status_code == 201, env.text
         env_ids.append(env.json()["id"])
 
     return case_ids, env_ids
