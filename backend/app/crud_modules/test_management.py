@@ -604,6 +604,7 @@ def _emit_run_completion(db: Session, run: TestRun, prior_status: str) -> None:
 
         emit_event(db, project_id=run.project_id, event="test_run.completed", payload={
             "event": "test_run.completed",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
             "test_run": {
                 "id": run.id,
                 "name": run.name,

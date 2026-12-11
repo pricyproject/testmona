@@ -31,6 +31,21 @@ async def lifespan(app: FastAPI):
         announce_setup_token(db)
     finally:
         db.close()
+    # Delivery threads do not survive a restart; rows left pending by a
+    # previous process would otherwise sit in that state forever.
+    try:
+        from .database import SessionLocal as _SessionLocal
+        from .services.webhook_service import recover_orphaned_deliveries
+
+        _db = _SessionLocal()
+        try:
+            recover_orphaned_deliveries(_db)
+        finally:
+            _db.close()
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Failed to recover orphaned webhook deliveries")
     from .token_cleanup import start_token_cleanup
     start_token_cleanup()
     yield

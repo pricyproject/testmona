@@ -846,6 +846,9 @@ class WebhookSubscriptionView(BaseModel):
     created_by: Optional[int] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
+    # Health summary for the list view; populated by the route, not the ORM row.
+    last_delivery_status: Optional[str] = None
+    last_delivery_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -854,6 +857,12 @@ class WebhookSubscriptionView(BaseModel):
 class WebhookSubscriptionCreated(WebhookSubscriptionView):
     """One-time response that includes the secret so the user can copy it."""
     secret: str
+
+
+class WebhookSubscriptionUpdated(WebhookSubscriptionView):
+    """Update response; ``secret`` is set only when the secret was rotated,
+    so a rotated secret is actually learnable by the caller exactly once."""
+    secret: Optional[str] = None
 
 
 class SavedFilterBase(BaseModel):
@@ -930,6 +939,7 @@ class WebhookDeliveryView(BaseModel):
     id: int
     subscription_id: int
     event: str
+    payload: Dict[str, Any] = {}
     status: str
     attempts: int
     response_status: Optional[int] = None

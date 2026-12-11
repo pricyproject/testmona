@@ -41,6 +41,7 @@ export function useProjectPermissions(projectId?: number | null) {
     canDelete: effective.has('delete'),
     canExecute: effective.has('execute') || effective.has('write'),
     canManageProject: effective.has('manage_projects'),
+    isPermissionsLoading: permissions === undefined && !!user,
     permissions,
   };
 }

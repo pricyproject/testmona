@@ -56,6 +56,26 @@ def test_users_settings_tokens_webhooks_and_audit_routes(client):
     assert "secret" not in webhook_list.json()[0]
     rotated = client.put(f"/projects/{client.project_id}/webhooks/{webhook_id}", json={"rotate_secret": True})
     assert rotated.status_code == 200, rotated.text
+    # A rotated secret must be returned exactly once so the caller can save it.
+    rotated_secret = rotated.json().get("secret")
+    assert rotated_secret and rotated_secret != webhook_body["secret"]
+    # The list view must never leak the (current) secret.
+    listed = client.get(f"/projects/{client.project_id}/webhooks").json()
+    assert all("secret" not in row or row.get("secret") is None for row in listed)
+    # Duplicate URL + events for the same project are rejected.
+    duplicate = client.post(f"/projects/{client.project_id}/webhooks", json={
+        "project_id": client.project_id,
+        "name": "Duplicate hook",
+        "url": "https://example.com/hooks/quality",
+        "events": [event],
+    })
+    assert duplicate.status_code == 409, duplicate.text
+    # Pinging an inactive webhook is rejected instead of queued to fail silently.
+    deactivated = client.put(f"/projects/{client.project_id}/webhooks/{webhook_id}", json={"is_active": False})
+    assert deactivated.status_code == 200, deactivated.text
+    assert not deactivated.json().get("secret")
+    ping_inactive = client.post(f"/projects/{client.project_id}/webhooks/{webhook_id}/test")
+    assert ping_inactive.status_code == 409, ping_inactive.text
     deliveries = client.get(f"/projects/{client.project_id}/webhooks/{webhook_id}/deliveries")
     assert deliveries.status_code == 200, deliveries.text
     assert client.delete(f"/projects/{client.project_id}/webhooks/{webhook_id}").status_code == 204

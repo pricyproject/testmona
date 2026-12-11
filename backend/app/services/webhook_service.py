@@ -4,15 +4,15 @@ Design notes:
 
 - Every dispatch creates a ``WebhookDelivery`` row first so we have a durable
   record for redelivery and auditing even if the process dies mid-attempt.
-- Delivery runs on FastAPI's background-task pool. There is no separate
+- Delivery runs on a bounded in-process thread pool. There is no separate
   worker process, so retries are in-process with capped exponential backoff
-  (1s → 5s → 30s, max 3 attempts). For higher reliability, swap the
-  ``threading``-based runner for a real queue (RQ/Celery) without touching
-  the public surface of this module.
+  (1s → 5s → 30s, max 3 attempts, retryable statuses only). For higher
+  reliability, swap the pool runner for a real queue (RQ/Celery) without
+  touching the public surface of this module.
 - Payloads are signed with ``X-Webhook-Signature: sha256=<hex>`` using the
-  subscription's secret. Subscribers verify by computing the same HMAC over
-  the raw body. Timestamp and event id headers are included so consumers can
-  reject replays.
+  subscription's secret. Subscribers verify by computing the HMAC over
+  ``"{X-Webhook-Timestamp}." + raw body``, so a captured delivery cannot be
+  replayed later with a fresh timestamp.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ import hmac
 import json
 import logging
 import secrets
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -54,8 +54,10 @@ def generate_secret() -> str:
     return secrets.token_urlsafe(48)
 
 
-def _sign(secret: str, body: bytes) -> str:
-    mac = hmac.new(secret.encode("utf-8"), body, hashlib.sha256)
+def _sign(secret: str, body: bytes, timestamp: str) -> str:
+    # The timestamp is part of the signed content so a captured delivery
+    # cannot be replayed later with a fresh X-Webhook-Timestamp header.
+    mac = hmac.new(secret.encode("utf-8"), f"{timestamp}.".encode("utf-8") + body, hashlib.sha256)
     return mac.hexdigest()
 
 
@@ -84,7 +86,7 @@ def validate_events(events: Iterable[str]) -> List[str]:
 
 def _deliver_once(url: str, secret: str, event: str, body: bytes, delivery_id: int) -> requests.Response:
     timestamp = str(int(time.time()))
-    signature = _sign(secret, body)
+    signature = _sign(secret, body, timestamp)
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "testmona-webhook/1.0",
@@ -105,7 +107,30 @@ def _deliver_once(url: str, secret: str, event: str, body: bytes, delivery_id: i
         headers=headers,
         timeout=_REQUEST_TIMEOUT_SECONDS,
         allow_redirects=False,
+        stream=True,
     )
+
+
+def _read_limited(response: requests.Response) -> str:
+    """Read at most _RESPONSE_BODY_CAP bytes so a receiver returning a huge
+    body cannot exhaust memory before truncation."""
+    chunks: List[bytes] = []
+    remaining = _RESPONSE_BODY_CAP
+    try:
+        for chunk in response.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            if len(chunk) > remaining:
+                chunk = chunk[:remaining]
+            chunks.append(chunk)
+            remaining -= len(chunk)
+            if remaining <= 0:
+                break
+    except requests.RequestException:
+        pass
+    finally:
+        response.close()
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def _run_delivery(delivery_id: int) -> None:
@@ -141,14 +166,25 @@ def _run_delivery(delivery_id: int) -> None:
 
         for attempt_index in range(_MAX_ATTEMPTS):
             delivery.attempts = attempt_index + 1
+            # Persist the attempt count before hitting the network so a
+            # crash mid-delivery does not leave attempts=0 rows behind.
+            db.commit()
             try:
                 response = _deliver_once(target_url, subscription.secret, delivery.event, body, delivery.id)
                 last_status = response.status_code
-                last_body = (response.text or "")[:_RESPONSE_BODY_CAP]
+                last_body = _read_limited(response)
                 if 200 <= response.status_code < 300:
                     success = True
                     break
-                last_error = f"HTTP {response.status_code}"
+                if 300 <= response.status_code < 400:
+                    last_error = f"HTTP {response.status_code} (redirects are not followed)"
+                    break
+                if response.status_code in {408, 429} or response.status_code >= 500:
+                    last_error = f"HTTP {response.status_code}"
+                else:
+                    # Permanent client errors will not heal on retry.
+                    last_error = f"HTTP {response.status_code}"
+                    break
             except requests.RequestException as exc:
                 last_error = str(exc)[:500]
             # If there's a next attempt, back off.
@@ -173,10 +209,31 @@ def _run_delivery(delivery_id: int) -> None:
         db.close()
 
 
+# Bounded worker pool: a burst of events queues work instead of spawning an
+# unbounded number of sleeping retry threads.
+_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="webhook-delivery")
+
+
 def _spawn(delivery_id: int) -> None:
-    """Run delivery on a daemon thread so request handlers don't block."""
-    thread = threading.Thread(target=_run_delivery, args=(delivery_id,), daemon=True)
-    thread.start()
+    _EXECUTOR.submit(_run_delivery, delivery_id)
+
+
+def recover_orphaned_deliveries(db: Session) -> int:
+    """Mark deliveries left ``pending`` by a previous process as failed.
+
+    Delivery threads do not survive a restart, so any row still pending at
+    startup will never complete on its own. Returns the number recovered.
+    """
+    now = datetime.now(timezone.utc)
+    orphaned = db.query(WebhookDelivery).filter(WebhookDelivery.status == "pending").all()
+    for delivery in orphaned:
+        delivery.status = "failed"
+        delivery.error = "Delivery interrupted by server restart"
+        delivery.updated_at = now
+    if orphaned:
+        db.commit()
+        logger.warning("Recovered %s orphaned webhook deliveries", len(orphaned))
+    return len(orphaned)
 
 
 def enqueue_delivery(db: Session, subscription: WebhookSubscription, event: str, payload: Dict[str, Any]) -> WebhookDelivery:
@@ -243,9 +300,8 @@ def redeliver(db: Session, delivery: WebhookDelivery) -> WebhookDelivery:
     """Reset a delivery to pending and re-dispatch it."""
     delivery.status = "pending"
     delivery.attempts = 0
-    delivery.response_status = None
-    delivery.response_body = None
-    delivery.error = None
+    # Keep the previous response/error visible until the new attempt
+    # overwrites it, so a fast failure does not erase the diagnostics.
     delivery.delivered_at = None
     delivery.updated_at = datetime.now(timezone.utc)
     db.commit()

@@ -426,6 +426,7 @@ def register_saved_filters_and_bulk_routes(app) -> None:
         # after the commit so a failed write never sends a stray alert.
         newly_assigned: List[tuple] = []
         status_changed: List[tuple] = []
+        webhook_changed: List[tuple] = []
 
         for defect_id in ids:
             defect = defect_by_id.get(defect_id)
@@ -480,6 +481,13 @@ def register_saved_filters_and_bulk_routes(app) -> None:
                 defect.severity = payload.severity
             if payload.priority is not None:
                 defect.priority = payload.priority
+            applied = [name for name, value in (
+                ("status", payload.status), ("severity", payload.severity), ("priority", payload.priority),
+            ) if value is not None]
+            if assignee_user is not None or payload.clear_assignee:
+                applied.append("assigned_to")
+            if applied:
+                webhook_changed.append((defect, sorted(set(applied))))
             updated += 1
 
         if updated:
@@ -498,6 +506,43 @@ def register_saved_filters_and_bulk_routes(app) -> None:
                     db, defect, current_user, previous_status=prior_status, batch=batch
                 )
             batch.flush(db)
+            # Bulk edits are defect updates too — fan out defect.updated per
+            # changed defect (best-effort, must not fail the bulk request).
+            try:
+                from datetime import datetime, timezone
+
+                from ..services.webhook_service import emit_event
+
+                for defect, changed_fields in webhook_changed:
+                    emit_event(
+                        db,
+                        project_id=defect.project_id,
+                        event="defect.updated",
+                        payload={
+                            "event": "defect.updated",
+                            "occurred_at": datetime.now(timezone.utc).isoformat(),
+                            "changed_fields": changed_fields,
+                            "defect": {
+                                "id": defect.id,
+                                "defect_id": defect.defect_id,
+                                "title": defect.title,
+                                "description": defect.description,
+                                "status": getattr(defect.status, "value", defect.status),
+                                "severity": getattr(defect.severity, "value", defect.severity),
+                                "priority": getattr(defect.priority, "value", defect.priority),
+                                "project_id": defect.project_id,
+                                "test_case_id": defect.test_case_id,
+                                "test_run_id": defect.test_run_id,
+                                "requirement_id": defect.requirement_id,
+                                "reported_by": defect.reported_by,
+                                "assigned_to": defect.assigned_to,
+                            },
+                        },
+                    )
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).exception("Failed to emit bulk defect.updated webhooks")
         return schemas.BulkUpdateResult(updated=updated, skipped_ids=skipped)
 
     # --------------------------- Bulk: requirements ---------------------------

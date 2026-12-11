@@ -120,10 +120,12 @@ def create_defect(db: Session, defect: DefectCreate):
             event="defect.created",
             payload={
                 "event": "defect.created",
+                "occurred_at": datetime.now(timezone.utc).isoformat(),
                 "defect": {
                     "id": db_defect.id,
                     "defect_id": db_defect.defect_id,
                     "title": db_defect.title,
+                    "description": db_defect.description,
                     "status": getattr(db_defect.status, "value", db_defect.status),
                     "severity": getattr(db_defect.severity, "value", db_defect.severity),
                     "priority": getattr(db_defect.priority, "value", db_defect.priority),
@@ -147,6 +149,13 @@ def update_defect(db: Session, defect_id: int, defect: DefectUpdate):
     if db_defect:
         update_data = defect.model_dump(exclude_unset=True)
         old_status = db_defect.status
+        # Only fields whose value actually changes count as changed; a
+        # no-op update must not fan out a phantom defect.updated webhook.
+        changed_fields = sorted(
+            key
+            for key, value in update_data.items()
+            if getattr(db_defect, key, None) != value
+        )
         for key, value in update_data.items():
             setattr(db_defect, key, value)
         safe_commit(db)
@@ -157,29 +166,33 @@ def update_defect(db: Session, defect_id: int, defect: DefectUpdate):
             flag_linked_results_for_retest(db, defect_id)
         try:
             from ..services.webhook_service import emit_event
-            emit_event(
-                db,
-                project_id=db_defect.project_id,
-                event="defect.updated",
-                payload={
-                    "event": "defect.updated",
-                    "changed_fields": sorted(update_data.keys()),
-                    "defect": {
-                        "id": db_defect.id,
-                        "defect_id": db_defect.defect_id,
-                        "title": db_defect.title,
-                        "status": getattr(db_defect.status, "value", db_defect.status),
-                        "severity": getattr(db_defect.severity, "value", db_defect.severity),
-                        "priority": getattr(db_defect.priority, "value", db_defect.priority),
-                        "project_id": db_defect.project_id,
-                        "test_case_id": db_defect.test_case_id,
-                        "test_run_id": db_defect.test_run_id,
-                        "requirement_id": db_defect.requirement_id,
-                        "reported_by": db_defect.reported_by,
-                        "assigned_to": db_defect.assigned_to,
+            if changed_fields:
+                emit_event(
+                    db,
+                    project_id=db_defect.project_id,
+                    event="defect.updated",
+                    payload={
+                        "event": "defect.updated",
+                        "occurred_at": datetime.now(timezone.utc).isoformat(),
+                        "changed_fields": changed_fields,
+                        "defect": {
+                            "id": db_defect.id,
+                            "defect_id": db_defect.defect_id,
+                            "title": db_defect.title,
+                            "description": db_defect.description,
+                            "status": getattr(db_defect.status, "value", db_defect.status),
+                            "severity": getattr(db_defect.severity, "value", db_defect.severity),
+                            "priority": getattr(db_defect.priority, "value", db_defect.priority),
+                            "project_id": db_defect.project_id,
+                            "test_case_id": db_defect.test_case_id,
+                            "test_run_id": db_defect.test_run_id,
+                            "requirement_id": db_defect.requirement_id,
+                            "reported_by": db_defect.reported_by,
+                            "assigned_to": db_defect.assigned_to,
+                            "created_at": db_defect.created_at.isoformat() if db_defect.created_at else None,
+                        },
                     },
-                },
-            )
+                )
         except Exception:
             import logging
             logging.getLogger(__name__).exception("Failed to emit defect.updated")

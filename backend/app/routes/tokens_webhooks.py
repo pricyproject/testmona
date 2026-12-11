@@ -87,6 +87,22 @@ def register_tokens_and_webhooks_routes(app) -> None:
         if not rbac.can_manage_project(current_user, project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
+    def _find_duplicate(
+        db: Session, project_id: int, url: str, events: List[str], exclude_id: Optional[int] = None
+    ) -> Optional[models.WebhookSubscription]:
+        """Same project + same URL + same event set would double-deliver."""
+        rows = (
+            db.query(models.WebhookSubscription)
+            .filter(models.WebhookSubscription.project_id == project_id)
+            .all()
+        )
+        for row in rows:
+            if exclude_id is not None and row.id == exclude_id:
+                continue
+            if row.url == url and set(row.events or []) == set(events):
+                return row
+        return None
+
     def _get_subscription_or_404(db: Session, sub_id: int) -> models.WebhookSubscription:
         sub = db.query(models.WebhookSubscription).filter(models.WebhookSubscription.id == sub_id).first()
         if sub is None:
@@ -111,15 +127,43 @@ def register_tokens_and_webhooks_routes(app) -> None:
         rows = (
             db.query(models.WebhookSubscription)
             .filter(models.WebhookSubscription.project_id == project_id)
-            .order_by(models.WebhookSubscription.created_at.desc())
+            .order_by(models.WebhookSubscription.created_at.desc(), models.WebhookSubscription.id.desc())
             .all()
         )
-        return rows
+        # Attach each subscription's most recent delivery so the list can
+        # surface webhook health without a second round-trip per row.
+        latest: dict[int, models.WebhookDelivery] = {}
+        if rows:
+            deliveries = (
+                db.query(models.WebhookDelivery)
+                .filter(models.WebhookDelivery.subscription_id.in_([row.id for row in rows]))
+                .order_by(models.WebhookDelivery.created_at.desc(), models.WebhookDelivery.id.desc())
+                .all()
+            )
+            for delivery in deliveries:
+                latest.setdefault(delivery.subscription_id, delivery)
+        return [
+            schemas.WebhookSubscriptionView(
+                id=row.id,
+                project_id=row.project_id,
+                name=row.name,
+                url=row.url,
+                events=list(row.events or []),
+                is_active=row.is_active,
+                created_by=row.created_by,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                last_delivery_status=latest[row.id].status if row.id in latest else None,
+                last_delivery_at=latest[row.id].created_at if row.id in latest else None,
+            )
+            for row in rows
+        ]
 
     @app.post(
         "/projects/{project_id}/webhooks",
         response_model=schemas.WebhookSubscriptionCreated,
         status_code=201,
+        dependencies=[Depends(require_project_feature("webhooks"))],
     )
     def create_webhook(
         payload: schemas.WebhookSubscriptionCreate,
@@ -138,6 +182,11 @@ def register_tokens_and_webhooks_routes(app) -> None:
         name = payload.name.strip()
         if not name:
             raise HTTPException(status_code=400, detail="Name cannot be empty")
+        if _find_duplicate(db, project_id, payload.url, events) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="A webhook with the same URL and events already exists for this project",
+            )
 
         sub = models.WebhookSubscription(
             project_id=project_id,
@@ -167,7 +216,8 @@ def register_tokens_and_webhooks_routes(app) -> None:
 
     @app.put(
         "/projects/{project_id}/webhooks/{webhook_id}",
-        response_model=schemas.WebhookSubscriptionView,
+        response_model=schemas.WebhookSubscriptionUpdated,
+        dependencies=[Depends(require_project_feature("webhooks"))],
     )
     def update_webhook(
         payload: schemas.WebhookSubscriptionUpdate,
@@ -195,14 +245,34 @@ def register_tokens_and_webhooks_routes(app) -> None:
                 raise HTTPException(status_code=400, detail=str(exc))
         if payload.is_active is not None:
             sub.is_active = payload.is_active
+        if payload.url is not None or payload.events is not None:
+            if _find_duplicate(db, project_id, sub.url, list(sub.events or []), exclude_id=sub.id) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="A webhook with the same URL and events already exists for this project",
+                )
+        rotated_secret: Optional[str] = None
         if payload.rotate_secret:
-            sub.secret = webhook_service.generate_secret()
+            rotated_secret = webhook_service.generate_secret()
+            sub.secret = rotated_secret
 
         db.commit()
         db.refresh(sub)
-        return sub
+        return schemas.WebhookSubscriptionUpdated(
+            id=sub.id,
+            project_id=sub.project_id,
+            name=sub.name,
+            url=sub.url,
+            events=list(sub.events or []),
+            is_active=sub.is_active,
+            created_by=sub.created_by,
+            created_at=sub.created_at,
+            updated_at=sub.updated_at,
+            secret=rotated_secret,
+        )
 
-    @app.delete("/projects/{project_id}/webhooks/{webhook_id}", status_code=204)
+    @app.delete("/projects/{project_id}/webhooks/{webhook_id}", status_code=204,
+               dependencies=[Depends(require_project_feature("webhooks"))])
     def delete_webhook(
         project_id: int = Path(..., ge=1),
         webhook_id: int = Path(..., ge=1),
@@ -221,6 +291,7 @@ def register_tokens_and_webhooks_routes(app) -> None:
     @app.get(
         "/projects/{project_id}/webhooks/{webhook_id}/deliveries",
         response_model=List[schemas.WebhookDeliveryView],
+        dependencies=[Depends(require_project_feature("webhooks"))],
     )
     def list_webhook_deliveries(
         project_id: int = Path(..., ge=1),
@@ -237,7 +308,7 @@ def register_tokens_and_webhooks_routes(app) -> None:
         rows = (
             db.query(models.WebhookDelivery)
             .filter(models.WebhookDelivery.subscription_id == webhook_id)
-            .order_by(models.WebhookDelivery.created_at.desc())
+            .order_by(models.WebhookDelivery.created_at.desc(), models.WebhookDelivery.id.desc())
             .limit(limit)
             .all()
         )
@@ -246,6 +317,7 @@ def register_tokens_and_webhooks_routes(app) -> None:
     @app.post(
         "/projects/{project_id}/webhooks/{webhook_id}/deliveries/{delivery_id}/redeliver",
         response_model=schemas.WebhookDeliveryView,
+        dependencies=[Depends(require_project_feature("webhooks"))],
     )
     def redeliver_webhook(
         project_id: int = Path(..., ge=1),
@@ -268,9 +340,16 @@ def register_tokens_and_webhooks_routes(app) -> None:
         )
         if delivery is None:
             raise HTTPException(status_code=404, detail="Delivery not found")
+        if delivery.status == "pending":
+            raise HTTPException(status_code=409, detail="Delivery is still in progress")
+        if delivery.status != "failed":
+            raise HTTPException(status_code=409, detail="Only failed deliveries can be redelivered")
+        if not sub.is_active:
+            raise HTTPException(status_code=409, detail="Webhook is inactive")
         return webhook_service.redeliver(db, delivery)
 
-    @app.post("/projects/{project_id}/webhooks/{webhook_id}/test", response_model=schemas.WebhookDeliveryView)
+    @app.post("/projects/{project_id}/webhooks/{webhook_id}/test", response_model=schemas.WebhookDeliveryView,
+              dependencies=[Depends(require_project_feature("webhooks"))])
     def test_webhook(
         project_id: int = Path(..., ge=1),
         webhook_id: int = Path(..., ge=1),
@@ -283,6 +362,8 @@ def register_tokens_and_webhooks_routes(app) -> None:
         sub = _get_subscription_or_404(db, webhook_id)
         if sub.project_id != project_id:
             raise HTTPException(status_code=404, detail="Webhook subscription not found")
+        if not sub.is_active:
+            raise HTTPException(status_code=409, detail="Webhook is inactive")
         # The ``ping`` event isn't in SUPPORTED_EVENTS by design (we don't
         # want users to subscribe to it). Bypass the fan-out path and
         # enqueue directly against this one subscription.
