@@ -3027,6 +3027,12 @@ def register_requirements_defects_plans_routes(app):
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
+        if status:
+            try:
+                models.TestStatus(status)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid status filter")
+
         test_plans = get_test_plans(
             db,
             project_id=project_id,
@@ -3049,6 +3055,7 @@ def register_requirements_defects_plans_routes(app):
         return [
             {
                 "id": tp.id,
+                "project_seq": tp.project_seq,
                 "title": tp.title,
                 "description": tp.description,
                 "project_id": tp.project_id,
@@ -3110,6 +3117,7 @@ def register_requirements_defects_plans_routes(app):
 
         return {
             "id": test_plan.id,
+            "project_seq": test_plan.project_seq,
             "title": test_plan.title,
             "description": test_plan.description,
             "project_id": test_plan.project_id,
@@ -3174,6 +3182,14 @@ def register_requirements_defects_plans_routes(app):
                 raise HTTPException(status_code=400, detail="Milestone does not belong to this project")
 
         update_fields = test_plan.model_dump(exclude_unset=True)
+        _merged = {
+            f: update_fields[f] if f in update_fields else getattr(db_test_plan, f)
+            for f in ("target_start_date", "target_end_date", "actual_start_date", "actual_end_date")
+        }
+        if _merged["target_start_date"] and _merged["target_end_date"] and _merged["target_end_date"] < _merged["target_start_date"]:
+            raise HTTPException(status_code=400, detail="target_end_date must be on or after target_start_date")
+        if _merged["actual_start_date"] and _merged["actual_end_date"] and _merged["actual_end_date"] < _merged["actual_start_date"]:
+            raise HTTPException(status_code=400, detail="actual_end_date must be on or after actual_start_date")
         # Validate the (possibly new) assignee, and capture the prior one so we only
         # notify on a real change (and never re-notify when other fields are edited).
         if "assigned_to" in update_fields and test_plan.assigned_to is not None:

@@ -104,12 +104,14 @@ interface TestPlan {
   execution_status?: ExecutionStatus | null;
   execution_progress?: number | null;
   pass_rate?: number | null;
+  result_count?: number | null;
   created_at: string;
   updated_at: string | null;
 }
 
 interface Milestone {
   id: number;
+  project_seq?: number | null;
   title: string;
   target_date?: string | null;
 }
@@ -181,6 +183,54 @@ const EXECUTION_META: Record<
   passed: { labelKey: 'execStatusPassed', className: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300', dot: 'bg-emerald-500' },
 };
 
+function PageNumbers({
+  safeCurrentPage,
+  totalPages,
+  onPageChange,
+}: {
+  safeCurrentPage: number;
+  totalPages: number;
+  onPageChange: (page: number) => void;
+}) {
+  const pages: number[] = [];
+  const delta = 2;
+  for (let i = Math.max(1, safeCurrentPage - delta); i <= Math.min(totalPages, safeCurrentPage + delta); i++) {
+    pages.push(i);
+  }
+  return (
+    <div className="flex items-center gap-1">
+      {safeCurrentPage - delta > 1 && (
+        <>
+          <Button variant="outline" size="sm" className="h-10 w-10 p-0" onClick={() => onPageChange(1)}>
+            1
+          </Button>
+          {safeCurrentPage - delta > 2 && <span className="px-1 text-muted-foreground">…</span>}
+        </>
+      )}
+      {pages.map((page) => (
+        <Button
+          key={page}
+          variant={page === safeCurrentPage ? 'default' : 'outline'}
+          size="sm"
+          className="h-10 w-10 p-0"
+          onClick={() => onPageChange(page)}
+          aria-current={page === safeCurrentPage ? 'page' : undefined}
+        >
+          {page}
+        </Button>
+      ))}
+      {safeCurrentPage + delta < totalPages && (
+        <>
+          {safeCurrentPage + delta < totalPages - 1 && <span className="px-1 text-muted-foreground">…</span>}
+          <Button variant="outline" size="sm" className="h-10 w-10 p-0" onClick={() => onPageChange(totalPages)}>
+            {totalPages}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function TestPlans() {
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId: string }>();
@@ -191,7 +241,7 @@ export function TestPlans() {
   }, [projectId]);
   // Test plans are project planning artifacts: testers can create/edit but
   // deletion is a manager+ action.
-  const { canManageProject, canWrite: canWriteProject } = useProjectPermissions(numericProjectId);
+  const { canManageProject, canWrite: canWriteProject, isPermissionsLoading } = useProjectPermissions(numericProjectId);
   const [searchParams, setSearchParams] = useSearchParams();
   const fromMilestoneIdParam = searchParams.get('milestone_id');
   const createFromQuery = searchParams.get('create') === '1';
@@ -215,14 +265,18 @@ export function TestPlans() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Filters & sort (kept in state so they're easily reset/serialised)
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [milestoneFilter, setMilestoneFilter] = useState<string>('all');
-  const [sortBy, setSortBy] = useState('created_at');
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
-  const [currentPage, setCurrentPage] = useState(1);
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') ?? '');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(() => searchParams.get('q') ?? '');
+  const initialStatusFilter = searchParams.get('status');
+  const [statusFilter, setStatusFilter] = useState<string>(
+    initialStatusFilter && STATUS_OPTIONS.includes(initialStatusFilter as TestPlanStatus) ? initialStatusFilter : 'all',
+  );
+  const [milestoneFilter, setMilestoneFilter] = useState<string>(() => searchParams.get('milestone') ?? 'all');
+  const [sortBy, setSortBy] = useState(() => searchParams.get('sort') ?? 'created_at');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(() => (searchParams.get('order') === 'asc' ? 'asc' : 'desc'));
+  const [currentPage, setCurrentPage] = useState(() => Math.max(1, Number(searchParams.get('page')) || 1));
   const [selectedPlanIds, setSelectedPlanIds] = useState<number[]>([]);
-  const [bulkMilestoneId, setBulkMilestoneId] = useState<string>('none');
+  const [bulkMilestoneId, setBulkMilestoneId] = useState<string>('');
 
   // Dialogs
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -238,7 +292,11 @@ export function TestPlans() {
   const [validationErrors, setValidationErrors] = useState<Partial<Record<keyof FormState, string>>>({});
   const titleInputRef = useRef<HTMLInputElement>(null);
   const deepLinkCreateHandled = useRef(false);
-  const deepLinkEditHandled = useRef(false);
+  const deepLinkEditHandled = useRef<string | null>(null);
+  const submitLockRef = useRef(false);
+  const successTimerRef = useRef<number | null>(null);
+  const editSessionRef = useRef(0);
+  const appliedMilestoneParamRef = useRef<string | null>(null);
 
   // Requirement scope linking inside the create/edit modal (parity with the detail page)
   const [selectedReqIds, setSelectedReqIds] = useState<number[]>([]);
@@ -255,7 +313,7 @@ export function TestPlans() {
   const isDirty = !formsEqual(form, initialForm) || reqDirty;
 
   const queryClient = useQueryClient();
-  const listFilters = { sortBy, sortOrder, statusFilter, searchQuery, milestoneFilter };
+  const listFilters = { sortBy, sortOrder, statusFilter, searchQuery: debouncedSearchQuery, milestoneFilter };
   const testPlansQuery = useTestPlansList(numericProjectId, listFilters, numericProjectId != null);
   const milestonesQuery = useTestPlanMilestones(numericProjectId, numericProjectId != null);
   // Stable references: `?? []` would otherwise mint a fresh array every render
@@ -297,11 +355,18 @@ export function TestPlans() {
 
   // Apply the milestone deep-link, but only if that milestone actually exists in this project
   useEffect(() => {
-    if (!fromMilestoneIdParam) return;
+    if (!fromMilestoneIdParam) {
+      appliedMilestoneParamRef.current = null;
+      return;
+    }
+    if (appliedMilestoneParamRef.current === fromMilestoneIdParam) return;
+    if (milestonesQuery.isLoading) return;
+    appliedMilestoneParamRef.current = fromMilestoneIdParam;
     if (milestones.some((m) => String(m.id) === fromMilestoneIdParam)) {
       setMilestoneFilter(fromMilestoneIdParam);
+      setCurrentPage(1);
     }
-  }, [fromMilestoneIdParam, milestones]);
+  }, [fromMilestoneIdParam, milestones, milestonesQuery.isLoading]);
 
   // Focus the title input when the create dialog opens
   useEffect(() => {
@@ -317,14 +382,36 @@ export function TestPlans() {
   }, [testPlans, milestoneFilter]);
 
   useEffect(() => {
-    setSelectedPlanIds((current) => {
-      const next = current.filter((id) => testPlans.some((plan) => plan.id === id));
-      // Preserve the reference when nothing was pruned so setState bails out.
-      return next.length === current.length ? current : next;
-    });
-  }, [testPlans]);
+    setSelectedPlanIds([]);
+    setBulkMilestoneId('');
+  }, [numericProjectId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      const apply = (key: string, value: string, active: boolean) => {
+        if (active) next.set(key, value);
+        else next.delete(key);
+      };
+      apply('q', debouncedSearchQuery.trim(), debouncedSearchQuery.trim() !== '');
+      apply('status', statusFilter, statusFilter !== 'all');
+      apply('milestone', milestoneFilter, milestoneFilter !== 'all');
+      apply('sort', sortBy, sortBy !== 'created_at');
+      apply('order', sortOrder, sortOrder !== 'desc');
+      apply('page', String(currentPage), currentPage !== 1);
+      return next;
+    }, { replace: true });
+  }, [debouncedSearchQuery, statusFilter, milestoneFilter, sortBy, sortOrder, currentPage, setSearchParams]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
   const safeCurrentPage = Math.min(currentPage, totalPages);
   const startIndex = (safeCurrentPage - 1) * ITEMS_PER_PAGE;
   const paginated = filtered.slice(startIndex, startIndex + ITEMS_PER_PAGE);
@@ -337,6 +424,8 @@ export function TestPlans() {
       completed: testPlans.filter((p) => p.status === 'completed').length,
       failed: testPlans.filter((p) => p.status === 'failed').length,
       blocked: testPlans.filter((p) => p.status === 'blocked').length,
+      passed: testPlans.filter((p) => p.status === 'passed').length,
+      skipped: testPlans.filter((p) => p.status === 'skipped').length,
     }),
     [testPlans],
   );
@@ -349,12 +438,18 @@ export function TestPlans() {
     setMilestoneFilter('all');
     setSearchQuery('');
     setCurrentPage(1);
+    appliedMilestoneParamRef.current = null;
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.delete('milestone_id');
+      next.delete('source');
+      return next;
+    }, { replace: true });
   };
 
-  const validateForm = (requireMilestone = false): boolean => {
+  const validateForm = (): boolean => {
     const errors: Partial<Record<keyof FormState, string>> = {};
     if (!form.title.trim()) errors.title = t('testPlanNameRequired');
-    if (requireMilestone && !form.milestoneId) errors.milestoneId = t('milestoneRequired');
     if (form.startDate && form.endDate && form.endDate < form.startDate) {
       errors.endDate = t('endDateAfterStartDate');
     }
@@ -362,7 +457,7 @@ export function TestPlans() {
       errors.actualEndDate = t('endDateAfterStartDate');
     }
     setValidationErrors(errors);
-    if (errors.title || errors.milestoneId) setActiveTab('overview');
+    if (errors.title) setActiveTab('overview');
     else if (errors.endDate || errors.actualEndDate) setActiveTab('schedule');
     return Object.keys(errors).length === 0;
   };
@@ -387,8 +482,9 @@ export function TestPlans() {
   });
 
   const showSuccess = (msg: string) => {
+    if (successTimerRef.current !== null) window.clearTimeout(successTimerRef.current);
     setSuccessMessage(msg);
-    window.setTimeout(() => setSuccessMessage(null), 3500);
+    successTimerRef.current = window.setTimeout(() => setSuccessMessage(null), 3500);
   };
 
   const extractApiError = (err: any): string | null => {
@@ -400,6 +496,7 @@ export function TestPlans() {
   };
 
   const resetForm = () => {
+    editSessionRef.current += 1;
     setForm(emptyForm);
     setInitialForm(emptyForm);
     setValidationErrors({});
@@ -429,8 +526,9 @@ export function TestPlans() {
   };
 
   const handleCreate = async () => {
-    if (!numericProjectId) return;
-    if (!validateForm(false)) return;
+    if (!numericProjectId || submitLockRef.current) return;
+    if (!validateForm()) return;
+    submitLockRef.current = true;
     setIsSubmitting(true);
     setError(null);
     try {
@@ -451,6 +549,11 @@ export function TestPlans() {
         }
       }
       showSuccess(linkWarning ? t('testPlanCreatedRequirementsFailed') : t('testPlanCreatedSuccessfully'));
+      // Make the new plan visible under the current view instead of letting
+      // an active status/search filter hide it right after creation.
+      if (statusFilter !== 'all') setStatusFilter('all');
+      if (searchQuery.trim()) setSearchQuery('');
+      setCurrentPage(1);
       setIsCreateOpen(false);
       resetForm();
       await invalidatePlans();
@@ -461,26 +564,31 @@ export function TestPlans() {
       else if (status === 400 || status === 422) setError(apiMsg || t('invalidDataProvided'));
       else setError(t('failedToCreateTestPlan'));
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleUpdate = async () => {
-    if (!selectedPlan) return;
+    if (!selectedPlan || submitLockRef.current) return;
     if (!validateForm()) return;
+    submitLockRef.current = true;
     setIsSubmitting(true);
     setError(null);
     try {
       await testPlansAPI.update(selectedPlan.id, buildPayload(true));
       // Plan saved; requirement-link failures are reported separately so a link
       // error doesn't masquerade as a failed update.
-      let linkWarning = false;
       try {
         await syncPlanRequirements(selectedPlan.id);
       } catch {
-        linkWarning = true;
+        // Plan fields are saved; keep the dialog open (context intact) so the
+        // user can retry just the requirement sync instead of losing it.
+        setError(t('testPlanCreatedRequirementsFailed'));
+        return;
       }
-      showSuccess(linkWarning ? t('testPlanCreatedRequirementsFailed') : t('testPlanUpdatedSuccessfully'));
+      showSuccess(t('testPlanUpdatedSuccessfully'));
+      if (statusFilter !== 'all' && statusFilter !== form.status) setStatusFilter('all');
       setIsEditOpen(false);
       setSelectedPlan(null);
       resetForm();
@@ -493,18 +601,20 @@ export function TestPlans() {
       else if (status === 400 || status === 422) setError(apiMsg || t('invalidDataProvided'));
       else setError(t('failedToUpdateTestPlan'));
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || isDeleting !== null) return;
     const targetId = deleteTarget.id;
     setIsDeleting(targetId);
     setError(null);
     try {
       await testPlansAPI.delete(targetId);
       showSuccess(t('testPlanDeletedSuccessfully'));
+      setSelectedPlanIds((current) => current.filter((id) => id !== targetId));
       setDeleteTarget(null);
       setCurrentPage(1);
       await invalidatePlans();
@@ -512,7 +622,11 @@ export function TestPlans() {
       const status = err?.response?.status;
       const apiMsg = extractApiError(err);
       if (status === 403) setError(t('permissionDeniedDeleteTestPlans'));
-      else if (status === 404) setError(t('testPlanAlreadyDeleted'));
+      else if (status === 404) {
+        setError(t('testPlanAlreadyDeleted'));
+        setSelectedPlanIds((current) => current.filter((id) => id !== targetId));
+        void invalidatePlans();
+      }
       else if (status === 400 || status === 422) setError(apiMsg || t('invalidDataProvided'));
       else setError(t('failedToDeleteTestPlan'));
       setDeleteTarget(null);
@@ -541,56 +655,109 @@ export function TestPlans() {
   };
 
   useEffect(() => {
-    if (!createFromQuery || deepLinkCreateHandled.current || !numericProjectId || isLoading) return;
-    if (fromMilestoneIdParam && milestones.length === 0) return;
+    if (!createFromQuery) {
+      deepLinkCreateHandled.current = false;
+      return;
+    }
+    if (deepLinkCreateHandled.current || !numericProjectId || isLoading) return;
+    // Wait until milestones have settled (an empty-but-loaded list is final);
+    // keying on length would block the dialog forever for milestone-less projects.
+    if (fromMilestoneIdParam && milestonesQuery.isLoading) return;
+    if (isPermissionsLoading) return;
     deepLinkCreateHandled.current = true;
-    openCreateDialog();
+    if (!canWrite) {
+      setError(t('permissionDeniedCreateTestPlans'));
+    } else {
+      openCreateDialog();
+    }
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       next.delete('create');
       return next;
     }, { replace: true });
-  }, [createFromQuery, fromMilestoneIdParam, isLoading, milestones.length, numericProjectId, setSearchParams]);
+  }, [createFromQuery, fromMilestoneIdParam, isLoading, milestonesQuery.isLoading, isPermissionsLoading, canWrite, numericProjectId, setSearchParams, t]);
 
   // Deep-link edit: ?edit=<id> opens the editor for that plan once data has loaded
   // (used by the "Edit" action on the test plan detail page). The plan may be
   // outside the current filter/page, so fall back to fetching it by id.
   useEffect(() => {
-    if (!editIdFromQuery || deepLinkEditHandled.current || isLoading || !numericProjectId) return;
-    deepLinkEditHandled.current = true;
+    if (!editIdFromQuery) {
+      deepLinkEditHandled.current = null;
+      return;
+    }
+    if (!numericProjectId || isLoading || isPermissionsLoading) return;
+    if (deepLinkEditHandled.current === editIdFromQuery) return;
+    deepLinkEditHandled.current = editIdFromQuery;
+    const clearEditParam = () =>
+      setSearchParams((previous) => {
+        const next = new URLSearchParams(previous);
+        next.delete('edit');
+        return next;
+      }, { replace: true });
+    if (!canWrite) {
+      setError(t('permissionDeniedUpdateTestPlans'));
+      clearEditParam();
+      return;
+    }
     const inList = testPlans.find((p) => String(p.id) === editIdFromQuery);
     if (inList) {
       openEdit(inList);
+      clearEditParam();
       return;
     }
     const id = Number(editIdFromQuery);
-    if (!Number.isInteger(id) || id <= 0) return;
+    if (!Number.isInteger(id) || id <= 0) {
+      clearEditParam();
+      return;
+    }
     testPlansAPI
       .getById(id)
       .then((plan) => {
         if (plan && plan.project_id === numericProjectId) openEdit(plan as TestPlan);
       })
       .catch(() => {
-        /* invalid/forbidden edit id — leave the list as-is */
+        setError(t('failedToLoadTestPlans'));
+      })
+      .finally(() => {
+        clearEditParam();
       });
-  }, [editIdFromQuery, isLoading, testPlans, numericProjectId]);
+  }, [editIdFromQuery, isLoading, testPlans, numericProjectId, isPermissionsLoading, canWrite, setSearchParams, t]);
 
   const openEdit = (plan: TestPlan) => {
     setSelectedPlan(plan);
     setReqSearch('');
     reqTouched.current = false;
+    editSessionRef.current += 1;
+    const session = editSessionRef.current;
+    // Never show the previous plan's requirements as this plan's selection.
+    setSelectedReqIds([]);
+    setInitialReqIds([]);
 
-    // Seed the requirement selection from the plan's currently-linked requirements.
-    testPlansAPI
-      .getRequirements(plan.id, { linked: true, limit: 500 })
-      .then((data) => {
-        if (reqTouched.current) return;
-        const ids = Array.isArray(data?.items) ? data.items.map((r: any) => r.id) : [];
+    // Seed the requirement selection from the plan's currently-linked
+    // requirements, paging past the 500-per-page backend cap. The session
+    // guard drops late responses for a plan that is no longer being edited.
+    const loadLinkedReqIds = async (): Promise<number[]> => {
+      const PAGE = 500;
+      const ids: number[] = [];
+      let skip = 0;
+      for (let page = 0; page < 40; page += 1) {
+        const data = await testPlansAPI.getRequirements(plan.id, { linked: true, skip, limit: PAGE });
+        const items = Array.isArray(data?.items) ? data.items : [];
+        ids.push(...items.map((r: any) => r.id));
+        const total = typeof data?.total === 'number' ? data.total : ids.length;
+        if (items.length < PAGE || ids.length >= total) break;
+        skip += PAGE;
+      }
+      return ids;
+    };
+    loadLinkedReqIds()
+      .then((ids) => {
+        if (session !== editSessionRef.current || reqTouched.current) return;
         setSelectedReqIds(ids);
         setInitialReqIds(ids);
       })
       .catch(() => {
-        if (reqTouched.current) return;
+        if (session !== editSessionRef.current || reqTouched.current) return;
         setSelectedReqIds([]);
         setInitialReqIds([]);
       });
@@ -620,6 +787,7 @@ export function TestPlans() {
   };
 
   const closeCreateDialog = (force = false) => {
+    if (!force && isSubmitting) return;
     if (!force && isDirty) {
       setShowUnsavedDialog('create');
       return;
@@ -629,6 +797,7 @@ export function TestPlans() {
   };
 
   const closeEditDialog = (force = false) => {
+    if (!force && isSubmitting) return;
     if (!force && isDirty) {
       setShowUnsavedDialog('edit');
       return;
@@ -647,10 +816,10 @@ export function TestPlans() {
   };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (event.ctrlKey && event.key === 'Enter') {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (isEditOpen) handleUpdate();
-      else if (isCreateOpen) handleCreate();
+      if (isEditOpen) void handleUpdate();
+      else if (isCreateOpen) void handleCreate();
     }
   };
 
@@ -672,6 +841,14 @@ export function TestPlans() {
     setValidationErrors((prev) => (prev.milestoneId ? { ...prev, milestoneId: undefined } : prev));
   };
 
+  const toggleSelectPage = () => {
+    const pageIds = paginated.map((plan) => plan.id);
+    const allSelected = pageIds.every((id) => selectedPlanIds.includes(id));
+    setSelectedPlanIds((current) =>
+      allSelected ? current.filter((id) => !pageIds.includes(id)) : Array.from(new Set([...current, ...pageIds])),
+    );
+  };
+
   const togglePlanSelection = (planId: number) => {
     setSelectedPlanIds((current) =>
       current.includes(planId) ? current.filter((id) => id !== planId) : [...current, planId],
@@ -680,11 +857,12 @@ export function TestPlans() {
 
   const clearSelection = () => {
     setSelectedPlanIds([]);
-    setBulkMilestoneId('none');
+    setBulkMilestoneId('');
   };
 
   const handleBulkMove = async () => {
-    if (selectedPlanIds.length === 0 || !canWrite) return;
+    if (selectedPlanIds.length === 0 || !canWrite || submitLockRef.current || bulkMilestoneId === '') return;
+    submitLockRef.current = true;
     setIsSubmitting(true);
     setError(null);
     try {
@@ -697,7 +875,7 @@ export function TestPlans() {
       const succeeded = results.filter((r) => r.status === 'fulfilled').length;
       const failed = results.length - succeeded;
       if (succeeded > 0) {
-        showSuccess(t('testPlansMovedSuccessfully', { count: succeeded }));
+        if (failed === 0) showSuccess(t('testPlansMovedSuccessfully', { count: succeeded }));
         setSelectedPlanIds((current) =>
           current.filter((_, idx) => results[idx]?.status !== 'fulfilled'),
         );
@@ -706,12 +884,18 @@ export function TestPlans() {
       }
       if (failed > 0) {
         const firstError = results.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
-        setError(extractApiError(firstError?.reason) || t('failedToUpdateTestPlan'));
+        const reason = extractApiError(firstError?.reason);
+        setError(
+          succeeded > 0
+            ? t('testPlansMovedPartially', { succeeded, total: results.length })
+            : reason || t('failedToUpdateTestPlan'),
+        );
       }
     } catch (err: any) {
       const apiMsg = extractApiError(err);
       setError(apiMsg || t('failedToUpdateTestPlan'));
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -782,14 +966,21 @@ export function TestPlans() {
         form.endDate &&
         form.endDate > toDateInputValue(linkedMilestone.target_date),
     );
+    const filteredReqOptions = reqOptions.filter((r) => {
+      const q = reqSearch.trim().toLowerCase();
+      if (!q) return true;
+      const title = (r.title ?? '').toLowerCase();
+      const reqId = (r.requirement_id ?? '').toLowerCase();
+      return title.includes(q) || reqId.includes(q);
+    });
     return (
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as typeof activeTab)} onKeyDown={handleKeyDown}>
-        <TabsList className="grid w-full grid-cols-5">
-          <TabsTrigger value="overview">{t('testPlanTabOverview')}</TabsTrigger>
-          <TabsTrigger value="scope">{t('testPlanTabScope')}</TabsTrigger>
-          <TabsTrigger value="requirements">{t('testPlanTabRequirements')}</TabsTrigger>
-          <TabsTrigger value="schedule">{t('testPlanTabSchedule')}</TabsTrigger>
-          <TabsTrigger value="criteria">{t('testPlanTabCriteria')}</TabsTrigger>
+        <TabsList className="flex w-full overflow-x-auto">
+          <TabsTrigger value="overview" className="flex-1 px-2 text-xs sm:px-3 sm:text-sm">{t('testPlanTabOverview')}</TabsTrigger>
+          <TabsTrigger value="scope" className="flex-1 px-2 text-xs sm:px-3 sm:text-sm">{t('testPlanTabScope')}</TabsTrigger>
+          <TabsTrigger value="requirements" className="flex-1 px-2 text-xs sm:px-3 sm:text-sm">{t('testPlanTabRequirements')}</TabsTrigger>
+          <TabsTrigger value="schedule" className="flex-1 px-2 text-xs sm:px-3 sm:text-sm">{t('testPlanTabSchedule')}</TabsTrigger>
+          <TabsTrigger value="criteria" className="flex-1 px-2 text-xs sm:px-3 sm:text-sm">{t('testPlanTabCriteria')}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="space-y-4 pt-4">
@@ -801,6 +992,13 @@ export function TestPlans() {
               id="fp-title"
               ref={!isEdit ? titleInputRef : undefined}
               value={form.title}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (isEdit) void handleUpdate();
+                  else void handleCreate();
+                }
+              }}
               onChange={(e) => setField('title', e.target.value)}
               className={validationErrors.title ? 'border-red-400 focus-visible:ring-red-300' : ''}
               placeholder={t('enterTestPlanName')}
@@ -816,9 +1014,20 @@ export function TestPlans() {
           <div className={`grid gap-4 ${isEdit ? 'sm:grid-cols-2' : 'sm:grid-cols-1'}`}>
             {isEdit && (
               <div className="space-y-1.5">
-                <Label>{t('testPlanStatusLabel')}</Label>
-                <Select value={form.status} onValueChange={(v) => setField('status', v as TestPlanStatus)}>
-                  <SelectTrigger>
+                <Label htmlFor="fp-status">{t('testPlanStatusLabel')}</Label>
+                <Select
+                  value={form.status}
+                  onValueChange={(v) => {
+                    const status = v as TestPlanStatus;
+                    setField('status', status);
+                    if ((status === 'completed' || status === 'passed') && !form.actualEndDate) {
+                      const now = new Date();
+                      const pad = (n: number) => String(n).padStart(2, '0');
+                      setField('actualEndDate', `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
+                    }
+                  }}
+                >
+                  <SelectTrigger id="fp-status">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -832,7 +1041,7 @@ export function TestPlans() {
               </div>
             )}
             <div className="space-y-1.5">
-              <Label>
+              <Label htmlFor="fp-milestone">
                 {t('linkedMilestone')}
               </Label>
               <Select
@@ -840,12 +1049,17 @@ export function TestPlans() {
                 onValueChange={setMilestoneField}
               >
                 <SelectTrigger
+                  id="fp-milestone"
+                  disabled={milestonesQuery.isLoading}
                   className={validationErrors.milestoneId ? 'border-red-400 focus-visible:ring-red-300' : ''}
                 >
                   <SelectValue placeholder={t('noMilestone')} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{t('noMilestone')}</SelectItem>
+                  {form.milestoneId && !milestones.some((m) => String(m.id) === form.milestoneId) && (
+                    <SelectItem value={form.milestoneId}>#{form.milestoneId}</SelectItem>
+                  )}
                   {milestones.map((m) => (
                     <SelectItem key={m.id} value={String(m.id)}>
                       {m.title}
@@ -856,18 +1070,29 @@ export function TestPlans() {
               {validationErrors.milestoneId && (
                 <p className="text-xs text-red-500">{validationErrors.milestoneId}</p>
               )}
+              {milestonesQuery.isError && (
+                <p className="flex items-center gap-2 text-xs text-red-500">
+                  {t('failedToLoadMilestones')}
+                  <button type="button" className="underline" onClick={() => void milestonesQuery.refetch()}>
+                    {t('retry')}
+                  </button>
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
-              <Label>{t('assigneeLabel')}</Label>
+              <Label htmlFor="fp-assignee">{t('assigneeLabel')}</Label>
               <Select
                 value={form.assigneeId || 'none'}
                 onValueChange={(value) => setField('assigneeId', value === 'none' ? '' : value)}
               >
-                <SelectTrigger>
+                <SelectTrigger id="fp-assignee">
                   <SelectValue placeholder={t('unassigned')} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{t('unassigned')}</SelectItem>
+                  {form.assigneeId && !members.some((m) => String(m.user_id) === form.assigneeId) && (
+                    <SelectItem value={form.assigneeId}>#{form.assigneeId}</SelectItem>
+                  )}
                   {members.map((m) => (
                     <SelectItem key={m.user_id} value={String(m.user_id)}>
                       {m.full_name || m.username}
@@ -888,7 +1113,7 @@ export function TestPlans() {
               rows={3}
               maxLength={1000}
             />
-            <p className="text-right text-xs text-muted-foreground">{form.description.length}/1000</p>
+            <p className="text-end text-xs text-muted-foreground">{form.description.length}/1000</p>
           </div>
         </TabsContent>
 
@@ -903,6 +1128,7 @@ export function TestPlans() {
               rows={3}
               maxLength={2000}
             />
+              <p className="text-end text-xs text-muted-foreground">{form.objectives.length}/2000</p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -918,6 +1144,7 @@ export function TestPlans() {
                 rows={4}
                 maxLength={2000}
               />
+              <p className="text-end text-xs text-muted-foreground">{form.scopeIn.length}/2000</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="fp-scopeout" className="flex items-center gap-1.5">
@@ -932,6 +1159,7 @@ export function TestPlans() {
                 rows={4}
                 maxLength={2000}
               />
+              <p className="text-end text-xs text-muted-foreground">{form.scopeOut.length}/2000</p>
             </div>
           </div>
         </TabsContent>
@@ -945,6 +1173,7 @@ export function TestPlans() {
             <Search className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground ${isRTL ? 'right-3' : 'left-3'}`} />
             <Input
               value={reqSearch}
+              aria-label={t('searchRequirements')}
               placeholder={t('searchRequirements')}
               className={isRTL ? 'pr-9' : 'pl-9'}
               onChange={(e) => setReqSearch(e.target.value)}
@@ -953,33 +1182,34 @@ export function TestPlans() {
           <div className="max-h-[40vh] space-y-1.5 overflow-y-auto rounded-lg border p-2">
             {reqOptionsLoading ? (
               <div className="flex min-h-24 items-center justify-center text-sm text-muted-foreground">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="me-2 h-4 w-4 animate-spin" />
                 {t('loading')}
+              </div>
+            ) : reqOptionsQuery.isError ? (
+              <div className="flex min-h-24 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+                <p className="text-red-500">{t('failedToLoadRequirements')}</p>
+                <Button type="button" size="sm" variant="outline" onClick={() => void reqOptionsQuery.refetch()}>
+                  {t('retry')}
+                </Button>
               </div>
             ) : reqOptions.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">{t('noRequirementsLinked')}</p>
+            ) : filteredReqOptions.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">{t('noMatchingRequirements')}</p>
             ) : (
-              reqOptions
-                .filter((r) => {
-                  const q = reqSearch.trim().toLowerCase();
-                  if (!q) return true;
-                  const title = (r.title ?? '').toLowerCase();
-                  const reqId = (r.requirement_id ?? '').toLowerCase();
-                  return title.includes(q) || reqId.includes(q);
-                })
-                .map((r) => (
-                  <label
-                    key={r.id}
-                    className="flex cursor-pointer items-center gap-3 rounded-md p-2 text-sm hover:bg-muted/60"
-                  >
-                    <Checkbox checked={selectedReqIds.includes(r.id)} onCheckedChange={() => toggleReqOption(r.id)} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium">{r.title}</p>
-                      <p className="text-xs text-muted-foreground">{r.requirement_id}</p>
-                    </div>
-                    {r.status && <Badge variant="outline" className="shrink-0">{r.status}</Badge>}
-                  </label>
-                ))
+              filteredReqOptions.map((r) => (
+                <label
+                  key={r.id}
+                  className="flex cursor-pointer items-center gap-3 rounded-md p-2 text-sm hover:bg-muted/60"
+                >
+                  <Checkbox checked={selectedReqIds.includes(r.id)} onCheckedChange={() => toggleReqOption(r.id)} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium" title={r.title}>{r.title}</p>
+                    <p className="text-xs text-muted-foreground">{r.requirement_id}</p>
+                  </div>
+                  {r.status && <Badge variant="outline" className="shrink-0">{r.status}</Badge>}
+                </label>
+              ))
             )}
           </div>
         </TabsContent>
@@ -1010,7 +1240,7 @@ export function TestPlans() {
             </div>
           </div>
           {milestoneOverrun && (
-            <Alert variant="destructive" className="border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+            <Alert role="status" aria-live="polite" className="border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4" />
               <AlertDescription>{t('planEndExceedsMilestone')}</AlertDescription>
             </Alert>
@@ -1049,6 +1279,7 @@ export function TestPlans() {
               rows={4}
               maxLength={2000}
             />
+              <p className="text-end text-xs text-muted-foreground">{form.environment.length}/2000</p>
           </div>
         </TabsContent>
 
@@ -1064,6 +1295,7 @@ export function TestPlans() {
                 rows={4}
                 maxLength={2000}
               />
+              <p className="text-end text-xs text-muted-foreground">{form.entryCriteria.length}/2000</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="fp-exit">{t('exitCriteria')}</Label>
@@ -1075,6 +1307,7 @@ export function TestPlans() {
                 rows={4}
                 maxLength={2000}
               />
+              <p className="text-end text-xs text-muted-foreground">{form.exitCriteria.length}/2000</p>
             </div>
           </div>
           <div className="space-y-1.5">
@@ -1090,64 +1323,30 @@ export function TestPlans() {
               rows={4}
               maxLength={2000}
             />
+              <p className="text-end text-xs text-muted-foreground">{form.risks.length}/2000</p>
           </div>
         </TabsContent>
       </Tabs>
     );
   };
 
-  const PageNumbers = () => {
-    const pages: number[] = [];
-    const delta = 2;
-    for (let i = Math.max(1, safeCurrentPage - delta); i <= Math.min(totalPages, safeCurrentPage + delta); i++) {
-      pages.push(i);
-    }
-    return (
-      <div className="flex items-center gap-1">
-        {safeCurrentPage - delta > 1 && (
-          <>
-            <Button variant="outline" size="sm" className="h-8 w-8 p-0" onClick={() => setCurrentPage(1)}>
-              1
-            </Button>
-            {safeCurrentPage - delta > 2 && <span className="px-1 text-muted-foreground">…</span>}
-          </>
-        )}
-        {pages.map((p) => (
-          <Button
-            key={p}
-            variant={p === safeCurrentPage ? 'default' : 'outline'}
-            size="sm"
-            className="h-8 w-8 p-0"
-            onClick={() => setCurrentPage(p)}
-          >
-            {p}
-          </Button>
-        ))}
-        {safeCurrentPage + delta < totalPages && (
-          <>
-            {safeCurrentPage + delta < totalPages - 1 && <span className="px-1 text-muted-foreground">…</span>}
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 w-8 p-0"
-              onClick={() => setCurrentPage(totalPages)}
-            >
-              {totalPages}
-            </Button>
-          </>
-        )}
-      </div>
-    );
-  };
+  const dialogErrorAlert = error ? (
+    <Alert variant="destructive">
+      <AlertCircle className="h-4 w-4" />
+      <AlertDescription>{error}</AlertDescription>
+    </Alert>
+  ) : null;
+
+  const pageNumbersProps = { safeCurrentPage, totalPages, onPageChange: setCurrentPage };
 
   return (
     <div className="space-y-6" dir={isRTL ? 'rtl' : 'ltr'}>
       {fromMilestone && (
         <button
-          onClick={() => navigate(`/projects/${projectId}/milestones`)}
+          onClick={() => navigate(`/projects/${projectId}/milestones/${fromMilestone.project_seq ?? fromMilestone.id}`)}
           className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
           <Flag className="h-3.5 w-3.5 text-indigo-500" />
           <span>
             {t('backToMilestone')}: <span className="font-medium text-foreground">{fromMilestone.title}</span>
@@ -1160,39 +1359,42 @@ export function TestPlans() {
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,hsl(var(--primary)/0.10),transparent_30%),radial-gradient(circle_at_bottom_left,hsl(var(--accent)/0.15),transparent_32%)]" />
         <div className="relative flex flex-col gap-6 p-6 sm:p-8 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-3xl space-y-3">
-            <Badge className="w-fit border border-primary/30 bg-primary/10 px-3 py-1 text-primary hover:bg-primary/15">
-              <ClipboardList className="mr-2 h-3.5 w-3.5" />
-              {t('testPlansTitle')}
-            </Badge>
             <div>
               <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{t('testPlansTitle')}</h1>
               <p className="mt-2 text-sm text-muted-foreground sm:text-base">{t('testPlansDescription')}</p>
             </div>
           </div>
           <Dialog open={isCreateOpen} onOpenChange={(open) => (open ? openCreateDialog() : closeCreateDialog())}>
-            {canWrite && (
+            {(canWrite || isPermissionsLoading) && (
               <DialogTrigger asChild>
-                <Button disabled={!numericProjectId} className="shrink-0">
-                  <Plus className="mr-2 h-4 w-4" />
+                <Button disabled={!numericProjectId || isPermissionsLoading} className="shrink-0">
+                  <Plus className="me-2 h-4 w-4" />
                   {t('createTestPlan')}
                 </Button>
               </DialogTrigger>
             )}
-            <DialogContent isRTL={isRTL} className="max-h-[88vh] overflow-y-auto sm:max-w-[760px]">
+            <DialogContent isRTL={isRTL} onKeyDown={handleKeyDown} className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-[760px]">
               <DialogHeader>
                 <DialogTitle>{t('createNewTestPlan')}</DialogTitle>
                 <DialogDescription>{t('createTestPlanDescription')}</DialogDescription>
               </DialogHeader>
-              {renderPlanForm('create')}
-              <DialogFooter className="gap-2 pt-2">
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {dialogErrorAlert}
+                {renderPlanForm('create')}
+              </div>
+              <DialogFooter className="shrink-0 gap-2 pt-2">
                 <span className="me-auto text-xs text-muted-foreground">{t('ctrlEnterToSubmit')}</span>
                 <Button variant="outline" onClick={() => closeCreateDialog()} disabled={isSubmitting}>
                   {t('cancel')}
                 </Button>
-                <Button onClick={handleCreate} disabled={!form.title.trim() || isSubmitting}>
+                <Button
+                  onClick={handleCreate}
+                  disabled={!form.title.trim() || isSubmitting}
+                  title={form.title.trim() ? undefined : t('testPlanNameRequired')}
+                >
                   {isSubmitting ? (
                     <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      <Loader2 className="me-2 h-4 w-4 animate-spin" />
                       {t('creating')}
                     </>
                   ) : (
@@ -1210,17 +1412,36 @@ export function TestPlans() {
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>{error}</AlertDescription>
+          <button
+            type="button"
+            aria-label={t('close')}
+            onClick={() => setError(null)}
+            className="absolute end-3 top-3 text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </Alert>
       )}
       {successMessage && (
-        <Alert className="border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
+        <Alert role="status" aria-live="polite" className="border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
           <CheckCircle2 className="h-4 w-4" />
           <AlertDescription>{successMessage}</AlertDescription>
+          <button
+            type="button"
+            aria-label={t('close')}
+            onClick={() => {
+              if (successTimerRef.current !== null) window.clearTimeout(successTimerRef.current);
+              setSuccessMessage(null);
+            }}
+            className="absolute end-3 top-3 text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </Alert>
       )}
 
       {/* Stats */}
-      {!isLoading && testPlans.length > 0 && (
+      {!isLoading && testPlans.length > 0 && !hasActiveFilters && (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[
             {
@@ -1259,6 +1480,18 @@ export function TestPlans() {
               icon: <ShieldAlert className="h-4 w-4" />,
               color: 'text-orange-600 bg-orange-50 dark:bg-orange-950/30 dark:text-orange-300 border-orange-200 dark:border-orange-800',
             },
+            {
+              label: t('testRunStatusPassed'),
+              value: stats.passed,
+              icon: <CheckCircle2 className="h-4 w-4" />,
+              color: 'text-green-600 bg-green-50 dark:bg-green-950/30 dark:text-green-300 border-green-200 dark:border-green-800',
+            },
+            {
+              label: t('testRunStatusSkipped'),
+              value: stats.skipped,
+              icon: <Ban className="h-4 w-4" />,
+              color: 'text-yellow-600 bg-yellow-50 dark:bg-yellow-950/30 dark:text-yellow-300 border-yellow-200 dark:border-yellow-800',
+            },
           ].map(({ label, value, icon, color }) => (
             <div key={label} className={`flex items-center gap-3 rounded-2xl border px-4 py-3 ${color}`}>
               <div className="rounded-xl bg-white/70 p-2 dark:bg-slate-900/40">{icon}</div>
@@ -1281,6 +1514,8 @@ export function TestPlans() {
               />
               <Input
                 placeholder={t('searchTestPlans')}
+                aria-label={t('searchTestPlans')}
+                maxLength={255}
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
@@ -1291,10 +1526,11 @@ export function TestPlans() {
               {searchQuery && (
                 <button
                   type="button"
-                  aria-label={t('clearFilters')}
+                  aria-label={t('clearSearch')}
                   className={`absolute top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground ${isRTL ? 'left-2' : 'right-2'}`}
                   onClick={() => {
                     setSearchQuery('');
+                    setDebouncedSearchQuery('');
                     setCurrentPage(1);
                   }}
                 >
@@ -1310,7 +1546,7 @@ export function TestPlans() {
                 setCurrentPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('allStatuses')}>
                 <SelectValue placeholder={t('allStatuses')} />
               </SelectTrigger>
               <SelectContent>
@@ -1330,7 +1566,7 @@ export function TestPlans() {
                 setCurrentPage(1);
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label={t('allMilestones')}>
                 <SelectValue placeholder={t('allMilestones')} />
               </SelectTrigger>
               <SelectContent>
@@ -1362,6 +1598,7 @@ export function TestPlans() {
                 <SelectItem value="title:asc">{t('sortByName')} A→Z</SelectItem>
                 <SelectItem value="title:desc">{t('sortByName')} Z→A</SelectItem>
                 <SelectItem value="status:asc">{t('sortByStatusLabel')} ↑</SelectItem>
+                <SelectItem value="status:desc">{t('sortByStatusLabel')} ↓</SelectItem>
                 <SelectItem value="target_start_date:asc">{t('sortByStartDate')} ↑</SelectItem>
                 <SelectItem value="target_start_date:desc">{t('sortByStartDate')} ↓</SelectItem>
               </SelectContent>
@@ -1371,6 +1608,10 @@ export function TestPlans() {
               <Button variant="ghost" size="sm" onClick={clearFilters} className="gap-1 text-muted-foreground">
                 <X className="h-3.5 w-3.5" /> {t('clearFilters')}
               </Button>
+            ) : testPlansQuery.isFetching && !isLoading ? (
+              <span className="flex items-center gap-1 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" /> {t('loading')}
+              </span>
             ) : (
               <span />
             )}
@@ -1399,8 +1640,8 @@ export function TestPlans() {
                   ))}
                 </SelectContent>
               </Select>
-              <Button size="sm" onClick={handleBulkMove} disabled={isSubmitting}>
-                {isSubmitting && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              <Button size="sm" onClick={handleBulkMove} disabled={isSubmitting || bulkMilestoneId === ''}>
+                {isSubmitting && <Loader2 className="me-1.5 h-3.5 w-3.5 animate-spin" />}
                 {t('moveToMilestone')}
               </Button>
               <Button size="sm" variant="ghost" onClick={clearSelection}>
@@ -1414,8 +1655,21 @@ export function TestPlans() {
       {isLoading ? (
         <Card>
           <CardContent className="flex min-h-72 items-center justify-center text-muted-foreground">
-            <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+            <Loader2 className="me-2 h-5 w-5 animate-spin" />
             {t('loadingTestPlans')}
+          </CardContent>
+        </Card>
+      ) : testPlansQuery.isError ? (
+        <Card className="border-dashed">
+          <CardContent className="flex min-h-72 flex-col items-center justify-center gap-3 text-center">
+            <AlertCircle className="h-12 w-12 text-muted-foreground/40" />
+            <div>
+              <h2 className="text-lg font-semibold">{t('failedToLoadTestPlans')}</h2>
+              <p className="mt-1 max-w-md text-sm text-muted-foreground">{t('tryAdjustingSearchTerms')}</p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void testPlansQuery.refetch()}>
+              {t('retry')}
+            </Button>
           </CardContent>
         </Card>
       ) : paginated.length === 0 ? (
@@ -1432,12 +1686,12 @@ export function TestPlans() {
             </div>
             {hasActiveFilters ? (
               <Button variant="outline" size="sm" onClick={clearFilters}>
-                <X className="mr-1.5 h-3.5 w-3.5" />
+                <X className="me-1.5 h-3.5 w-3.5" />
                 {t('clearFilters')}
               </Button>
             ) : canWrite ? (
               <Button onClick={openCreateDialog} disabled={!numericProjectId}>
-                <Plus className="mr-2 h-4 w-4" />
+                <Plus className="me-2 h-4 w-4" />
                 {t('createTestPlan')}
               </Button>
             ) : null}
@@ -1445,8 +1699,28 @@ export function TestPlans() {
         </Card>
       ) : (
         <div className="space-y-3">
+          {canWrite && paginated.length > 0 && (
+            <div className="flex items-center gap-2 px-1">
+              <Checkbox
+                checked={
+                  paginated.every((plan) => selectedPlanIds.includes(plan.id))
+                    ? true
+                    : paginated.some((plan) => selectedPlanIds.includes(plan.id))
+                      ? 'indeterminate'
+                      : false
+                }
+                onCheckedChange={toggleSelectPage}
+                aria-label={t('selectAll')}
+              />
+              <span className="text-sm text-muted-foreground">{t('selectAll')}</span>
+              {selectedPlanIds.length > 0 && (
+                <span className="text-sm font-medium">{t('selectedTestPlansCount', { count: selectedPlanIds.length })}</span>
+              )}
+            </div>
+          )}
           {paginated.map((plan) => {
             const statusCfg = getStatusConfig(plan.status);
+            const execMeta = plan.execution_status ? (EXECUTION_META[plan.execution_status] ?? EXECUTION_META.not_started) : null;
             return (
               <Card
                 key={plan.id}
@@ -1459,20 +1733,20 @@ export function TestPlans() {
                     <Checkbox
                       checked={selectedPlanIds.includes(plan.id)}
                       onCheckedChange={() => togglePlanSelection(plan.id)}
-                      aria-label={t('selectTestPlan')}
+                      aria-label={`${t('selectTestPlan')}: ${plan.title}`}
                       className="mt-1 shrink-0"
                     />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="mb-2 flex flex-wrap items-center gap-2">
-                        {plan.execution_status && (
+                        {plan.execution_status && plan.test_run_count > 0 && (
                           <Badge
                             variant="outline"
-                            className={`flex items-center gap-1 px-2 py-0.5 text-xs ${EXECUTION_META[plan.execution_status].className}`}
+                            className={`flex items-center gap-1 px-2 py-0.5 text-xs ${execMeta?.className ?? ''}`}
                             title={t('derivedFromRuns')}
                           >
-                            <span className={`h-1.5 w-1.5 rounded-full ${EXECUTION_META[plan.execution_status].dot}`} />
-                            {t(EXECUTION_META[plan.execution_status].labelKey as any)}
+                            <span className={`h-1.5 w-1.5 rounded-full ${execMeta?.dot ?? ''}`} />
+                            {t((execMeta?.labelKey ?? 'execStatusNotStarted') as any)}
                           </Badge>
                         )}
                         <Badge
@@ -1497,13 +1771,29 @@ export function TestPlans() {
                             {t('testRunCount').replace('{count}', String(plan.test_run_count))}
                           </span>
                         )}
+                        {plan.test_run_count > 0 && typeof plan.execution_progress === 'number' && (
+                          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                            {t('executionProgress')}: {plan.execution_progress}%
+                          </span>
+                        )}
+                        {plan.test_run_count > 0 && (plan.result_count ?? 0) > 0 && typeof plan.pass_rate === 'number' && (
+                          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                            {t('passRate')}: {plan.pass_rate}%
+                          </span>
+                        )}
                       </div>
-                      <h3
-                        className="truncate text-base font-semibold leading-tight cursor-pointer hover:underline"
-                        onClick={() => navigate(`/projects/${projectId}/test-plans/${plan.project_seq ?? plan.id}`)}
-                        title={t('openTestPlan')}
-                      >
-                        {plan.title}
+                      <h3 className="truncate text-base font-semibold leading-tight">
+                        <a
+                          href={`/projects/${projectId}/test-plans/${plan.project_seq ?? plan.id}`}
+                          className="rounded-xs hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigate(`/projects/${projectId}/test-plans/${plan.project_seq ?? plan.id}`);
+                          }}
+                          title={plan.title}
+                        >
+                          {plan.title}
+                        </a>
                       </h3>
                       {plan.description && (
                         <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{plan.description}</p>
@@ -1518,9 +1808,15 @@ export function TestPlans() {
                     <span className="flex items-center gap-1.5">
                       <Calendar className="h-3.5 w-3.5" />
                       {formatDate(plan.target_start_date, t('notSet'))}
-                      <span aria-hidden="true">→</span>
+                      <span aria-hidden="true" className="inline-block rtl:-scale-x-100">→</span>
                       {formatDate(plan.target_end_date, t('notSet'))}
                     </span>
+                    {plan.actual_start_date && (
+                      <span className="flex items-center gap-1.5">
+                        <Target className="h-3.5 w-3.5" />
+                        {t('actualStartDate')}: {formatDate(plan.actual_start_date, t('notSet'))}
+                      </span>
+                    )}
                     {plan.actual_end_date && (
                       <span className="flex items-center gap-1.5">
                         <Target className="h-3.5 w-3.5" />
@@ -1572,16 +1868,17 @@ export function TestPlans() {
                       onClick={() => navigate(`/projects/${projectId}/test-runs?plan_id=${plan.id}${plan.milestone_id ? `&milestone_id=${plan.milestone_id}` : ''}${plan.test_run_count === 0 ? '&create=1' : ''}&source=test-plan`)}
                     >
                       {plan.test_run_count === 0 ? (
-                        <CirclePlus className="mr-1.5 h-3.5 w-3.5" />
+                        <CirclePlus className="me-1.5 h-3.5 w-3.5" />
                       ) : (
-                        <Play className="mr-1.5 h-3.5 w-3.5" />
+                        <Play className="me-1.5 h-3.5 w-3.5" />
                       )}
                       {plan.test_run_count === 0 ? t('startNewRun') : t('viewTestRuns')}
                     </Button>
                     <Button variant="outline" size="sm" onClick={() => navigate(`/projects/${projectId}/test-plans/${plan.project_seq ?? plan.id}`)}>
-                      <Eye className="mr-1.5 h-3.5 w-3.5" />
+                      <Eye className="me-1.5 h-3.5 w-3.5" />
                       {t('openTestPlan')}
                     </Button>
+                    {(canWrite || canManageProject) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="outline" size="sm" aria-label={t('moreActions')} disabled={isDeleting === plan.id}>
@@ -1595,7 +1892,7 @@ export function TestPlans() {
                       <DropdownMenuContent align="end">
                         {canWrite && (
                         <DropdownMenuItem onClick={() => openEdit(plan)}>
-                          <Edit className="mr-2 h-3.5 w-3.5" />
+                          <Edit className="me-2 h-3.5 w-3.5" />
                           {t('edit')}
                         </DropdownMenuItem>
                         )}
@@ -1605,12 +1902,13 @@ export function TestPlans() {
                           className="text-destructive focus:text-destructive"
                           onClick={() => setDeleteTarget(plan)}
                         >
-                          <Trash2 className="mr-2 h-3.5 w-3.5" />
+                          <Trash2 className="me-2 h-3.5 w-3.5" />
                           {t('delete')}
                         </DropdownMenuItem>
                         </>)}
                       </DropdownMenuContent>
                     </DropdownMenu>
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -1621,7 +1919,7 @@ export function TestPlans() {
 
       {!isLoading && totalPages > 1 && (
         <Card>
-          <CardContent className="flex items-center justify-between p-3">
+          <CardContent className="flex flex-wrap items-center justify-between gap-2 p-3">
             <p className="text-sm text-muted-foreground">
               {t('showing', {
                 start: startIndex + 1,
@@ -1633,23 +1931,23 @@ export function TestPlans() {
               <Button
                 variant="outline"
                 size="sm"
-                className="h-8 w-8 p-0"
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="h-10 w-10 p-0"
+                onClick={() => setCurrentPage(Math.max(1, safeCurrentPage - 1))}
                 disabled={safeCurrentPage === 1}
-                aria-label="Previous page"
+                aria-label={t('previousPage')}
               >
-                <ChevronLeft className="h-4 w-4" />
+                <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
               </Button>
-              <PageNumbers />
+              <PageNumbers {...pageNumbersProps} />
               <Button
                 variant="outline"
                 size="sm"
-                className="h-8 w-8 p-0"
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="h-10 w-10 p-0"
+                onClick={() => setCurrentPage(Math.min(totalPages, safeCurrentPage + 1))}
                 disabled={safeCurrentPage === totalPages}
-                aria-label="Next page"
+                aria-label={t('nextPage')}
               >
-                <ChevronRight className="h-4 w-4" />
+                <ChevronRight className="h-4 w-4 rtl:rotate-180" />
               </Button>
             </div>
           </CardContent>
@@ -1658,13 +1956,16 @@ export function TestPlans() {
 
       {/* Edit dialog */}
       <Dialog open={isEditOpen} onOpenChange={(open) => (open ? null : closeEditDialog())}>
-        <DialogContent isRTL={isRTL} className="max-h-[88vh] overflow-y-auto sm:max-w-[760px]">
+        <DialogContent isRTL={isRTL} onKeyDown={handleKeyDown} className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-[760px]">
           <DialogHeader>
             <DialogTitle>{t('editTestPlan')}</DialogTitle>
             <DialogDescription>{t('editTestPlanDescription')}</DialogDescription>
           </DialogHeader>
-          {renderPlanForm('edit')}
-          <DialogFooter className="gap-2 pt-2">
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {dialogErrorAlert}
+            {renderPlanForm('edit')}
+          </div>
+          <DialogFooter className="shrink-0 gap-2 pt-2">
             <span className="me-auto text-xs text-muted-foreground">{t('ctrlEnterToSubmit')}</span>
             <Button variant="outline" onClick={() => closeEditDialog()} disabled={isSubmitting}>
               {t('cancel')}
@@ -1672,7 +1973,7 @@ export function TestPlans() {
             <Button onClick={handleUpdate} disabled={!form.title.trim() || isSubmitting || !isDirty}>
               {isSubmitting ? (
                 <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="me-2 h-4 w-4 animate-spin" />
                   {t('updating')}
                 </>
               ) : (
@@ -1712,6 +2013,11 @@ export function TestPlans() {
             <DialogDescription className="pt-1">
               {t('deleteTestPlanMessage').replace('{title}', deleteTarget?.title || '')}
             </DialogDescription>
+            {deleteTarget && deleteTarget.test_run_count > 0 && (
+              <p className="text-sm text-muted-foreground">
+                {t('deleteTestPlanRunsWarning', { count: deleteTarget.test_run_count })}
+              </p>
+            )}
           </DialogHeader>
           <DialogFooter className="gap-2">
             <Button variant="outline" onClick={() => setDeleteTarget(null)} disabled={isDeleting !== null}>
@@ -1720,12 +2026,12 @@ export function TestPlans() {
             <Button variant="destructive" onClick={handleDelete} disabled={isDeleting !== null}>
               {isDeleting !== null ? (
                 <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="me-2 h-4 w-4 animate-spin" />
                   {t('deleting')}
                 </>
               ) : (
                 <>
-                  <Trash2 className="mr-2 h-4 w-4" />
+                  <Trash2 className="me-2 h-4 w-4" />
                   {t('delete')}
                 </>
               )}
@@ -1754,7 +2060,7 @@ function DetailRow({
         {icon}
         {label}
       </p>
-      <p className="line-clamp-2 text-xs text-muted-foreground">{value}</p>
+      <p className="line-clamp-2 text-xs text-muted-foreground" title={value}>{value}</p>
     </div>
   );
 }

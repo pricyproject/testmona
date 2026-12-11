@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { milestonesAPI, projectAssignmentsAPI, requirementsAPI, testPlansAPI } from '@/lib/api';
 import type { Milestone } from '@/types';
 
@@ -29,19 +29,33 @@ export function useTestPlansList(projectId: number | null, filters: TestPlanList
   return useQuery({
     queryKey: testPlanKeys.list(projectId, filters),
     queryFn: async () => {
-      const plans = await testPlansAPI.getAll(projectId as number, {
-        sortBy: filters.sortBy,
-        sortOrder: filters.sortOrder,
-        status: filters.statusFilter !== 'all' ? filters.statusFilter : undefined,
-        search: filters.searchQuery.trim() || undefined,
-        milestoneId:
-          filters.milestoneFilter !== 'all' && filters.milestoneFilter !== 'none'
-            ? Number(filters.milestoneFilter)
-            : undefined,
-        limit: 500,
-      });
-      return (Array.isArray(plans) ? plans : []) as any[];
+      // Page through every plan (backend caps one page at 500) so projects
+      // with >500 plans are fully listed/counted instead of truncated.
+      const PAGE = 500;
+      const MAX_PAGES = 40;
+      const all: any[] = [];
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const plans = await testPlansAPI.getAll(projectId as number, {
+          sortBy: filters.sortBy,
+          sortOrder: filters.sortOrder,
+          status: filters.statusFilter !== 'all' ? filters.statusFilter : undefined,
+          search: filters.searchQuery.trim() || undefined,
+          milestoneId:
+            filters.milestoneFilter !== 'all' && filters.milestoneFilter !== 'none'
+              ? Number(filters.milestoneFilter)
+              : undefined,
+          skip: page * PAGE,
+          limit: PAGE,
+        });
+        const batch = Array.isArray(plans) ? plans : [];
+        all.push(...batch);
+        if (batch.length < PAGE) break;
+      }
+      return all;
     },
+    // Keep the previous page of results visible while a filter change
+    // refetches instead of flashing a full-page spinner on every keystroke.
+    placeholderData: keepPreviousData,
     enabled,
   });
 }
@@ -50,8 +64,16 @@ export function useTestPlanMilestones(projectId: number | null, enabled: boolean
   return useQuery({
     queryKey: testPlanKeys.milestones(projectId),
     queryFn: async () => {
-      const list = await milestonesAPI.getAll(projectId as number, 0, 500);
-      return (Array.isArray(list) ? list : []) as Milestone[];
+      const PAGE = 500;
+      const MAX_PAGES = 40;
+      const all: Milestone[] = [];
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const list = await milestonesAPI.getAll(projectId as number, page * PAGE, PAGE);
+        const batch = (Array.isArray(list) ? list : []) as Milestone[];
+        all.push(...batch);
+        if (batch.length < PAGE) break;
+      }
+      return all;
     },
     enabled,
   });
@@ -83,7 +105,7 @@ export function useTestPlanReqOptions(projectId: number | null, enabled: boolean
     queryFn: async () => {
       const all: any[] = [];
       const PAGE = 500;
-      const MAX_PAGES = 4;
+      const MAX_PAGES = 40;
       for (let page = 0; page < MAX_PAGES; page += 1) {
         const data = await requirementsAPI.getAll(projectId as number, page * PAGE, PAGE);
         const batch = Array.isArray(data) ? data : [];

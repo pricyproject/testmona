@@ -3,7 +3,6 @@ from typing import List, Optional, Dict, Any, Union
 from datetime import datetime
 from ..models import Priority, Status, TestStatus, ResultStatus, Role, Permission, CustomFieldType, TestType, RecycleBinType, RequirementStatus, DefectStatus, DefectSeverity, DefectPriority, DefectLinkType, MilestoneStatus, NotificationType, StepCategory, StepComplexity, DocStatus
 import re
-import html
 
 from .versioning import (
     DateValidationRules,
@@ -46,15 +45,6 @@ class TestPlanBase(BaseModel):
     exit_criteria: Optional[str] = None
     risks_assumptions: Optional[str] = None
 
-    @model_validator(mode='before')
-    @classmethod
-    def sanitize_html(cls, data):
-        if isinstance(data, dict):
-            for key, value in data.items():
-                if isinstance(value, str) and key not in ['status']:
-                    data[key] = html.escape(value)
-        return data
-
     @field_validator('title')
     @classmethod
     def validate_title(cls, v: str) -> str:
@@ -85,6 +75,9 @@ class TestPlanBase(BaseModel):
         if self.target_start_date and self.target_end_date:
             if self.target_end_date < self.target_start_date:
                 raise ValueError('target_end_date must be on or after target_start_date')
+        if self.actual_start_date and self.actual_end_date:
+            if self.actual_end_date < self.actual_start_date:
+                raise ValueError('actual_end_date must be on or after actual_start_date')
         return self
 
 
@@ -110,15 +103,6 @@ class TestPlanUpdate(BaseModel):
     entry_criteria: Optional[str] = None
     exit_criteria: Optional[str] = None
     risks_assumptions: Optional[str] = None
-
-    @model_validator(mode='before')
-    @classmethod
-    def sanitize_html(cls, data):
-        if isinstance(data, dict):
-            for key, value in data.items():
-                if isinstance(value, str) and key not in ['status']:
-                    data[key] = html.escape(value)
-        return data
 
     @field_validator('title')
     @classmethod
@@ -152,6 +136,9 @@ class TestPlanUpdate(BaseModel):
         if self.target_start_date and self.target_end_date:
             if self.target_end_date < self.target_start_date:
                 raise ValueError('target_end_date must be on or after target_start_date')
+        if self.actual_start_date and self.actual_end_date:
+            if self.actual_end_date < self.actual_start_date:
+                raise ValueError('actual_end_date must be on or after actual_start_date')
         return self
 
 

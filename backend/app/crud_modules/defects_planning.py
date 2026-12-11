@@ -418,12 +418,24 @@ def get_test_plans(
         except ValueError:
             pass
     if search:
-        term = f"%{search}%"
+        # Escape LIKE wildcards so a literal `%`/`_` in the search box matches
+        # literally instead of acting as a wildcard pattern.
+        escaped = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        term = f"%{escaped}%"
+        from ..models import Milestone as _Milestone
+
         query = query.filter(
             or_(
-                TestPlan.title.ilike(term),
-                TestPlan.description.ilike(term),
-                TestPlan.test_objectives.ilike(term),
+                TestPlan.title.ilike(term, escape='\\'),
+                TestPlan.description.ilike(term, escape='\\'),
+                TestPlan.test_objectives.ilike(term, escape='\\'),
+                TestPlan.scope_inclusions.ilike(term, escape='\\'),
+                TestPlan.scope_exclusions.ilike(term, escape='\\'),
+                TestPlan.test_environment.ilike(term, escape='\\'),
+                TestPlan.entry_criteria.ilike(term, escape='\\'),
+                TestPlan.exit_criteria.ilike(term, escape='\\'),
+                TestPlan.risks_assumptions.ilike(term, escape='\\'),
+                TestPlan.milestone.has(_Milestone.title.ilike(term, escape='\\')),
             )
         )
     _allowed_sorts = {"title", "created_at", "updated_at", "status", "target_start_date", "target_end_date"}
