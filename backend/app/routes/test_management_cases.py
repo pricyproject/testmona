@@ -5,6 +5,7 @@ from sqlalchemy import desc, case, func, cast, Date
 from datetime import datetime, timedelta, timezone
 import logging
 import re
+from functools import partial
 
 from .. import crud, schemas, auth, rbac, models
 from ..feature_guard import require_any_project_feature, require_project_feature
@@ -673,7 +674,10 @@ def register_case_routes(app):
         # Watches reference the case by loose id (no FK); clear them too.
         watch_service.clear_watches(db, watch_service.TEST_CASE, test_case_id)
 
-        deleted_case = crud.delete_test_case(db, test_case_id=test_case_id, expected_suite_id=expected_test_suite_id)
+        deleted_case = crud.delete_test_case(
+            db, test_case_id=test_case_id, expected_suite_id=expected_test_suite_id,
+            on_run_completed=partial(_notify_milestone_owner, db, completed_by=current_user),
+        )
         if deleted_case is None:
             db.rollback()
             raise HTTPException(status_code=409, detail="Test case is no longer available in this suite")

@@ -393,7 +393,29 @@ def update_test_case(db: Session, test_case_id: int, test_case: TestCaseUpdate):
 
 def delete_test_case(
     db: Session, test_case_id: int, *, expected_suite_id: int | None = None,
+    on_run_completed: Optional[Callable[[TestRun], None]] = None,
 ) -> TestCase | None:
+    # Runs holding a result for this case must be recomputed once the case is
+    # soft-deleted: their results stop counting (see get_test_results), so the
+    # deletion can be the write that completes (or reopens) the run. Capture
+    # the run ids up front, before the flag flips.
+    affected_run_ids = [
+        row[0]
+        for row in db.query(TestResult.test_run_id)
+        .filter(
+            TestResult.test_case_id == test_case_id,
+            TestResult.test_run_id.isnot(None),
+        )
+        .distinct()
+        .order_by(TestResult.test_run_id.asc())
+        .all()
+    ]
+
+    def _recompute_affected_runs() -> None:
+        for run_id in affected_run_ids:
+            run = lock_test_run_for_results(db, run_id)
+            commit_test_run_results(db, run, on_completed=on_run_completed)
+
     if expected_suite_id is not None:
         deleted = db.query(TestCase).filter(
             TestCase.id == test_case_id,
@@ -403,12 +425,14 @@ def delete_test_case(
         if not deleted:
             return None
         safe_commit(db)
+        _recompute_affected_runs()
         return db.get(TestCase, test_case_id)
 
     db_test_case = db.query(TestCase).filter(TestCase.id == test_case_id).first()
     if db_test_case:
         db_test_case.is_deleted = True
         safe_commit(db)
+        _recompute_affected_runs()
         db.refresh(db_test_case)
     return db_test_case
 
@@ -720,6 +744,13 @@ def commit_test_run_results(
     # Include the manual outcome statuses too: after TestRunUpdate validation
     # they remain reachable, and result writes must still recompute the run.
     if prior_status in {"pending", "running", "in_progress", "completed", "passed", "failed", "skipped", "blocked"}:
+        # The session factory uses autoflush=False, so the pending result
+        # write (create/update/delete) that triggered this recompute is not
+        # yet in the database. Without flushing, the outcomes query sees the
+        # pre-write state: a just-deleted not-started result still counts
+        # (run stuck "running"), and a just-completed result is invisible
+        # (run lags one write behind). Flush so the query reflects this write.
+        db.flush()
         outcomes = (
             db.query(TestResult.status, TestResult.execution_started_at, TestResult.executed_at)
             .filter(
@@ -728,11 +759,14 @@ def commit_test_run_results(
             ).with_for_update().all()
         )
         finished = [row.executed_at for row in outcomes if _normalize_run_status(row.status) in COMPLETED_RESULT_STATUSES]
+        # Legacy/imported rows can be completed without an executed_at stamp;
+        # max()/min() over a mix of None and datetimes would raise TypeError.
+        finished_times = [stamp for stamp in finished if stamp is not None]
         starts = [row.execution_started_at for row in outcomes if row.execution_started_at is not None]
         if outcomes and len(finished) == len(outcomes):
             run.status = "completed"
             if not run.completed_at and prior_status != "completed":
-                run.completed_at = max(finished)
+                run.completed_at = max(finished_times) if finished_times else datetime.now(timezone.utc)
         elif finished or starts:
             run.status = "running"
             run.completed_at = None
@@ -741,7 +775,7 @@ def commit_test_run_results(
             run.started_at = None
             run.completed_at = None
         if run.status != "pending" and not run.started_at and run.status != prior_status:
-            run.started_at = min(starts or finished)
+            run.started_at = min(starts or finished_times) if (starts or finished_times) else None
     safe_commit(db)
     try:
         recompute_milestones_for_test_run(db, run)
