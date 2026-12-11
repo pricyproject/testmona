@@ -396,14 +396,27 @@ def delete_impact_analysis(db: Session, analysis_id: int):
 
 # Execution Environment CRUD
 def get_execution_environments(db: Session, project_id: int = None):
-    query = db.query(ExecutionEnvironment)
+    query = db.query(ExecutionEnvironment).filter(ExecutionEnvironment.is_active == True)  # noqa: E712
     if project_id:
         query = query.filter(ExecutionEnvironment.project_id == project_id)
     return query.all()
 
 
 def get_execution_environment(db: Session, environment_id: int):
-    return db.query(ExecutionEnvironment).filter(ExecutionEnvironment.id == environment_id).first()
+    return db.query(ExecutionEnvironment).filter(
+        ExecutionEnvironment.id == environment_id,
+        ExecutionEnvironment.is_active == True,  # noqa: E712
+    ).first()
+
+
+def get_execution_environment_by_name(db: Session, name: str, project_id: int):
+    """Case-insensitive, trimmed name lookup scoped to one project."""
+    normalized_name = (name or "").strip().lower()
+    return db.query(ExecutionEnvironment).filter(
+        func.lower(func.trim(ExecutionEnvironment.name)) == normalized_name,
+        ExecutionEnvironment.project_id == project_id,
+        ExecutionEnvironment.is_active == True,  # noqa: E712
+    ).first()
 
 
 def create_execution_environment(db: Session, environment: dict):
@@ -427,6 +440,16 @@ def update_execution_environment(db: Session, environment_id: int, environment: 
 def delete_execution_environment(db: Session, environment_id: int):
     db_environment = db.query(ExecutionEnvironment).filter(ExecutionEnvironment.id == environment_id).first()
     if db_environment:
+        # Referenced environments cannot be hard-deleted (FKs from test runs,
+        # run-environment snapshots and schedules would 500). Surface a clean
+        # conflict the route turns into a 409.
+        in_use = (
+            db.query(TestRun.id).filter(TestRun.environment_id == environment_id).first()
+            or db.query(TestRunEnvironment.id).filter(TestRunEnvironment.environment_id == environment_id).first()
+            or db.query(TestSchedule.id).filter(TestSchedule.environment_id == environment_id).first()
+        )
+        if in_use is not None:
+            raise ValueError("Environment is still referenced by test runs or schedules and cannot be deleted")
         db.delete(db_environment)
         safe_commit(db)
     return db_environment

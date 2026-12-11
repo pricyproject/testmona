@@ -585,26 +585,64 @@ class ImpactAnalysis(ImpactAnalysisBase):
 
 
 # Execution Environment Schemas
+ENVIRONMENT_TYPES = ("development", "staging", "production", "custom")
+
+
+def _clean_environment_name(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("environment name is required")
+    return cleaned
+
+
+def _clean_environment_type(value: str) -> str:
+    cleaned = (value or "").strip().lower()
+    if cleaned not in ENVIRONMENT_TYPES:
+        raise ValueError(f"environment_type must be one of: {', '.join(ENVIRONMENT_TYPES)}")
+    return cleaned
+
+
 class ExecutionEnvironmentBase(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=100)
     description: Optional[str] = None
     environment_type: str
     config_data: Optional[dict] = None
     build_info: Optional[dict] = None
     is_active: bool = True
 
+    @field_validator("name")
+    @classmethod
+    def validate_environment_name(cls, value: str) -> str:
+        return _clean_environment_name(value)
+
+    @field_validator("environment_type")
+    @classmethod
+    def validate_environment_type(cls, value: str) -> str:
+        return _clean_environment_type(value)
+
 
 class ExecutionEnvironmentCreate(ExecutionEnvironmentBase):
-    project_id: int
+    project_id: int = Field(..., ge=1)
 
 
 class ExecutionEnvironmentUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
     description: Optional[str] = None
     environment_type: Optional[str] = None
     config_data: Optional[dict] = None
     build_info: Optional[dict] = None
-    is_active: Optional[bool] = None
+    # ``is_active`` intentionally absent: deactivation must not bypass the
+    # DELETE endpoint's manage_projects check.
+
+    @field_validator("name")
+    @classmethod
+    def validate_environment_update_name(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _clean_environment_name(value)
+
+    @field_validator("environment_type")
+    @classmethod
+    def validate_environment_update_type(cls, value: Optional[str]) -> Optional[str]:
+        return None if value is None else _clean_environment_type(value)
 
 
 class ExecutionEnvironment(ExecutionEnvironmentBase):

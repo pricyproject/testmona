@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
-import { usePermissions } from '@/hooks/usePermissions';
+import { useToast } from '@/hooks/use-toast';
+import { getApiErrorMessage } from '@/lib/api';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import {
   useEnvironments,
@@ -72,21 +73,22 @@ export function Environments() {
   const navigate = useNavigate();
   const { projectId } = useParams<{ projectId?: string }>();
   const { t, isRTL } = useTranslation();
-  const { canWrite } = usePermissions();
+  const { toast } = useToast();
   const routeProjectId = Number(projectId);
   const currentProjectId =
     projectId && Number.isInteger(routeProjectId) && routeProjectId > 0 ? routeProjectId : null;
   // Environments are project config: deleting one is a manager+ action (testers
   // can create/edit but not delete), so gate the delete control separately.
-  const { canManageProject } = useProjectPermissions(currentProjectId);
+  const { canWrite, canManageProject } = useProjectPermissions(currentProjectId);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [environmentToDelete, setEnvironmentToDelete] = useState<{id: number, name: string} | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editingEnvironment, setEditingEnvironment] = useState<any>(null);
+  const [cloneSource, setCloneSource] = useState<any>(null);
 
-  const { data: environments = [], isLoading: loading } = useEnvironments(currentProjectId);
+  const { data: environments = [], isLoading: loading, isError: environmentsLoadFailed, error: environmentsError } = useEnvironments(currentProjectId);
   const createEnvironment = useCreateEnvironment(currentProjectId);
   const updateEnvironment = useUpdateEnvironment(currentProjectId);
   const deleteEnvironment = useDeleteEnvironment(currentProjectId);
@@ -113,6 +115,7 @@ export function Environments() {
     reset(defaultEnvironmentValues);
     setIsEditing(false);
     setEditingEnvironment(null);
+    setCloneSource(null);
   };
 
   const onSubmit = (values: EnvironmentFormValues) => {
@@ -121,29 +124,38 @@ export function Environments() {
       return;
     }
 
-    const environmentData = {
-      name: values.name,
+    // Preserve any config/build info this form does not expose (extra keys,
+    // real credentials, true build details) instead of replacing them with
+    // fabricated placeholders on every save.
+    const preservedSource = isEditing ? editingEnvironment : cloneSource;
+    const baseConfig = (preservedSource?.config_data ?? {}) as Record<string, unknown>;
+    const environmentData: Record<string, unknown> = {
+      name: values.name.trim(),
       description: values.description,
       environment_type: values.environment_type,
       project_id: currentProjectId,
       config_data: {
+        ...baseConfig,
         url: values.url,
         database_url: values.database_url,
-        credentials: { username: '', password: '' }
       },
-      build_info: {
-        version: '1.0.0',
-        commit_hash: '',
-        build_date: new Date().toISOString()
-      },
-      is_active: true
     };
+    if (preservedSource?.build_info) {
+      environmentData.build_info = preservedSource.build_info;
+    }
+    if (!isEditing) {
+      environmentData.is_active = true;
+    }
 
     const onSuccess = () => {
       resetFormState();
+      setCloneSource(null);
       setIsDialogOpen(false);
     };
-    const onError = (error: unknown) => console.error('Failed to save environment:', error);
+    const onError = (error: unknown) => {
+      console.error('Failed to save environment:', error);
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToSaveEnvironment')), variant: 'destructive' });
+    };
 
     if (isEditing && editingEnvironment) {
       updateEnvironment.mutate({ id: editingEnvironment.id, environment: environmentData }, { onSuccess, onError });
@@ -187,10 +199,13 @@ export function Environments() {
   const confirmDeleteEnvironment = () => {
     if (!environmentToDelete) return;
     deleteEnvironment.mutate(environmentToDelete.id, {
-      onError: (error) => console.error('Failed to delete environment:', error),
-      onSettled: () => {
+      onSuccess: () => {
         setDeleteDialogOpen(false);
         setEnvironmentToDelete(null);
+      },
+      onError: (error) => {
+        console.error('Failed to delete environment:', error);
+        toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToDeleteEnvironment')), variant: 'destructive' });
       },
     });
   };
@@ -216,8 +231,9 @@ export function Environments() {
     reset(defaultEnvironmentValues);
     setIsEditing(false);
     setEditingEnvironment(null);
+    setCloneSource(environment);
     const dirty = { shouldDirty: true };
-    setValue('name', t('environmentCloneName', { name: environment.name }), dirty);
+    setValue('name', t('environmentCloneName', { name: environment.name }).slice(0, 100), dirty);
     setValue('description', environment.description || '', dirty);
     setValue('environment_type', environment.environment_type || 'development', dirty);
     setValue('url', environment.config_data?.url || '', dirty);
@@ -325,10 +341,10 @@ export function Environments() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="development">{t('development')}</SelectItem>
-                        <SelectItem value="staging">{t('staging')}</SelectItem>
-                        <SelectItem value="production">{t('production')}</SelectItem>
-                        <SelectItem value="custom">{t('custom')}</SelectItem>
+                        <SelectItem value="development">{t(environmentTypeTranslationKeys.development)}</SelectItem>
+                        <SelectItem value="staging">{t(environmentTypeTranslationKeys.staging)}</SelectItem>
+                        <SelectItem value="production">{t(environmentTypeTranslationKeys.production)}</SelectItem>
+                        <SelectItem value="custom">{t(environmentTypeTranslationKeys.custom)}</SelectItem>
                       </SelectContent>
                     </Select>
                   )}
@@ -373,7 +389,7 @@ export function Environments() {
                 disabled={!(envName ?? '').trim() || isSaving}
                 className="transition-all duration-200"
               >
-                {isSaving ? t('creating') : (isEditing ? t('updateEnvironment') : t('createEnvironment'))}
+                {isSaving ? (isEditing ? t('updating') : t('creating')) : (isEditing ? t('updateEnvironment') : t('createEnvironment'))}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -384,6 +400,10 @@ export function Environments() {
       {loading ? (
         <div className="rounded-md border border-dashed border-gray-200 p-6 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
           {t('loadingEnvironments')}
+        </div>
+      ) : environmentsLoadFailed ? (
+        <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-6 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          {getApiErrorMessage(environmentsError, t('failedToLoadEnvironments'))}
         </div>
       ) : environments.length === 0 ? (
         <div className="rounded-md border border-dashed border-gray-200 p-6 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
@@ -438,22 +458,26 @@ export function Environments() {
                     <PlayCircle className="h-4 w-4 mr-1 rtl:mr-0 rtl:ml-1" />
                     <span className="whitespace-nowrap">{t('runTests')}</span>
                   </Button>
-                  <Button 
-                    variant="outline" 
-                    size="sm"
-                    onClick={() => handleCloneEnvironment(environment)}
-                    className="min-w-[70px]"
-                  >
-                    <Copy className="h-4 w-4 mr-1 rtl:mr-0 rtl:ml-1" />
-                    <span className="whitespace-nowrap">{t('clone')}</span>
-                  </Button>
-                  <Button 
-                    variant="outline" 
-                    size="sm"
-                    onClick={() => handleEditEnvironment(environment)}
-                  >
-                    <Settings className="h-4 w-4" />
-                  </Button>
+                  {canWrite && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleCloneEnvironment(environment)}
+                      className="min-w-[70px]"
+                    >
+                      <Copy className="h-4 w-4 mr-1 rtl:mr-0 rtl:ml-1" />
+                      <span className="whitespace-nowrap">{t('clone')}</span>
+                    </Button>
+                  )}
+                  {canWrite && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleEditEnvironment(environment)}
+                    >
+                      <Settings className="h-4 w-4" />
+                    </Button>
+                  )}
                   {canManageProject && (
                   <Button
                     variant="outline"
