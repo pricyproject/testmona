@@ -5,7 +5,7 @@ Notification routes for managing user notifications.
 import queue as _queue
 import time
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional
@@ -243,8 +243,8 @@ def register_notifications_routes(app):
 
     @app.get("/notifications/", response_model=List[schemas.Notification])
     def read_notifications(
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         notification_type: Optional[str] = None,
         search: Optional[str] = None,
         db: Session = Depends(get_db),

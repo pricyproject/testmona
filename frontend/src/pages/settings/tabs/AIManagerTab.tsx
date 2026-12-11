@@ -2,6 +2,7 @@
 // budgets and recent-action audit. Extracted from the SettingsPage monolith
 // into a self-contained module. Parent gates rendering on admin.
 import { useEffect, useState } from 'react';
+import { formatNumber } from '@/utils/datetime';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -164,7 +165,7 @@ function AIRoutingRow({
 }
 
 export function AIManagerTab() {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { formatDateTime } = useDateFormat();
   const { toast } = useToast();
 
@@ -408,7 +409,7 @@ export function AIManagerTab() {
     && projectMonthlyLimit?.limit
     && projectMonthlyLimit.limit > activeProviderLimit.limit,
   );
-  const formatAIUsageNumber = (value?: number | null) => Number(value || 0).toLocaleString();
+  const formatAIUsageNumber = (value?: number | null) => formatNumber(Number(value || 0), language);
   const getAIUsagePercent = (limit?: AIUsageLimitEntry | null) => Math.min(100, Math.max(0, Math.round(limit?.percent_used || 0)));
   const getAIUsageProgressClass = (status?: AIUsageLimitEntry['status']) => {
     if (status === 'exceeded') return 'bg-destructive';

@@ -33,7 +33,10 @@ const attemptDevAutoLogin = async () => {
     }
     
     try {
-      await authAPI.login(devEmail, devPassword);
+      const authData = await authAPI.login(devEmail, devPassword);
+      if (authData?.access_token) {
+        useAuthStore.setState({ token: authData.access_token, refreshToken: authData.refresh_token || null });
+      }
       return true;
     } catch (error) {
         return false;
@@ -157,7 +160,12 @@ export const useAuthStore = create<AuthState>()(
             
             // Get user data
             const userData = await authAPI.getCurrentUser();
-            
+
+            // A fresh login must never inherit a previous identity's cached
+            // queries or persisted project list (keys are not user-scoped).
+            queryClient.clear();
+            useProjectStore.getState().clearProjects();
+
             set({
               user: userData,
               token: authData.access_token,
@@ -180,16 +188,17 @@ export const useAuthStore = create<AuthState>()(
       },
 
       logout: async () => {
-        try {
-          // Call logout endpoint to invalidate refresh tokens
-          const refreshToken = getRefreshTokenCookie();
-          if (refreshToken) {
-            await authAPI.logout({ refresh_token: refreshToken });
-          }
-        } catch (error) {
-          console.error('Logout API call failed:', error);
-        }
-        
+        // Always call logout: after a page reload the in-memory refresh
+        // token is null (persistence excludes it), but the HttpOnly cookie
+        // still identifies the session server-side. Skipping the call left
+        // the cookie alive and silently re-authenticated the user. The call
+        // runs while local state clears immediately below, so the UI logs
+        // out instantly even on a slow network.
+        const refreshToken = getRefreshTokenCookie();
+        const logoutCall = Promise.resolve()
+          .then(() => authAPI.logout(refreshToken ? { refresh_token: refreshToken } : undefined))
+          .catch((error) => console.error('Logout API call failed:', error));
+
         // Clear legacy localStorage tokens if they exist from older sessions.
         localStorage.removeItem('token');
         removeRefreshTokenCookie();
@@ -207,6 +216,7 @@ export const useAuthStore = create<AuthState>()(
           refreshToken: null,
           isAuthenticated: false,
         });
+        await logoutCall;
       },
 
       setUser: (user: User) => {
@@ -241,11 +251,9 @@ export const useAuthStore = create<AuthState>()(
       refreshAccessToken: async () => {
         try {
           const refreshToken = getRefreshTokenCookie();
-          if (!refreshToken) {
-            throw new Error('No refresh token available');
-          }
-
-          const authData = await authAPI.refreshToken(refreshToken);
+          // No in-memory token after a reload: /refresh also accepts the
+          // HttpOnly cookie, so post {} instead of failing outright.
+          const authData = await authAPI.refreshToken(refreshToken || undefined);
           
           // Update refresh token fallback (cookie rotation is handled by backend)
           if (authData.refresh_token) {
@@ -274,8 +282,8 @@ export const useAuthStore = create<AuthState>()(
               const userData = await authAPI.getCurrentUser();
               set({
                 user: userData,
-                token: null,
-                refreshToken: null,
+                token: get().token,
+                refreshToken: get().refreshToken,
                 isAuthenticated: true,
               });
             } catch (error) {

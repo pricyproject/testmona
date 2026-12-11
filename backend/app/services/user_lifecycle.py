@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import hashlib
 import secrets
 
 from sqlalchemy.orm import Session
@@ -15,14 +16,18 @@ def _safe_commit(db: Session) -> None:
         raise
 
 
+def hash_invitation_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def create_user_invitation(db: Session, invitation: dict, invited_by_id: int):
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.now() + timedelta(days=7)
+    expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=7)
     project_ids_str = ','.join(map(str, invitation.get('project_ids', []))) if invitation.get('project_ids') else ''
 
     db_invitation = UserInvitation(
         email=invitation['email'],
-        token=token,
+        token=hash_invitation_token(token),
         role=role_value(invitation.get('role', Role.TESTER)),
         project_ids=project_ids_str,
         invited_by=invited_by_id,
@@ -32,12 +37,16 @@ def create_user_invitation(db: Session, invitation: dict, invited_by_id: int):
     db.add(db_invitation)
     _safe_commit(db)
     db.refresh(db_invitation)
+    # Raw token is returned to the creating admin only; DB stores its hash.
+    db_invitation.raw_token = token
     return db_invitation
 
 
 def get_user_invitation_by_token(db: Session, token: str):
+    # New rows store the SHA-256 hash; the raw-value branch keeps legacy
+    # plaintext invites redeemable until they expire/are used.
     return db.query(UserInvitation).filter(
-        UserInvitation.token == token,
+        UserInvitation.token.in_([hash_invitation_token(token), token]),
         UserInvitation.is_used == False,
     ).first()
 
@@ -54,7 +63,7 @@ def mark_invitation_as_used(db: Session, invitation_id: int):
     db_invitation = db.query(UserInvitation).filter(UserInvitation.id == invitation_id).first()
     if db_invitation:
         db_invitation.is_used = True
-        db_invitation.accepted_at = datetime.now()
+        db_invitation.accepted_at = datetime.now(timezone.utc).replace(tzinfo=None)
         _safe_commit(db)
         db.refresh(db_invitation)
     return db_invitation
@@ -123,7 +132,7 @@ def update_onboarding_task(db: Session, user_id: int, task_key: str, is_complete
 
     if task:
         task.is_completed = is_completed
-        task.completed_at = datetime.now() if is_completed else None
+        task.completed_at = datetime.now(timezone.utc).replace(tzinfo=None) if is_completed else None
         _safe_commit(db)
         db.refresh(task)
 

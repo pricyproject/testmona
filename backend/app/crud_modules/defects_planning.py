@@ -106,9 +106,9 @@ def get_defects(
         escaped = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         pattern = f"%{escaped}%"
         query = query.filter(or_(
-            Defect.title.ilike(pattern),
-            Defect.description.ilike(pattern),
-            Defect.defect_id.ilike(pattern),
+            Defect.title.ilike(pattern, escape='\\'),
+            Defect.description.ilike(pattern, escape='\\'),
+            Defect.defect_id.ilike(pattern, escape='\\'),
         ))
     return query.order_by(Defect.created_at.desc()).offset(skip).limit(limit).all()
 

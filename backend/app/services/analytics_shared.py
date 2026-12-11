@@ -139,7 +139,7 @@ def build_coverage_report(db: Session, project_id: int, generated: bool = False)
     from ..models import TestCase, TestSuite, TestResult, TestRun, Requirement
 
     test_suite_ids = _unique_ids(row.id for row in db.query(TestSuite.id).filter(TestSuite.project_id == project_id).all())
-    test_cases_query = db.query(TestCase).filter(TestCase.test_suite_id.in_(test_suite_ids), TestCase.is_deleted == False)
+    test_cases_query = db.query(TestCase).filter(TestCase.test_suite_id.in_(test_suite_ids), TestCase.is_deleted.is_not(True))
     test_cases = test_cases_query.all() if test_suite_ids else []
     test_case_ids = _unique_ids(test_case.id for test_case in test_cases)
     total_test_cases = len(test_cases)

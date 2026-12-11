@@ -29,21 +29,25 @@ async def validate_file_size(
     Raises:
         HTTPException: If file size exceeds limit
     """
-    # Read file content to get actual size
-    content = await file.read()
-    file_size = len(content)
+    # Read in chunks and abort as soon as the limit is exceeded, so an
+    # oversized upload cannot exhaust memory before the 413 is raised.
+    max_size_mb = max_size / (1024 * 1024)
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_size:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{size_name} size must not exceed {max_size_mb:.1f}MB"
+            )
+        chunks.append(chunk)
 
-    # Reset file pointer for subsequent reads
     await file.seek(0)
-
-    if file_size > max_size:
-        max_size_mb = max_size / (1024 * 1024)
-        raise HTTPException(
-            status_code=413,
-            detail=f"{size_name} size must not exceed {max_size_mb:.1f}MB"
-        )
-
-    return content
+    return b"".join(chunks)
 
 
 def validate_file_type(

@@ -22,6 +22,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 
 interface NavbarProps {
   onMobileMenuToggle: () => void;
+  mobileMenuOpen?: boolean;
   isSidebarCollapsed: boolean;
   onSidebarToggle: () => void;
   theme: 'light' | 'dark';
@@ -58,6 +59,7 @@ const titleCase = (segment: string): string =>
 
 export function Navbar({
   onMobileMenuToggle,
+  mobileMenuOpen = false,
   isSidebarCollapsed,
   onSidebarToggle,
   theme,
@@ -236,6 +238,8 @@ export function Navbar({
             className={`lg:hidden ${iconButtonClass}`}
             onClick={onMobileMenuToggle}
             aria-label={t('menu')}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="app-sidebar"
           >
             <Menu className="h-[18px] w-[18px]" />
           </Button>

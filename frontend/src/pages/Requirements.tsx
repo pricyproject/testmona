@@ -47,7 +47,7 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
-import { requirementsAPI, bulkAPI, savedFiltersAPI, SavedFilter, requirementFoldersAPI } from '@/lib/api';
+import { requirementsAPI, bulkAPI, savedFiltersAPI, SavedFilter, requirementFoldersAPI, getApiErrorMessage } from '@/lib/api';
 import { useRequirementsList, useRequirementFolders } from '@/hooks/queries/requirements';
 import { entitySeq } from '@/lib/utils';
 import { parseListUrlState, pickAllowedFilter, writeListUrlState } from '@/lib/urlState';
@@ -118,6 +118,7 @@ export function Requirements() {
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [folderToDelete, setFolderToDelete] = useState<RequirementFolder | null>(null);
+  const [viewToDelete, setViewToDelete] = useState<SavedFilter | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
@@ -897,7 +898,9 @@ export function Requirements() {
       if (activeViewId === view.id) setActiveViewId(null);
       loadSavedViews();
     } catch (error: any) {
-      toast({ title: t('error'), description: error.response?.data?.detail || t('viewDeleteFailed'), variant: 'destructive' });
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('viewDeleteFailed')), variant: 'destructive' });
+    } finally {
+      setViewToDelete(null);
     }
   };
 
@@ -2390,8 +2393,8 @@ export function Requirements() {
                     {view.owned_by_current_user && (
                       <button
                         type="button"
-                        onClick={(e) => { e.stopPropagation(); handleDeleteView(view); }}
-                        className="text-muted-foreground hover:text-rose-600"
+                        onClick={(e) => { e.stopPropagation(); setViewToDelete(view); }}
+                        className="p-1 text-muted-foreground hover:text-rose-600"
                         aria-label={t('delete')}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -2826,6 +2829,27 @@ export function Requirements() {
       <Dialog open={isEditDialogOpen} onOpenChange={(open) => !open && handleDialogClose('edit')}>
         {renderRequirementDialogContent('edit')}
       </Dialog>
+
+      {/* Delete Saved View Confirmation */}
+      <AlertDialog open={viewToDelete !== null} onOpenChange={(open) => { if (!open) setViewToDelete(null); }}>
+        <AlertDialogContent isRTL={isRTL}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('confirmDelete')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {viewToDelete ? t('areYouSureToDeleteSuite', { name: viewToDelete.name }) : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(event) => { event.preventDefault(); if (viewToDelete) void handleDeleteView(viewToDelete); }}
+              className="bg-red-600 hover:bg-red-700"
+            >
+              {t('delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Delete Folder Confirmation */}
       <AlertDialog open={folderToDelete !== null} onOpenChange={(open) => { if (!open) setFolderToDelete(null); }}>

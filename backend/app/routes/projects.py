@@ -5,6 +5,7 @@ Project management routes for projects, assignments, schedules, and executions.
 import logging
 from fastapi import Depends, HTTPException, Query, Response
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Optional
 
@@ -15,6 +16,14 @@ from ..auth import get_current_active_user, check_password_change_required
 from ..models import Project, TestSuite, TestCase, TestRun, User, AuditAction
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_project_owner(db: Session, owner_id) -> None:
+    if owner_id is None:
+        return
+    owner = db.query(User).filter(User.id == owner_id).first()
+    if owner is None or not owner.is_active:
+        raise HTTPException(status_code=400, detail="Project owner must be an existing active user")
 
 
 def _record_project_audit(
@@ -61,6 +70,7 @@ def register_project_routes(app):
         
         if project.owner_id is None:
             project.owner_id = current_user.id
+        _validate_project_owner(db, project.owner_id)
         
         # Check if project with same name already exists for the same owner
         existing_project = db.query(models.Project).filter(
@@ -68,9 +78,13 @@ def register_project_routes(app):
             models.Project.owner_id == project.owner_id
         ).first()
         if existing_project:
-            raise HTTPException(status_code=400, detail="A project with this name already exists")
+            raise HTTPException(status_code=409, detail="A project with this name already exists")
 
-        db_project = crud.create_project(db=db, project=project)
+        try:
+            db_project = crud.create_project(db=db, project=project)
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="A project with this name already exists")
         _record_project_audit(
             db, current_user, AuditAction.CREATE.value, db_project.id,
             f"Project '{db_project.name}' created"
@@ -80,8 +94,8 @@ def register_project_routes(app):
     @app.get("/projects")
     def read_projects(
         response: Response,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         status: Optional[models.Status] = Query(None, description="Filter projects by status"),
         include_archived: bool = Query(True, description="Include archived projects when no status filter is provided"),
         db: Session = Depends(get_db),
@@ -187,7 +201,13 @@ def register_project_routes(app):
         if not rbac.has_permission(current_user, "manage_projects", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         
-        db_project = crud.update_project(db, project_id=project_id, project=project)
+        if getattr(project, "owner_id", None) is not None:
+            _validate_project_owner(db, project.owner_id)
+        try:
+            db_project = crud.update_project(db, project_id=project_id, project=project)
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="A project with this name already exists")
         if db_project is None:
             raise HTTPException(status_code=404, detail="Project not found")
         _record_project_audit(
@@ -335,6 +355,7 @@ def register_project_routes(app):
             raise HTTPException(status_code=404, detail="Project not found")
 
         owner_id = clone_data.owner_id or current_user.id
+        _validate_project_owner(db, owner_id)
         new_name = (clone_data.name or f"{source.name} (Copy)").strip()
 
         existing_project = db.query(models.Project).filter(
@@ -342,7 +363,7 @@ def register_project_routes(app):
             models.Project.owner_id == owner_id
         ).first()
         if existing_project:
-            raise HTTPException(status_code=400, detail="A project with this name already exists")
+            raise HTTPException(status_code=409, detail="A project with this name already exists")
 
         source_status = source.status.value if hasattr(source.status, "value") else source.status
         new_project = crud.create_project(db, project=schemas.ProjectCreate(
@@ -364,41 +385,51 @@ def register_project_routes(app):
                 return default
             return value.value if hasattr(value, "value") else value
 
-        # Copy each test suite and its test cases into the new project.
-        for suite in crud.get_test_suites(db, project_id=source.id):
-            new_suite = crud.create_test_suite(db, test_suite=schemas.TestSuiteCreate(
-                name=suite.name,
-                description=suite.description,
-                project_id=new_project.id,
-            ))
-            for case in crud.get_test_cases(db, test_suite_id=suite.id):
-                is_multistep = bool(getattr(case, "is_multistep", False))
-                new_case = crud.create_test_case(db, test_case=schemas.TestCaseCreate(
-                    title=case.title,
-                    description=case.description,
-                    preconditions=case.preconditions or "",
-                    steps=case.steps or "",
-                    expected_result=case.expected_result or "",
-                    priority=_enum_value(case.priority, "medium"),
-                    status=_enum_value(case.status, "active"),
-                    tags=crud.split_tag_names(case.tags_cache),
-                    test_suite_id=new_suite.id,
-                    test_type=_enum_value(case.test_type, "manual"),
-                    section_id=None,
-                    order_index=case.order_index or 0,
-                    is_multistep=is_multistep,
-                ), created_by=current_user.id)
+        try:
+            # Copy each test suite and its test cases into the new project.
+            for suite in crud.get_test_suites(db, project_id=source.id):
+                new_suite = crud.create_test_suite(db, test_suite=schemas.TestSuiteCreate(
+                    name=suite.name,
+                    description=suite.description,
+                    project_id=new_project.id,
+                ))
+                for case in crud.get_test_cases(db, test_suite_id=suite.id):
+                    is_multistep = bool(getattr(case, "is_multistep", False))
+                    new_case = crud.create_test_case(db, test_case=schemas.TestCaseCreate(
+                        title=case.title,
+                        description=case.description,
+                        preconditions=case.preconditions or "",
+                        steps=case.steps or "",
+                        expected_result=case.expected_result or "",
+                        priority=_enum_value(case.priority, "medium"),
+                        status=_enum_value(case.status, "active"),
+                        tags=crud.split_tag_names(case.tags_cache),
+                        test_suite_id=new_suite.id,
+                        test_type=_enum_value(case.test_type, "manual"),
+                        section_id=None,
+                        order_index=case.order_index or 0,
+                        is_multistep=is_multistep,
+                    ), created_by=current_user.id)
 
-                if is_multistep:
-                    for step in crud.get_test_case_steps(db, case.id):
-                        crud.create_test_case_step(db, step=schemas.TestCaseStepCreate(
-                            test_case_id=new_case.id,
-                            step_number=step.step_number,
-                            action=step.action or "",
-                            expected_result=step.expected_result or "",
-                            step_type=_enum_value(step.step_type, "manual"),
-                        ))
+                    if is_multistep:
+                        for step in crud.get_test_case_steps(db, case.id):
+                            crud.create_test_case_step(db, step=schemas.TestCaseStepCreate(
+                                test_case_id=new_case.id,
+                                step_number=step.step_number,
+                                action=step.action or "",
+                                expected_result=step.expected_result or "",
+                                step_type=_enum_value(step.step_type, "manual"),
+                            ))
 
+        except Exception:
+            db.rollback()
+            logger.exception("Project clone failed; removing partial clone %s", new_project.id)
+            try:
+                crud.delete_project(db, project_id=new_project.id)
+            except Exception:
+                db.rollback()
+                logger.exception("Failed to remove partial clone %s", new_project.id)
+            raise HTTPException(status_code=500, detail="Project clone failed and was rolled back")
         _record_project_audit(
             db, current_user, AuditAction.CREATE.value, new_project.id,
             f"Project '{new_project.name}' cloned from '{source.name}'"
@@ -451,8 +482,8 @@ def register_project_routes(app):
     def read_project_assignments(
         project_id: int = None,
         user_id: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -662,8 +693,8 @@ def register_project_routes(app):
     def read_test_schedules(
         project_id: int = None,
         test_suite_id: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -736,8 +767,8 @@ def register_project_routes(app):
     def read_test_executions(
         test_run_id: Optional[int] = None,
         test_case_id: Optional[int] = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -783,7 +814,10 @@ def register_project_routes(app):
         existing = db.query(models.TestExecutionSettings).filter(models.TestExecutionSettings.id == settings_id).first()
         if existing is None:
             raise HTTPException(status_code=404, detail="Test execution settings not found")
-        if existing.project_id is not None and not rbac.has_permission(current_user, "write", existing.project_id, db):
+        if existing.project_id is None:
+            if not getattr(current_user, "is_superuser", False):
+                raise HTTPException(status_code=403, detail="Insufficient permissions")
+        elif not rbac.has_permission(current_user, "write", existing.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         db_settings = crud.update_test_execution_settings(db, settings_id=settings_id, settings=settings)
@@ -840,7 +874,10 @@ def register_project_routes(app):
         existing = db.query(models.AutomationSettings).filter(models.AutomationSettings.id == settings_id).first()
         if existing is None:
             raise HTTPException(status_code=404, detail="Automation settings not found")
-        if existing.project_id is not None and not rbac.has_permission(current_user, "write", existing.project_id, db):
+        if existing.project_id is None:
+            if not getattr(current_user, "is_superuser", False):
+                raise HTTPException(status_code=403, detail="Insufficient permissions")
+        elif not rbac.has_permission(current_user, "write", existing.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         db_settings = crud.update_automation_settings(db, settings_id=settings_id, settings=settings)

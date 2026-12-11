@@ -31,6 +31,8 @@ import { api } from '@/lib/api';
 import { openNotification } from '@/lib/notificationNavigation';
 import { Notification } from '@/types';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useToast } from '@/hooks/use-toast';
+import { getApiErrorMessage } from '@/lib/api/client';
 
 interface NotificationDropdownProps {
   unreadCount: number;
@@ -54,6 +56,9 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const { t, isRTL, language } = useTranslation();
+  const { toast } = useToast();
+  const [loadError, setLoadError] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
 
   const decodeHtmlEntities = (value: string) => {
     if (!value || typeof document === 'undefined') return value;
@@ -89,6 +94,7 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
     if (!user) return;
 
     setLoading(true);
+    setLoadError(false);
     try {
       const limit = 50;
       const skip = pageNum * limit;
@@ -106,6 +112,7 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
       setHasMore(response.data.length === limit);
     } catch (error) {
       console.error('Failed to fetch notifications:', error);
+      if (!append) setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -144,6 +151,7 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
       onUnreadCountChange(0);
     } catch (error) {
       console.error('Failed to mark all notifications as read:', error);
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToLoadNotifications')), variant: 'destructive' });
     }
   };
 
@@ -177,6 +185,8 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
   };
 
   const clearAll = async () => {
+    if (isClearing) return;
+    setIsClearing(true);
     try {
       await api.delete('/notifications/all');
       setPage(0);
@@ -185,6 +195,9 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
       setShowClearConfirm(false);
     } catch (error) {
       console.error('Failed to clear all notifications:', error);
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToLoadNotifications')), variant: 'destructive' });
+    } finally {
+      setIsClearing(false);
     }
   };
 
@@ -196,7 +209,7 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
       window.dispatchEvent(new CustomEvent('notifications:refresh'));
     } catch (error) {
       console.error('Failed to update notification preferences:', error);
-      alert('Failed to update notification preferences. Please try again.');
+      toast({ title: t('error'), description: getApiErrorMessage(error, t('failedToLoadNotifications')), variant: 'destructive' });
     }
   };
 
@@ -481,6 +494,13 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
               <RefreshCw className="h-6 w-6 animate-spin text-blue-600 dark:text-blue-300" />
               <span className="sr-only">{t('loading')}</span>
             </div>
+          ) : loadError && notifications.length === 0 ? (
+            <div role="alert" className="flex flex-col items-center justify-center px-6 py-16 text-center">
+              <p className="text-sm font-semibold text-slate-950 dark:text-white">{t('failedToLoadNotifications')}</p>
+              <Button variant="outline" size="sm" className="mt-3" onClick={() => void fetchNotifications(0, false)}>
+                {t('retry')}
+              </Button>
+            </div>
           ) : visibleNotifications.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
               <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-900">
@@ -601,7 +621,7 @@ export function NotificationDropdown({ unreadCount, onUnreadCountChange }: Notif
                 <Button variant="ghost" size="sm" onClick={() => setShowClearConfirm(false)} className="h-8 px-3">
                   {t('cancel')}
                 </Button>
-                <Button variant="destructive" size="sm" onClick={clearAll} className="h-8 px-3">
+                <Button variant="destructive" size="sm" onClick={clearAll} disabled={isClearing} className="h-8 px-3">
                   {t('clearAll')}
                 </Button>
               </div>

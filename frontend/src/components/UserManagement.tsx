@@ -1,6 +1,17 @@
 import { useState } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useDateFormat } from '@/hooks/useDateFormat';
 import { useAuthStore } from '@/stores/authStore';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -111,6 +122,7 @@ async function copyToClipboard(text: string): Promise<boolean> {
 
 export function UserManagement() {
   const { t, isRTL, language } = useTranslation();
+  const { formatDate } = useDateFormat();
   const { toast } = useToast();
   const { user: currentUser } = useAuthStore();
   const isAdmin = isAdminUser(currentUser);
@@ -127,6 +139,7 @@ export function UserManagement() {
   const resetUserTwoFactor = useResetUserTwoFactor();
   const inviteUser = useInviteUser();
   const deleteInvitationMutation = useDeleteInvitation();
+  const [invitationToDelete, setInvitationToDelete] = useState<Invitation | null>(null);
 
 
   // Invite dialog state
@@ -187,6 +200,7 @@ export function UserManagement() {
   };
 
   const handleCreateUser = async () => {
+    if (createUser.isPending) return;
     if (!createUsername || !createEmail || !createPassword) {
       toast({
         title: t('error'),
@@ -313,6 +327,7 @@ export function UserManagement() {
   };
 
   const handleUpdateUser = async () => {
+    if (updateUser.isPending) return;
     if (!editingUser) return;
 
     const isSelf = editingUser.id === currentUser?.id;
@@ -367,6 +382,7 @@ export function UserManagement() {
   };
 
   const handleDeleteInvitation = async (invitationId: number) => {
+    if (deleteInvitationMutation.isPending) return;
     try {
       await deleteInvitationMutation.mutateAsync(invitationId);
 
@@ -374,6 +390,7 @@ export function UserManagement() {
         title: t('success'),
         description: t('invitationDeletedSuccessfully'),
       });
+      setInvitationToDelete(null);
     } catch (error: any) {
       console.error('Failed to delete invitation:', error);
       const errorMessage = apiErrorDetail(error) || t('failedToDeleteInvitation');
@@ -473,7 +490,7 @@ export function UserManagement() {
                         {user.two_factor_enabled ? t('enabled') : t('disabled')}
                       </Badge>
                     </TableCell>
-                    <TableCell>{new Date(user.created_at).toLocaleDateString(language)}</TableCell>
+                    <TableCell>{formatDate(user.created_at)}</TableCell>
                     <TableCell className="text-end">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
@@ -558,7 +575,7 @@ export function UserManagement() {
                       <TableCell>
                         <Badge variant="secondary">{getRoleLabel(invitation.role)}</Badge>
                       </TableCell>
-                      <TableCell>{new Date(invitation.expires_at).toLocaleDateString(language)}</TableCell>
+                      <TableCell>{formatDate(invitation.expires_at)}</TableCell>
                       <TableCell>
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge variant="outline">{t('pending')}</Badge>
@@ -572,7 +589,10 @@ export function UserManagement() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => handleDeleteInvitation(invitation.id)}
+                            onClick={() => setInvitationToDelete(invitation)}
+                            aria-label={t('delete')}
+                            title={t('delete')}
+                            disabled={deleteInvitationMutation.isPending}
                           >
                             <Trash2 className="h-4 w-4 text-red-600" />
                           </Button>
@@ -664,7 +684,7 @@ export function UserManagement() {
             <Button variant="outline" onClick={() => setCreateUserDialogOpen(false)}>
               {t('cancel')}
             </Button>
-            <Button onClick={handleCreateUser}>
+            <Button onClick={handleCreateUser} disabled={createUser.isPending}>
               <Plus className="h-4 w-4 mr-2 rtl:mr-0 rtl:ml-2" />
               {t('createUser')}
             </Button>
@@ -820,7 +840,7 @@ export function UserManagement() {
             <Button variant="outline" onClick={() => setEditDialogOpen(false)}>
               {t('cancel')}
             </Button>
-            <Button onClick={handleUpdateUser} disabled={!hasEditChanges}>
+            <Button onClick={handleUpdateUser} disabled={!hasEditChanges || updateUser.isPending}>
               {t('saveChanges')}
             </Button>
           </DialogFooter>
@@ -895,6 +915,26 @@ export function UserManagement() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <AlertDialog open={invitationToDelete !== null} onOpenChange={(open) => { if (!open) setInvitationToDelete(null); }}>
+        <AlertDialogContent isRTL={isRTL}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('confirmDelete')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {invitationToDelete ? t('areYouSureToDeleteSuite', { name: invitationToDelete.email }) : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteInvitationMutation.isPending}>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteInvitationMutation.isPending}
+              onClick={(e) => { e.preventDefault(); if (invitationToDelete) void handleDeleteInvitation(invitationToDelete.id); }}
+              className="bg-red-600 hover:bg-red-700"
+            >
+              {t('delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

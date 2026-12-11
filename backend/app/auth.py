@@ -169,7 +169,7 @@ async def get_current_user(
     from . import rbac
     if looks_like_api_token(token):
         api_user = get_user_for_token(db, token)
-        if api_user is None:
+        if api_user is None or not api_user.is_active:
             raise credentials_exception
         rbac.enforce_viewer_read_only(api_user, request.method, request.url.path, db)
         return api_user
@@ -188,7 +188,7 @@ async def get_current_user(
     except JWTError:
         raise credentials_exception
     user = get_user(db, username=username)
-    if user is None:
+    if user is None or not user.is_active:
         raise credentials_exception
     if not _token_session_is_current(payload, user):
         raise credentials_exception
@@ -235,39 +235,49 @@ def verify_refresh_token(refresh_token: str, db: Session) -> Optional[User]:
     if username is None or token_type != "refresh":
         return None
     
-    # Check token in database
-    token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
-    db_token = db.query(RefreshToken).filter(
-        RefreshToken.token_hash == token_hash,
-        RefreshToken.is_revoked == False,
-        RefreshToken.expires_at > datetime.now(UTC)
-    ).first()
-    
-    if not db_token:
+    # Resolve the user before consuming the token so a stale-session token
+    # is not burned by a doomed refresh attempt.
+    user = get_user(db, username)
+    if user is None or not user.is_active or not _token_session_is_current(payload, user):
         return None
-    
-    # Update last used timestamp
+
+    # Atomically consume the token: a single conditional UPDATE flips
+    # is_revoked only while still valid, so two concurrent refreshes with
+    # the same token cannot both succeed (previously verify→revoke→issue
+    # spanned three commits and both racers got fresh token pairs).
+    token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
+    now = datetime.now(UTC)
     try:
-        db_token.last_used_at = datetime.now(UTC)
+        updated = db.query(RefreshToken).filter(
+            RefreshToken.token_hash == token_hash,
+            RefreshToken.user_id == user.id,
+            RefreshToken.is_revoked == False,
+            RefreshToken.expires_at > now,
+        ).update(
+            {
+                RefreshToken.is_revoked: True,
+                RefreshToken.revoked_at: now,
+                RefreshToken.last_used_at: now,
+            },
+            synchronize_session=False,
+        )
         db.commit()
     except Exception as e:
         db.rollback()
-        logger.error(f"Failed to update refresh token last_used_at: {e}")
+        logger.error(f"Failed to consume refresh token: {e}")
         return None
-    
-    # Get user
-    user = get_user(db, username)
-    if user is None or not _token_session_is_current(payload, user):
+    if updated != 1:
         return None
     return user
 
 
-def revoke_refresh_token(refresh_token: str, db: Session) -> bool:
-    """Revoke a refresh token"""
+def revoke_refresh_token(refresh_token: str, db: Session, user_id: int = None) -> bool:
+    """Revoke a refresh token, optionally scoped to its owner."""
     token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
-    db_token = db.query(RefreshToken).filter(
-        RefreshToken.token_hash == token_hash
-    ).first()
+    query = db.query(RefreshToken).filter(RefreshToken.token_hash == token_hash)
+    if user_id is not None:
+        query = query.filter(RefreshToken.user_id == user_id)
+    db_token = query.first()
     
     if db_token:
         try:

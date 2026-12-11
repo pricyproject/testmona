@@ -361,7 +361,16 @@ def delete_defect_management(
     success = crud_defect_management.delete_defect_management(db, defect_id=defect_id)
     if not success:
         raise HTTPException(status_code=404, detail="Defect not found")
-    
+
+    # Remove attachment files (DB cascade does not touch the filesystem).
+    import shutil as _shutil
+    _dir = pathlib.Path("uploads/defects").resolve() / str(defect_id)
+    try:
+        _dir.relative_to(pathlib.Path("uploads/defects").resolve())
+        _shutil.rmtree(_dir, ignore_errors=True)
+    except ValueError:
+        pass
+
     return {"message": "Defect deleted successfully"}
 
 # Defect Comments Endpoints
@@ -370,8 +379,8 @@ def delete_defect_management(
 def get_defect_comments(
     project_id: int,
     defect_id: int,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_active_user)
 ):
@@ -540,28 +549,37 @@ async def upload_defect_attachment(
     try:
         sanitized_filename = sanitize_filename(file.filename)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"Invalid filename: {str(e)}")
+        raise HTTPException(status_code=400, detail="Invalid filename")
     
-    # Generate unique filename using sanitized extension
-    file_extension = os.path.splitext(sanitized_filename)[1]
+    # Allowlist extensions — never store active content (html/svg/executables).
+    file_extension = os.path.splitext(sanitized_filename)[1].lower()
+    allowed_extensions = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".log", ".csv", ".md", ".json", ".zip"}
+    if file_extension not in allowed_extensions:
+        raise HTTPException(status_code=400, detail="Attachment file type is not allowed")
     unique_filename = f"{uuid.uuid4()}{file_extension}"
     file_path = str(upload_dir_path / unique_filename)
-    
-    # Save file
+
     with open(file_path, "wb") as buffer:
         buffer.write(content)
-    
-    # Create attachment record
-    attachment = crud_defect_management.create_defect_attachment(
-        db=db,
-        defect_id=defect_id,
-        filename=file.filename,
-        file_path=file_path,
-        file_size=file_size,
-        mime_type=file.content_type,
-        uploaded_by=current_user.id
-    )
-    
+
+    try:
+        attachment = crud_defect_management.create_defect_attachment(
+            db=db,
+            defect_id=defect_id,
+            filename=file.filename,
+            file_path=file_path,
+            file_size=file_size,
+            mime_type=file.content_type,
+            uploaded_by=current_user.id
+        )
+    except Exception:
+        # DB insert failed after writing — remove the orphaned file.
+        try:
+            os.unlink(file_path)
+        except OSError:
+            pass
+        raise
+
     return attachment
 
 @router.delete("/projects/{project_id}/defects-management/{defect_id}/attachments/{attachment_id}")
@@ -602,7 +620,7 @@ def delete_defect_attachment(
         try:
             os.remove(attachment.file_path)
         except OSError as e:
-            raise HTTPException(status_code=500, detail=f"Failed to delete file: {str(e)}")
+            raise HTTPException(status_code=500, detail="Failed to delete file")
     
     # Delete database record
     success = crud_defect_management.delete_defect_attachment(db, attachment_id=attachment_id)
@@ -617,8 +635,8 @@ def delete_defect_attachment(
 def get_defect_history(
     project_id: int,
     defect_id: int,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_active_user)
 ):

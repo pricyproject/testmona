@@ -4,6 +4,7 @@ Authentication routes for login, registration, and token management.
 
 from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from datetime import timedelta
 import logging
 import time
@@ -174,7 +175,11 @@ def register_auth_routes(app):
             is_active=True,
             force_password_change=False,
         )
-        new_user = crud.create_user(db=db, user=admin)
+        try:
+            new_user = crud.create_user(db=db, user=admin)
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Username or email already registered")
         new_user.is_superuser = True
         db.commit()
         db.refresh(new_user)
@@ -210,7 +215,11 @@ def register_auth_routes(app):
         # Self-service registrants are always plain testers — the role cannot be
         # escalated from the request body.
         user = user.model_copy(update={"role": Role.TESTER, "force_password_change": False})
-        return crud.create_user(db=db, user=user)
+        try:
+            return crud.create_user(db=db, user=user)
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Username or email already registered")
 
     @app.post("/token", response_model=schemas.Token)
     async def login_for_access_token_json(
@@ -368,10 +377,12 @@ def register_auth_routes(app):
         db: Session = Depends(get_db)
     ):
         """Logout endpoint that invalidates refresh tokens"""
-        # If specific refresh token provided, revoke only that one
+        # If specific refresh token provided, revoke only that one — and only
+        # if it belongs to the caller (never revoke another user's token).
         if logout_data and logout_data.get('refresh_token'):
             refresh_token = logout_data.get('refresh_token')
-            auth.revoke_refresh_token(refresh_token, db)
+            if not auth.revoke_refresh_token(refresh_token, db, user_id=current_user.id):
+                auth.revoke_all_user_refresh_tokens(current_user.id, db)
         else:
             # Revoke all refresh tokens for the user
             auth.revoke_all_user_refresh_tokens(current_user.id, db)

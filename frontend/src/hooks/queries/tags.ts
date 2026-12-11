@@ -23,8 +23,10 @@ function useTagMutationInvalidation(projectId: number | null) {
   const queryClient = useQueryClient();
   return () => {
     queryClient.invalidateQueries({ queryKey: tagKeys.list(projectId) });
-    queryClient.invalidateQueries({ queryKey: ['testCases'] });
+    queryClient.invalidateQueries({ queryKey: ['testCasesPage'] });
     queryClient.invalidateQueries({ queryKey: ['test-cases'] });
+    queryClient.invalidateQueries({ queryKey: ['testSuites'] });
+    queryClient.invalidateQueries({ queryKey: ['testSuiteDetail'] });
   };
 }
 

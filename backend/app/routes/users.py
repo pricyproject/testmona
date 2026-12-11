@@ -2,11 +2,11 @@
 User management routes for user profiles, CRUD operations, and invitations.
 """
 
-from fastapi import Depends, HTTPException, UploadFile
+from fastapi import Depends, HTTPException, Query, UploadFile
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import logging
 
 from .. import crud, schemas, auth, crud_rbac, models, rbac
@@ -430,7 +430,7 @@ def register_user_routes(app):
         from ..models import TestCase, TestResult, TestRun, Defect
         
         # Count test cases created by user
-        test_cases_count = db.query(TestCase).filter(TestCase.created_by == current_user.id).count()
+        test_cases_count = db.query(TestCase).filter(TestCase.created_by == current_user.id, TestCase.is_deleted.is_not(True)).count()
         
         # Count test runs executed by user (as executor)
         test_runs_count = db.query(TestResult).filter(TestResult.executed_by == current_user.id).count()
@@ -548,7 +548,7 @@ def register_user_routes(app):
         return new_user
 
     @app.get("/users", response_model=List[schemas.User])
-    def read_users(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: schemas.User = Depends(get_current_active_user)):
+    def read_users(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db), current_user: schemas.User = Depends(get_current_active_user)):
         # Check if user needs to change password
         check_password_change_required(current_user)
         require_manage_users(current_user)
@@ -831,13 +831,13 @@ def register_user_routes(app):
         # who can pass it on. Without this the invitation could never be accepted.
         return {
             **schemas.UserInvitationPublic.model_validate(db_invitation).model_dump(),
-            "token": db_invitation.token,
+            "token": getattr(db_invitation, "raw_token", db_invitation.token),
         }
 
     @app.get("/invitations", response_model=List[schemas.UserInvitationPublic])
     def read_invitations(
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -853,7 +853,7 @@ def register_user_routes(app):
             raise HTTPException(status_code=404, detail="Invitation not found or already used")
         
         # Check if expired
-        if invitation.expires_at < datetime.now():
+        if invitation.expires_at < datetime.now(timezone.utc).replace(tzinfo=None):
             raise HTTPException(status_code=400, detail="Invitation has expired")
         
         return {
@@ -878,7 +878,7 @@ def register_user_routes(app):
             raise HTTPException(status_code=404, detail="Invitation not found or already used")
         
         # Check if expired
-        if invitation.expires_at < datetime.now():
+        if invitation.expires_at < datetime.now(timezone.utc).replace(tzinfo=None):
             raise HTTPException(status_code=400, detail="Invitation has expired")
         
         # Check if user already exists
@@ -905,37 +905,63 @@ def register_user_routes(app):
                 detail=f"Invitation references unknown project id(s): {', '.join(map(str, unknown))}",
             )
 
-        # Create user
-        user_data = schemas.UserCreate(
-            username=accept_data.username,
-            email=invitation.email,
-            password=accept_data.password,
-            full_name=accept_data.full_name,
-            role=rbac.role_value(invitation.role),
-            is_active=True
+        # Claim the invitation atomically so two concurrent accepts cannot
+        # both provision accounts from the same token.
+        claimed = db.query(models.UserInvitation).filter(
+            models.UserInvitation.id == invitation.id,
+            models.UserInvitation.is_used == False,
+        ).update(
+            {models.UserInvitation.is_used: True, models.UserInvitation.accepted_at: datetime.now(timezone.utc).replace(tzinfo=None)},
+            synchronize_session=False,
         )
-        new_user = crud.create_user(db, user=user_data)
-        
-        # Assign to projects (ids already validated above)
-        for project_id in project_ids:
-            crud_rbac.create_project_assignment(
-                db,
-                crud_rbac.ProjectAssignmentCreate(
-                    user_id=new_user.id,
-                    project_id=project_id,
-                    # Project role only — never inherit a global ``admin`` invitee
-                    # as project admin on every project they were merely added to.
-                    role=min(
-                        (rbac.role_value(invitation.role), models.Role.MANAGER.value),
-                        key=lambda value: _ROLE_RANK.get(value, 0),
-                    ),
-                    assigned_by=invitation.invited_by,
-            )
-            )
+        db.commit()
+        if claimed != 1:
+            raise HTTPException(status_code=400, detail="Invitation not found or already used")
 
-        # Same onboarding checklist a directly-created user gets.
-        crud.initialize_onboarding_checklist(db, new_user.id)
+        new_user = None
+        try:
+            # Create user
+            user_data = schemas.UserCreate(
+                username=accept_data.username,
+                email=invitation.email,
+                password=accept_data.password,
+                full_name=accept_data.full_name,
+                role=rbac.role_value(invitation.role),
+                is_active=True
+            )
+            new_user = crud.create_user(db, user=user_data)
         
+            # Assign to projects (ids already validated above)
+            for project_id in project_ids:
+                crud_rbac.create_project_assignment(
+                    db,
+                    crud_rbac.ProjectAssignmentCreate(
+                        user_id=new_user.id,
+                        project_id=project_id,
+                        # Project role only — never inherit a global ``admin`` invitee
+                        # as project admin on every project they were merely added to.
+                        role=min(
+                            (rbac.role_value(invitation.role), models.Role.MANAGER.value),
+                            key=lambda value: _ROLE_RANK.get(value, 0),
+                        ),
+                        assigned_by=invitation.invited_by,
+                )
+                )
+
+            # Same onboarding checklist a directly-created user gets.
+            crud.initialize_onboarding_checklist(db, new_user.id)
+        
+        except Exception:
+            db.rollback()
+            if new_user is not None:
+                db.delete(new_user)
+                db.commit()
+            db.query(models.UserInvitation).filter(models.UserInvitation.id == invitation.id).update(
+                {models.UserInvitation.is_used: False, models.UserInvitation.accepted_at: None},
+                synchronize_session=False,
+            )
+            db.commit()
+            raise HTTPException(status_code=409, detail="Invitation could not be accepted; it has been restored")
         # Create audit trail
         try:
             from ..services.audit_service import get_audit_service
@@ -1023,7 +1049,7 @@ def register_user_routes(app):
                 raise HTTPException(status_code=400, detail="mute_duration_hours must be at least 1")
             if request.mute_duration_hours > 168:  # Max 1 week
                 raise HTTPException(status_code=400, detail="mute_duration_hours cannot exceed 168 hours (1 week)")
-            user.notifications_muted_until = datetime.now() + timedelta(hours=request.mute_duration_hours)
+            user.notifications_muted_until = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=request.mute_duration_hours)
             # When setting mute duration, also enable DND
             user.do_not_disturb = True
         

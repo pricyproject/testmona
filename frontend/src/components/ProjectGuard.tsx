@@ -21,14 +21,17 @@ export function ProjectGuard({ children }: ProjectGuardProps) {
   const userId = useAuthStore((state) => state.user?.id);
   const numericProjectId = parsePositiveQueryNumber(projectId);
   const listedProject = useProjectStore((state) => state.projects.find(({ id }) => id === numericProjectId));
+  // Always revalidate against the server: a persisted project entry must not
+  // bypass the check (access may have been revoked, or the project deleted,
+  // since it was cached). The persisted entry only fills the first paint.
   const lookup = useQuery<Project>({
     queryKey: ['projectRoute', userId, numericProjectId],
     queryFn: ({ signal }) => projectsAPI.getById(numericProjectId!, signal),
-    enabled: numericProjectId !== undefined && !listedProject,
+    enabled: numericProjectId !== undefined,
     retry: false,
     gcTime: 0,
   });
-  const project = listedProject ?? (lookup.isSuccess ? lookup.data : undefined);
+  const project = lookup.isSuccess ? lookup.data : lookup.isError ? undefined : listedProject;
 
   useEffect(() => {
     if (!listedProject && lookup.error) console.error('Failed to open project:', lookup.error);
@@ -39,7 +42,7 @@ export function ProjectGuard({ children }: ProjectGuardProps) {
     if (project && selectedProject !== project) setSelectedProject(project);
   }, [project]);
 
-  if (project) return <>{children}</>;
+  if (project && !lookup.isError) return <>{children}</>;
 
   if (numericProjectId !== undefined && !lookup.isError) {
     return (

@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { TestCaseVersion, VersionComparisonResponse } from '../../types/versioning';
 import { versioningApi } from '../../api/versioning';
+import { useToast } from '@/hooks/use-toast';
+import { getApiErrorMessage } from '@/lib/api/client';
 
 interface VersionManagerProps {
   testCaseId: number;
@@ -33,10 +35,8 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
   const [selectedVersions, setSelectedVersions] = useState<[TestCaseVersion | null, TestCaseVersion | null]>([null, null]);
   const [comparison, setComparison] = useState<VersionComparisonResponse | null>(null);
   const [loading, setLoading] = useState(false);
-
-  const handleVersionSelect = (_version: TestCaseVersion) => {
-    // Placeholder: a future enhancement could open a modal to view version details.
-  };
+  const [isCreating, setIsCreating] = useState(false);
+  const { toast } = useToast();
 
   const handleCompareVersions = async (fromVersion: TestCaseVersion, toVersion: TestCaseVersion) => {
     setLoading(true);
@@ -47,13 +47,15 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
       setActiveTab('comparison');
     } catch (error) {
       console.error('Error comparing versions:', error);
-      alert('Failed to compare versions');
+      toast({ title: 'Failed to compare versions', description: getApiErrorMessage(error, 'Failed to compare versions'), variant: 'destructive' });
     } finally {
       setLoading(false);
     }
   };
 
   const handleCreateNewVersion = async () => {
+    if (isCreating) return;
+    setIsCreating(true);
     try {
       await versioningApi.createVersion(testCaseId, {
         version_name: `New version - ${new Date().toLocaleDateString()}`,
@@ -69,7 +71,7 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
       setActiveTab('history');
     } catch (error) {
       console.error('Error creating version:', error);
-      alert('Failed to create version');
+      toast({ title: 'Failed to create version', description: getApiErrorMessage(error, 'Failed to create version'), variant: 'destructive' });
     }
   };
 
@@ -101,7 +103,7 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
               </p>
             </div>
             <div className="flex gap-2">
-              <Button onClick={handleCreateNewVersion}>
+              <Button onClick={handleCreateNewVersion} disabled={isCreating}>
                 <Plus className="h-4 w-4 mr-2" />
                 Create Version
               </Button>
@@ -130,7 +132,6 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
         <TabsContent value="history" className="space-y-4">
           <VersionHistory
             testCaseId={testCaseId}
-            onVersionSelect={handleVersionSelect}
             onCompareVersions={handleCompareVersions}
           />
         </TabsContent>
@@ -179,7 +180,7 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
                   <p className="text-sm text-gray-600 mb-3">
                     Create a new version of this test case
                   </p>
-                  <Button size="sm" onClick={handleCreateNewVersion}>
+                  <Button size="sm" onClick={handleCreateNewVersion} disabled={isCreating}>
                     Create New Version
                   </Button>
                 </div>
@@ -192,7 +193,7 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
                   <p className="text-sm text-gray-600 mb-3">
                     Create a branch from an existing version
                   </p>
-                  <Button size="sm" variant="outline">
+                  <Button size="sm" variant="outline" onClick={() => setActiveTab('history')}>
                     Select Version to Branch
                   </Button>
                 </div>
@@ -205,7 +206,7 @@ export const VersionManager: React.FC<VersionManagerProps> = ({
                   <p className="text-sm text-gray-600 mb-3">
                     Rollback to a previous version
                   </p>
-                  <Button size="sm" variant="outline">
+                  <Button size="sm" variant="outline" onClick={() => setActiveTab('history')}>
                     Select Version to Rollback
                   </Button>
                 </div>

@@ -2,11 +2,6 @@ import { Project, TestSuite, TestCase, TestRun, TestResult, User, TestRunStatist
 import { api, resolveProjectSeq, seqAPI, getApiErrorMessage } from "./client";
 
 export const testManagementAPI = {
-  getStatistics: async (projectId?: number) => {
-    const params = projectId ? `?project_id=${projectId}` : '';
-    const response = await api.get(`/test-management/statistics${params}`);
-    return response.data;
-  },
   getUserNotificationPreferences: async () => {
     const response = await api.get('/users/me/notification-preferences');
     return response.data;

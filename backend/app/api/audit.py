@@ -10,7 +10,7 @@ from ..schemas_audit import (
     ActivitySummary, EntityHistory, AuditTrailUpdate
 )
 from .. import rbac
-from ..auth import get_current_user
+from ..auth import get_current_user_check_password_change
 from ..models import AuditAction, EntityType
 from ..services.request_context import get_request_client_ip, get_request_user_agent
 
@@ -53,7 +53,7 @@ async def get_audit_trails(
     limit: int = Query(50, ge=1, le=1000, description="Number of items to return"),
     offset: int = Query(0, ge=0, description="Number of items to skip"),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -111,7 +111,7 @@ async def get_recent_activities(
     limit: int = Query(50, ge=1, le=1000, description="Number of items to return"),
     project_id: Optional[int] = Query(None, ge=1, description="Filter by project ID"),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -136,7 +136,7 @@ async def get_recent_activities(
 @router.get("/project-counts")
 async def get_project_audit_counts(
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -157,7 +157,7 @@ async def get_project_audit_counts(
 async def get_audit_trail(
     audit_id: int,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -183,7 +183,7 @@ async def get_entity_history(
     limit: int = Query(100, ge=1, le=1000, description="Number of items to return"),
     offset: int = Query(0, ge=0, description="Number of items to skip"),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -245,7 +245,7 @@ async def get_user_activity_summary(
     user_id: int,
     days: int = Query(30, ge=1, le=365, description="Number of days to look back"),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -263,7 +263,7 @@ async def get_project_activity_summary(
     project_id: int,
     days: int = Query(30, ge=1, le=365, description="Number of days to look back"),
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -281,7 +281,7 @@ async def update_audit_trail(
     audit_id: int,
     update_data: AuditTrailUpdate,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -307,7 +307,7 @@ async def update_audit_trail(
 async def delete_audit_trail(
     audit_id: int,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -338,7 +338,7 @@ async def delete_audit_trail(
 async def delete_project_audit_trails(
     project_id: int,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """
@@ -375,7 +375,7 @@ async def create_audit_trail(
     audit_data: dict,
     request: Request,
     db: Session = Depends(get_db),
-    current_user = Depends(get_current_user),
+    current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
 ):
     """

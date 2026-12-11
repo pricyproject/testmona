@@ -725,6 +725,20 @@ def make_imported_copy_title(base_title: str, used_titles: Set[str]) -> str:
     return candidate
 
 
+def prune_import_jobs(max_terminal: int = 200) -> None:
+    """Bound the in-memory registry: drop oldest terminal jobs."""
+    terminal = [
+        (job.get("updated_at", ""), job_id)
+        for job_id, job in IMPORT_JOBS.items()
+        if job.get("status") in {"completed", "error", "failed"}
+    ]
+    terminal.sort()
+    excess = len(terminal) - max_terminal
+    if excess > 0:
+        for _, job_id in terminal[:excess]:
+            IMPORT_JOBS.pop(job_id, None)
+
+
 def update_import_job(job_id: Optional[str], **updates: Any) -> None:
     if not job_id or job_id not in IMPORT_JOBS:
         return

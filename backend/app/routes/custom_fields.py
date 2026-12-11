@@ -86,8 +86,8 @@ def register_custom_fields_routes(app):
              dependencies=[Depends(require_project_feature("custom_fields"))])
     def get_custom_fields_definitions(
         project_id: int,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         entity_type: Optional[str] = Query(None, description="Filter to definitions that apply to this entity type"),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
@@ -346,8 +346,8 @@ def register_custom_fields_routes(app):
     @app.get("/custom-field-definitions")
     def read_custom_field_definitions_original(
         project_id: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):

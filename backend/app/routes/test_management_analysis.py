@@ -31,8 +31,8 @@ def register_analysis_routes(app):
     @app.get("/test-mindmaps/", response_model=List[schemas.TestMindmap])
     def read_test_mindmaps(
         project_id: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -102,8 +102,8 @@ def register_analysis_routes(app):
     @app.get("/impact-analyses/", response_model=List[schemas.ImpactAnalysis])
     def read_impact_analyses(
         project_id: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):

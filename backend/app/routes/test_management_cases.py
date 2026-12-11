@@ -268,6 +268,13 @@ def register_case_routes(app):
         # Ensure default priority and test type definitions exist for this project.
         crud.ensure_default_priority_and_test_type_definitions(db, test_suite.project_id, current_user.id)
 
+        if getattr(test_case, "dataset_id", None) is not None:
+            dataset = crud.get_test_dataset(db, dataset_id=test_case.dataset_id)
+            if dataset is None:
+                raise HTTPException(status_code=404, detail="Dataset not found")
+            if dataset.project_id != test_suite.project_id:
+                raise HTTPException(status_code=400, detail="Dataset must belong to the same project as the test case")
+
         if test_case.section_id is not None:
             section = crud.get_test_case_section(db, section_id=test_case.section_id)
             if not section:

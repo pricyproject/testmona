@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatNumber } from '@/utils/datetime';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ScanSearch,
@@ -365,7 +366,7 @@ export function AdvancedSearch() {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { formatDate: fmtDate } = useDateFormat();
   const { toast } = useToast();
 
@@ -681,14 +682,14 @@ export function AdvancedSearch() {
         toast({
           title: t('advancedSearchExportTruncatedTitle'),
           description: t('advancedSearchExportTruncatedDesc', {
-            cap: EXPORT_CAP.toLocaleString(),
-            total: total.toLocaleString(),
+            cap: formatNumber(EXPORT_CAP, language),
+            total: formatNumber(total, language),
           }),
         });
       } else {
         toast({
           title: t('advancedSearchExportDone'),
-          description: t('advancedSearchExportDoneDesc', { count: total.toLocaleString() }),
+          description: t('advancedSearchExportDoneDesc', { count: formatNumber(total, language) }),
         });
       }
     } catch (err) {

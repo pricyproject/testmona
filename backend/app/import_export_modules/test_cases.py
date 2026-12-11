@@ -319,7 +319,7 @@ async def import_test_cases(
                     except Exception:
                         db.rollback()
                 logger.exception("Failed to import test case row %s", row_num)
-                error = f"{row_label}: {str(e)}"
+                error = f"{row_label}: failed to import row"
                 errors.append(error)
                 result.update({"status": "error", "error": error})
                 row_results.append(result)
@@ -356,7 +356,7 @@ async def import_test_cases(
     except Exception as e:
         fail_idempotent_request(db, locals().get('idempotency_record_key'), str(e))
         release_import_lock(db, locals().get('lock_key'), locals().get('lock_owner'))
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error processing file")
 
 
 @router.post("/import-jobs")
@@ -364,6 +364,7 @@ async def create_import_job(
     payload: ImportJobCreate,
     current_user: User = Depends(auth.get_current_active_user),
 ):
+    prune_import_jobs()
     job_id = str(uuid.uuid4())
     now = datetime.now().isoformat()
     IMPORT_JOBS[job_id] = {
@@ -688,7 +689,7 @@ async def import_previewed_test_cases(
         fail_idempotent_request(db, idempotency_record_key, str(exc))
         release_import_lock(db, lock_key, lock_owner)
         logger.exception("Failed to import previewed test cases")
-        raise HTTPException(status_code=500, detail=f"Error importing test cases: {str(exc)}")
+        raise HTTPException(status_code=500, detail="Error importing test cases")
 
 
 @router.get("/export/test-cases/", response_model=ExportTestCasesResponse)
@@ -959,7 +960,7 @@ async def validate_import_file(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error validating file: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error validating file")
 
 
 @router.get("/import/template")

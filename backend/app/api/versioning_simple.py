@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..services.versioning_service import VersioningService
-from ..auth import get_current_user
+from ..auth import get_current_user_check_password_change
 from ..rbac import has_permission
 from ..models import TestCase, User
 from ..schemas import (
@@ -57,7 +57,7 @@ def require_version_permission(current_user: User, db: Session, version, permiss
 def create_version(
     test_case_id: int,
     version_data: TestCaseVersionCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_check_password_change),
     db: Session = Depends(get_db),
     versioning_service: VersioningService = Depends(get_versioning_service)
 ):
@@ -78,7 +78,7 @@ def create_version(
 @router.get("/test-cases/{test_case_id}/versions")
 def get_versions(
     test_case_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_check_password_change),
     db: Session = Depends(get_db),
     versioning_service: VersioningService = Depends(get_versioning_service)
 ):
@@ -113,7 +113,7 @@ def get_versions(
 @router.get("/test-cases/{test_case_id}/versions/latest")
 def get_latest_version(
     test_case_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_check_password_change),
     db: Session = Depends(get_db),
     versioning_service: VersioningService = Depends(get_versioning_service)
 ):
@@ -137,7 +137,7 @@ def get_latest_version(
 @router.post("/versions/compare")
 def compare_versions(
     compare_data: dict,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_check_password_change),
     db: Session = Depends(get_db),
     versioning_service: VersioningService = Depends(get_versioning_service)
 ):
@@ -181,7 +181,7 @@ def compare_versions(
 @router.post("/versions/branch")
 def create_branch(
     branch_data: dict,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_check_password_change),
     db: Session = Depends(get_db),
     versioning_service: VersioningService = Depends(get_versioning_service)
 ):
@@ -223,7 +223,7 @@ def create_branch(
 def rollback_to_version(
     test_case_id: int,
     rollback_data: dict,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_check_password_change),
     db: Session = Depends(get_db),
     versioning_service: VersioningService = Depends(get_versioning_service)
 ):
@@ -257,7 +257,7 @@ def rollback_to_version(
 @router.get("/test-cases/{test_case_id}/stats")
 def get_version_stats(
     test_case_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_check_password_change),
     db: Session = Depends(get_db),
     versioning_service: VersioningService = Depends(get_versioning_service)
 ):

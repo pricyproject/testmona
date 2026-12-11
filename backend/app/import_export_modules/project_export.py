@@ -231,7 +231,7 @@ async def _perform_export(
 
                 # Get test cases for this suite
                 from ..models import TestCase
-                test_cases = db.query(TestCase).filter(TestCase.test_suite_id == ts.id).all()
+                test_cases = db.query(TestCase).filter(TestCase.test_suite_id == ts.id, TestCase.is_deleted.is_not(True)).all()
                 suite_data["test_cases"] = []
 
                 for tc in test_cases:

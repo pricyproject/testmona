@@ -202,6 +202,7 @@ export function WorkInbox() {
   const [items, setItems] = useState<Notification[]>([]);
   const [summary, setSummary] = useState<InboxSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [search, setSearch] = useState('');
@@ -237,6 +238,7 @@ export function WorkInbox() {
 
   const fetchItems = useCallback(async () => {
     setLoading(true);
+    setLoadError(false);
     try {
       const data = await inboxAPI.list({
         status,
@@ -253,6 +255,7 @@ export function WorkInbox() {
       setHasMore(data.length === PAGE_SIZE);
     } catch (error) {
       console.error('Failed to load inbox:', error);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -959,6 +962,13 @@ export function WorkInbox() {
 
             {loading ? (
               <InboxSkeleton />
+            ) : loadError && items.length === 0 ? (
+              <div role="alert" className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+                <p className="text-sm font-semibold">{t('failedToLoadInbox')}</p>
+                <Button variant="outline" size="sm" onClick={() => void fetchItems()}>
+                  {t('retry')}
+                </Button>
+              </div>
             ) : visibleItems.length === 0 ? (
               <EmptyState kind={emptyKind} t={t} />
             ) : (

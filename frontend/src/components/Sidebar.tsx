@@ -201,6 +201,7 @@ export function Sidebar({
 
       {/* Sidebar */}
       <div
+        id="app-sidebar"
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}
         className={`
@@ -290,6 +291,7 @@ export function Sidebar({
                         ) : (
                           <Link
                             to={item.href}
+                            onClick={onClose}
                             className={`
                               group flex items-center py-2.5 text-sm font-medium rounded-lg transition-all duration-300 ease-in-out relative overflow-hidden
                               ${isItemActive
@@ -299,6 +301,7 @@ export function Sidebar({
                               ${showCollapsed ? 'justify-center px-1' : 'px-3'}
                             `}
                             title={showCollapsed ? item.name : undefined}
+                            aria-current={isItemActive ? 'page' : undefined}
                           >
                             <Icon className={`h-5 w-5 ${showCollapsed ? '' : (isRTL ? 'ml-3' : 'mr-3')} transition-all duration-300 ease-in-out shrink-0`} />
                             <span className={`transition-all duration-300 ease-in-out whitespace-nowrap overflow-hidden ${

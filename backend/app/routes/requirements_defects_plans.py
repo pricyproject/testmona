@@ -889,8 +889,8 @@ def register_requirements_defects_plans_routes(app):
              dependencies=[Depends(require_project_feature("requirements"))])
     def read_requirements(
         project_id: int,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         milestone_id: Optional[int] = Query(None, ge=1),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
@@ -1335,6 +1335,7 @@ def register_requirements_defects_plans_routes(app):
 
         if search and search.strip():
             search_value = search.strip()
+            escaped_search_value = search_value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
             search_filters = [
                 models.TestCase.title.icontains(search_value, autoescape=True),
                 models.TestCase.reference.icontains(search_value, autoescape=True),
@@ -1643,13 +1644,14 @@ def register_requirements_defects_plans_routes(app):
         if milestone_id:
             query = query.filter(models.TestPlan.milestone_id == milestone_id)
         if search and search.strip():
-            term = f"%{search.strip()}%"
+            escaped_term = search.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            term = f"%{escaped_term}%"
             query = query.filter(or_(
-                models.TestPlan.title.ilike(term),
-                models.TestPlan.description.ilike(term),
-                models.TestPlan.test_objectives.ilike(term),
-                cast(models.TestPlan.id, String).ilike(term),
-                cast(models.TestPlan.project_seq, String).ilike(term),
+                models.TestPlan.title.ilike(term, escape='\\'),
+                models.TestPlan.description.ilike(term, escape='\\'),
+                models.TestPlan.test_objectives.ilike(term, escape='\\'),
+                cast(models.TestPlan.id, String).ilike(term, escape='\\'),
+                cast(models.TestPlan.project_seq, String).ilike(term, escape='\\'),
             ))
 
         total = query.count()
@@ -2244,7 +2246,7 @@ def register_requirements_defects_plans_routes(app):
         _attach_link_seqs(db, defects)
         return defects
 
-    @app.get("/defects/{defect_id}", response_model=schemas.Defect)
+    @app.get("/defects/{defect_id}", response_model=schemas.Defect, dependencies=[Depends(require_project_feature("defects"))])
     def read_defect(
         defect_id: int,
         db: Session = Depends(get_db),
@@ -2260,7 +2262,7 @@ def register_requirements_defects_plans_routes(app):
         _attach_link_seqs(db, [defect])
         return defect
 
-    @app.get("/defects/{defect_id}/detail", response_model=schemas.DefectDetail)
+    @app.get("/defects/{defect_id}/detail", response_model=schemas.DefectDetail, dependencies=[Depends(require_project_feature("defects"))])
     def read_defect_detail(
         defect_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -3106,7 +3108,7 @@ def register_requirements_defects_plans_routes(app):
             for tp in test_plans
         ]
 
-    @app.get("/test-plans/{test_plan_id}")
+    @app.get("/test-plans/{test_plan_id}", dependencies=[Depends(require_project_feature("test_plans"))])
     def read_test_plan_endpoint(
         test_plan_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -3386,10 +3388,11 @@ def register_requirements_defects_plans_routes(app):
             query = query.filter(models.Requirement.id.notin_(linked_requirement_ids))
 
         if search and search.strip():
-            term = f"%{search.strip()}%"
+            escaped_term = search.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            term = f"%{escaped_term}%"
             query = query.filter(or_(
-                models.Requirement.title.ilike(term),
-                models.Requirement.requirement_id.ilike(term),
+                models.Requirement.title.ilike(term, escape='\\'),
+                models.Requirement.requirement_id.ilike(term, escape='\\'),
             ))
 
         total = query.count()
@@ -3530,11 +3533,12 @@ def register_requirements_defects_plans_routes(app):
 
         if search and search.strip():
             search_value = search.strip()
+            escaped_search_value = search_value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
             search_filters = [
-                models.TestCase.title.ilike(f"%{search_value}%"),
-                models.TestCase.reference.ilike(f"%{search_value}%"),
-                models.TestCase.tags_cache.ilike(f"%{search_value}%"),
-                cast(models.TestCase.id, String).ilike(f"%{search_value}%"),
+                models.TestCase.title.ilike(f"%{escaped_search_value}%", escape='\\'),
+                models.TestCase.reference.ilike(f"%{escaped_search_value}%", escape='\\'),
+                models.TestCase.tags_cache.ilike(f"%{escaped_search_value}%", escape='\\'),
+                cast(models.TestCase.id, String).ilike(f"%{escaped_search_value}%", escape='\\'),
             ]
             numeric_search = search_value.upper().replace("TC-", "")
             if numeric_search.isdigit():

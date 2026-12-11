@@ -225,7 +225,13 @@ def register_section_step_routes(app):
             raise HTTPException(status_code=404, detail="Test case step not found")
         
         test_case = crud.get_test_case(db, test_case_id=db_step.test_case_id)
-        if not rbac.has_permission(current_user, "write", test_case.project_id, db):
+        if test_case is None:
+            raise HTTPException(status_code=404, detail="Test case not found")
+        project_id = test_case.project_id
+        if project_id is None and test_case.test_suite_id is not None:
+            suite = crud.get_test_suite(db, test_suite_id=test_case.test_suite_id)
+            project_id = suite.project_id if suite else None
+        if project_id is None or not rbac.has_permission(current_user, "write", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         
         return crud.update_test_case_step(db, step_id=step_id, step=step)
@@ -241,7 +247,13 @@ def register_section_step_routes(app):
             raise HTTPException(status_code=404, detail="Test case step not found")
         
         test_case = crud.get_test_case(db, test_case_id=db_step.test_case_id)
-        if not rbac.has_permission(current_user, "delete", test_case.project_id, db):
+        if test_case is None:
+            raise HTTPException(status_code=404, detail="Test case not found")
+        project_id = test_case.project_id
+        if project_id is None and test_case.test_suite_id is not None:
+            suite = crud.get_test_suite(db, test_suite_id=test_case.test_suite_id)
+            project_id = suite.project_id if suite else None
+        if project_id is None or not rbac.has_permission(current_user, "delete", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         
         crud.delete_test_case_step(db, step_id=step_id)

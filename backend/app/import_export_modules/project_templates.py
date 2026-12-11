@@ -300,7 +300,7 @@ async def validate_project_import(
                     })
 
             except Exception as e:
-                raise HTTPException(status_code=400, detail=f"Invalid CSV format: {str(e)}")
+                raise HTTPException(status_code=400, detail="Invalid CSV format")
         else:
             raise HTTPException(status_code=400, detail="Only JSON and CSV files are supported")
 
@@ -320,4 +320,4 @@ async def validate_project_import(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error validating file: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error validating file")

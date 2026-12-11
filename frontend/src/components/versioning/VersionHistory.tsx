@@ -19,6 +19,8 @@ import {
   Calendar
 } from 'lucide-react';
 import { useDateFormat } from '@/hooks/useDateFormat';
+import { useToast } from '@/hooks/use-toast';
+import { getApiErrorMessage } from '@/lib/api/client';
 import { TestCaseVersion, VersionTag } from '../../types/versioning';
 import { versioningApi } from '../../api/versioning';
 
@@ -82,9 +84,14 @@ export const VersionHistory: React.FC<VersionHistoryProps> = ({
   };
 
   const handleVersionSelect = (version: TestCaseVersion) => {
-    if (onVersionSelect) {
-      onVersionSelect(version);
-    }
+    // "View" expands the version details inline (previously a no-op in the
+    // manager, so the button appeared dead).
+    setExpandedVersions((prev) => {
+      const next = new Set(prev);
+      if (next.has(version.id)) next.delete(version.id); else next.add(version.id);
+      return next;
+    });
+    onVersionSelect?.(version);
   };
 
   const handleVersionCompare = (version: TestCaseVersion) => {
@@ -115,7 +122,7 @@ export const VersionHistory: React.FC<VersionHistoryProps> = ({
       );
       await fetchVersions(); // Refresh the version list
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to rollback');
+      toast({ title: 'Rollback failed', description: getApiErrorMessage(err, 'Failed to rollback'), variant: 'destructive' });
     }
   };
 
@@ -125,7 +132,7 @@ export const VersionHistory: React.FC<VersionHistoryProps> = ({
 
     const branchName = input.trim();
     if (!branchName) {
-      alert('Branch name cannot be empty.');
+      toast({ title: 'Branch name cannot be empty', variant: 'destructive' });
       return;
     }
 
@@ -137,7 +144,7 @@ export const VersionHistory: React.FC<VersionHistoryProps> = ({
       );
       await fetchVersions(); // Refresh the version list
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to create branch');
+      toast({ title: 'Failed to create branch', description: getApiErrorMessage(err, 'Failed to create branch'), variant: 'destructive' });
     }
   };
 
@@ -146,6 +153,7 @@ export const VersionHistory: React.FC<VersionHistoryProps> = ({
   };
 
   const { formatRelative } = useDateFormat();
+  const { toast } = useToast();
   const formatDate = (dateString: string) => formatRelative(dateString);
 
   if (loading) {

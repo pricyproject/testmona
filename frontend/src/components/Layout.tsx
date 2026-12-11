@@ -114,6 +114,7 @@ export function Layout({ children }: LayoutProps) {
         <div className="print:hidden">
           <Navbar
             onMobileMenuToggle={handleMobileMenuToggle}
+            mobileMenuOpen={sidebarOpen}
             isSidebarCollapsed={sidebarCollapsed}
             onSidebarToggle={handleSidebarToggle}
             theme={theme}

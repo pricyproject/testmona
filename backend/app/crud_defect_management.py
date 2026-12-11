@@ -114,10 +114,10 @@ def get_defects_management(
         # Escape SQL wildcard characters to prevent SQL injection
         escaped_search = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         search_filter = or_(
-            models.Defect.title.ilike(f"%{escaped_search}%"),
-            models.Defect.description.ilike(f"%{escaped_search}%"),
-            models.Defect.defect_id.ilike(f"%{escaped_search}%"),
-            models.Defect.tags.ilike(f"%{escaped_search}%")
+            models.Defect.title.ilike(f"%{escaped_search}%", escape='\\'),
+            models.Defect.description.ilike(f"%{escaped_search}%", escape='\\'),
+            models.Defect.defect_id.ilike(f"%{escaped_search}%", escape='\\'),
+            models.Defect.tags.ilike(f"%{escaped_search}%", escape='\\')
         )
         query = query.filter(search_filter)
     

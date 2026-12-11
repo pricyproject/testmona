@@ -222,7 +222,7 @@ def register_system_settings_routes(app):
         }
     
     @app.get("/system/settings", response_model=List[schemas.SystemSettings])
-    def get_system_settings(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: schemas.User = Depends(get_current_active_user)):
+    def get_system_settings(skip: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db), current_user: schemas.User = Depends(get_current_active_user)):
         # Only admins can view system settings
         rbac.require_admin(current_user, 'Not authorized to view system settings')
         
@@ -257,7 +257,7 @@ def register_system_settings_routes(app):
 
     @app.get("/system/settings/signup-history")
     def get_signup_history(
-        skip: int = 0,
+        skip: int = Query(0, ge=0),
         limit: int = 50,
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
@@ -532,7 +532,7 @@ def register_system_settings_routes(app):
             return {"message": f"Successfully deleted {count} audit trail records"}
         except Exception as e:
             db.rollback()
-            raise HTTPException(status_code=500, detail=f"Failed to delete audit trails: {str(e)}")
+            raise HTTPException(status_code=500, detail="Failed to delete audit trails")
 
     @app.put("/system/settings/{key}")
     def update_system_setting(

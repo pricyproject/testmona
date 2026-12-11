@@ -493,19 +493,20 @@ def _doc_filter_conditions(
     if status:
         conds.append(D.status == models.DocStatus(status.strip().lower()))
     if tag:
-        tag_value = tag.strip().replace(" ", "")
+        tag_value = tag.strip().replace(' ', '').replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         normalized_tags = func.replace(D.tags, " ", "")
         conds.append(
             or_(
-                normalized_tags.ilike(tag_value),
-                normalized_tags.ilike(f"{tag_value},%"),
-                normalized_tags.ilike(f"%,{tag_value},%"),
-                normalized_tags.ilike(f"%,{tag_value}"),
+                normalized_tags.ilike(tag_value, escape='\\'),
+                normalized_tags.ilike(f"{tag_value},%", escape='\\'),
+                normalized_tags.ilike(f"%,{tag_value},%", escape='\\'),
+                normalized_tags.ilike(f"%,{tag_value}", escape='\\'),
             )
         )
     if q:
-        like = f"%{q.strip()}%"
-        conds.append(or_(D.title.ilike(like), D.content_markdown.ilike(like)))
+        escaped_q = q.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        like = f"%{escaped_q}%"
+        conds.append(or_(D.title.ilike(like, escape='\\'), D.content_markdown.ilike(like, escape='\\')))
     requirement_id = linked_requirement_id or exclude_requirement_id
     if requirement_id is not None:
         link = models.DocRequirementLink

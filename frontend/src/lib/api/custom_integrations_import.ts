@@ -127,14 +127,6 @@ export const jiraAPI = {
 
 // User Preferences API
 export const userPreferencesAPI = {
-  get: async () => {
-    const response = await api.get('/user-preferences');
-    return response.data;
-  },
-  update: async (preferences: any) => {
-    const response = await api.put('/user-preferences', preferences);
-    return response.data;
-  },
   getItemsPerPage: async () => {
     const response = await api.get('/user/preferences/items-per-page');
     return response.data;

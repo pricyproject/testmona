@@ -340,17 +340,23 @@ function AppWithRouter() {
         } />
         <Route path="/projects/:projectId/test-runs/:id" element={
           <ProjectGuard>
-            <TestRunDetail />
+            <FeatureGuard feature="test_runs">
+              <TestRunDetail />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/test-runs/:testRunId/report" element={
           <ProjectGuard>
-            <TestRunReport />
+            <FeatureGuard feature="test_runs">
+              <TestRunReport />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/test-runs/:testRunId/test-cases/:testCaseId" element={
           <ProjectGuard>
-            <TestCaseExecution />
+            <FeatureGuard feature="test_runs">
+              <TestCaseExecution />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/matrix-runs" element={
@@ -415,17 +421,23 @@ function AppWithRouter() {
         } />
         <Route path="/projects/:projectId/docs/:docId" element={
           <ProjectGuard>
-            <DocDetail />
+            <FeatureGuard feature="doc_hub">
+              <DocDetail />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/docs/:docId/revisions" element={
           <ProjectGuard>
-            <DocDetail initialTab="revisions" />
+            <FeatureGuard feature="doc_hub">
+              <DocDetail initialTab="revisions" />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/docs/:docId/edit" element={
           <ProjectGuard>
-            <DocEditor />
+            <FeatureGuard feature="doc_hub">
+              <DocEditor />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/defects" element={
@@ -444,7 +456,9 @@ function AppWithRouter() {
         } />
         <Route path="/projects/:projectId/defects/:defectId" element={
           <ProjectGuard>
-            <DefectDetail />
+            <FeatureGuard feature="defects">
+              <DefectDetail />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         <Route path="/projects/:projectId/advanced-search" element={
@@ -470,7 +484,9 @@ function AppWithRouter() {
         } />
         <Route path="/projects/:projectId/test-plans/:testPlanId" element={
           <ProjectGuard>
-            <TestPlanDetail />
+            <FeatureGuard feature="test_plans">
+              <TestPlanDetail />
+            </FeatureGuard>
           </ProjectGuard>
         } />
         {/* Reports: a shared layout shell with one child page per section, so each

@@ -1,5 +1,30 @@
 import axios from "axios";
 import { useAuthStore } from "@/stores/authStore";
+import { queryClient } from "@/lib/queryClient";
+import { useProjectStore } from "@/stores/projectStore";
+
+// Session-expiry cleanup shared by both failure paths: dropping only the
+// auth state left the previous user's query cache and persisted project
+// list behind for whoever signs in next on this browser.
+function clearSessionState(): void {
+  localStorage.removeItem("token");
+  localStorage.removeItem("refreshToken");
+  queryClient.clear();
+  useProjectStore.getState().clearProjects();
+  useAuthStore.setState({
+    token: null,
+    refreshToken: null,
+    isAuthenticated: false,
+    user: null,
+  });
+}
+
+function isAuthPath(url: string): boolean {
+  const path = url.split("?")[0];
+  return ["/refresh", "/token", "/logout", "/register"].some(
+    (p) => path === p || path.endsWith(p),
+  );
+}
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
@@ -75,11 +100,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && requestUrl.startsWith("/analytics/shareable-reports/shared/")) {
       return Promise.reject(error);
     }
-    const isAuthEndpoint =
-      requestUrl.includes("/refresh") ||
-      requestUrl.includes("/token") ||
-      requestUrl.includes("/login") ||
-      requestUrl.includes("/logout");
+    const isAuthEndpoint = isAuthPath(requestUrl);
 
     if (error.response?.status === 403 &&
         error.response?.data?.detail?.includes("Password change required")) {
@@ -107,6 +128,7 @@ api.interceptors.response.use(
           if (token) {
             originalRequest.headers.Authorization = `Bearer ${token}`;
           }
+          originalRequest._retry = true;
           return api(originalRequest);
         } catch (refreshError) {
           return Promise.reject(refreshError);
@@ -136,15 +158,7 @@ api.interceptors.response.use(
         if (!axios.isAxiosError(refreshError) || refreshError.response?.status !== 401) {
           console.error("Token refresh failed:", refreshError);
         }
-        localStorage.removeItem("token");
-        localStorage.removeItem("refreshToken");
-
-        useAuthStore.setState({
-          token: null,
-          refreshToken: null,
-          isAuthenticated: false,
-          user: null,
-        });
+        clearSessionState();
 
         if (window.location.pathname !== "/login") {
           const next = encodeURIComponent(window.location.pathname + window.location.search);
@@ -158,14 +172,7 @@ api.interceptors.response.use(
     }
 
     if (error.response?.status === 401 && isAuthEndpoint) {
-      localStorage.removeItem("token");
-      localStorage.removeItem("refreshToken");
-      useAuthStore.setState({
-        token: null,
-        refreshToken: null,
-        isAuthenticated: false,
-        user: null,
-      });
+      clearSessionState();
       if (window.location.pathname !== "/login") {
         const next = encodeURIComponent(window.location.pathname + window.location.search);
         window.location.href = `/login?next=${next}`;

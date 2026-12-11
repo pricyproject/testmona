@@ -379,6 +379,9 @@ class User(BaseModel):
     force_password_change: bool = False
     two_factor_enabled: bool = False
     session_version: int = 0
+    notifications_muted_until: Optional[datetime] = None
+    do_not_disturb: bool = False
+    notification_sound_enabled: bool = True
     created_at: datetime
     updated_at: Optional[datetime] = None
 

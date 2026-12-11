@@ -401,7 +401,7 @@ def _upcoming_items(db, project_id):
     pending_reviews = db.query(models.TestCase).join(models.TestSuite).filter(
         models.TestSuite.project_id == project_id,
         models.TestCase.status.in_(["pending_review", "draft"]),
-        models.TestCase.is_deleted == False,
+        models.TestCase.is_deleted.is_not(True),
     ).order_by(models.TestCase.created_at.desc()).limit(10).all()
     milestone = db.query(models.Milestone).filter(
         models.Milestone.project_id == project_id,
@@ -417,7 +417,7 @@ def _upcoming_items(db, project_id):
         "pending_reviews_count": db.query(models.TestCase).join(models.TestSuite).filter(
             models.TestSuite.project_id == project_id,
             models.TestCase.status.in_(["pending_review", "draft"]),
-            models.TestCase.is_deleted == False,
+            models.TestCase.is_deleted.is_not(True),
         ).count(),
         "release_deadline": milestone.target_date.strftime("%Y-%m-%d") if milestone and milestone.target_date else "N/A",
         "milestone": {
@@ -798,7 +798,7 @@ def register_analytics_dashboard_routes(app):
         test_suite_ids = [row.id for row in db.query(TestSuite.id).filter(TestSuite.project_id == project_id).all()]
         total_test_cases = (
             db.query(TestCase)
-            .filter(TestCase.test_suite_id.in_(test_suite_ids), TestCase.is_deleted == False)
+            .filter(TestCase.test_suite_id.in_(test_suite_ids), TestCase.is_deleted.is_not(True))
             .count()
             if test_suite_ids else 0
         )
@@ -824,7 +824,7 @@ def register_analytics_dashboard_routes(app):
             TestSuite.project_id == project_id,
             TestCase.created_at >= start_dt,
             TestCase.created_at <= end_dt,
-            TestCase.is_deleted == False,
+            TestCase.is_deleted.is_not(True),
         ).group_by(func.date(TestCase.created_at)).all()
 
         defect_rows = db.query(
@@ -986,7 +986,7 @@ def register_analytics_dashboard_routes(app):
 
         test_cases = db.query(TestCase).join(TestSuite).filter(
             TestSuite.project_id == project_id,
-            TestCase.is_deleted == False,
+            TestCase.is_deleted.is_not(True),
         ).all()
         test_case_ids = [test_case.id for test_case in test_cases]
         # One window query for the latest result per case instead of a query per
@@ -1156,7 +1156,7 @@ def register_analytics_dashboard_routes(app):
                 # Batch-fetch all active test case IDs across all projects in one query
                 active_suite_filter = (models.TestSuite.status.is_(None)) | (models.TestSuite.status == models.Status.ACTIVE)
                 active_case_filter = (models.TestCase.status.is_(None)) | (models.TestCase.status == "active")
-                not_deleted_case_filter = (models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted == False)
+                not_deleted_case_filter = (models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_not(True))
                 tc_rows = (
                     db.query(models.TestCase.id, models.TestCase.reference)
                     .join(models.TestSuite)
@@ -1440,8 +1440,8 @@ def register_analytics_dashboard_routes(app):
         project_id: int,
         metric_type: str = None,
         time_period: str = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -1496,7 +1496,13 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=404, detail="Test result not found")
         
         test_case = db.query(models.TestCase).filter(models.TestCase.id == test_result.test_case_id).first()
-        if not rbac.has_permission(current_user, "write", test_case.project_id, db):
+        if test_case is None:
+            raise HTTPException(status_code=404, detail="Test case not found")
+        project_id = test_case.project_id
+        if project_id is None and test_case.test_suite_id is not None:
+            suite = db.query(models.TestSuite).filter(models.TestSuite.id == test_case.test_suite_id).first()
+            project_id = suite.project_id if suite else None
+        if project_id is None or not rbac.has_permission(current_user, "write", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         
         db_step = create_test_step_result(db=db, step_result=step_result)
@@ -1512,7 +1518,7 @@ def register_analytics_dashboard_routes(app):
                 action=AuditAction.CREATE.value,
                 entity_type=EntityType.TEST_STEP_RESULT.value,
                 entity_id=db_step.id,
-                project_id=test_case.project_id,
+                project_id=project_id,
                 description=f"Test step result created for test result {step_result.test_result_id}",
             )
             audit_service.create_audit_trail(audit_data)
@@ -1533,7 +1539,13 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=404, detail="Test result not found")
         
         test_case = db.query(models.TestCase).filter(models.TestCase.id == test_result.test_case_id).first()
-        if not rbac.has_permission(current_user, "read", test_case.project_id, db):
+        if test_case is None:
+            raise HTTPException(status_code=404, detail="Test case not found")
+        project_id = test_case.project_id
+        if project_id is None and test_case.test_suite_id is not None:
+            suite = db.query(models.TestSuite).filter(models.TestSuite.id == test_case.test_suite_id).first()
+            project_id = suite.project_id if suite else None
+        if project_id is None or not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         
         return get_test_step_results_by_test_result(db, test_result_id)
@@ -1618,8 +1630,8 @@ def register_analytics_dashboard_routes(app):
     def get_shareable_reports_endpoint(
         project_id: int,
         created_by: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -1860,8 +1872,8 @@ def register_analytics_dashboard_routes(app):
     @app.get("/analytics/root-cause-analysis/{project_id}", response_model=List[schemas.RootCauseAnalysis])
     def get_root_cause_analyses_endpoint(
         project_id: int,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -2102,7 +2114,7 @@ def register_analytics_dashboard_routes(app):
             TestSuite.project_id == project_id,
             TestCase.created_at >= start_dt,
             TestCase.created_at <= end_dt,
-            TestCase.is_deleted == False,
+            TestCase.is_deleted.is_not(True),
         ).group_by(func.date(TestCase.created_at)).all()
         
         test_cases_modified = db.query(
@@ -2113,7 +2125,7 @@ def register_analytics_dashboard_routes(app):
             TestCase.updated_at >= start_dt,
             TestCase.updated_at <= end_dt,
             TestCase.updated_at.isnot(None),
-            TestCase.is_deleted == False,
+            TestCase.is_deleted.is_not(True),
         ).group_by(func.date(TestCase.updated_at)).all()
         
         test_executions = db.query(

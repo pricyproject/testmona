@@ -592,7 +592,7 @@ def _build_case_index(db: Session, project_id: int) -> dict:
         db.query(models.TestCase)
         .join(models.TestSuite, models.TestSuite.id == models.TestCase.test_suite_id)
         .filter(models.TestSuite.project_id == project_id)
-        .filter(models.TestCase.is_deleted == False)  # noqa: E712
+        .filter(models.TestCase.is_deleted.is_not(True))  # noqa: E712
         .options(joinedload(models.TestCase.test_suite))
         .all()
     )

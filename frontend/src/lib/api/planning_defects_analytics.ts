@@ -149,11 +149,6 @@ export const analyticsAPI = {
     const response = await api.post(`/analytics/dashboard`, { project_id: projectId });
     return response.data;
   },
-  getKPIs: async (projectId?: number) => {
-    const params = projectId ? `?project_id=${projectId}` : '';
-    const response = await api.get(`/analytics/kpis${params}`);
-    return response.data;
-  },
   getDashboardAnalytics: async (projectId: number, timeRange: string) => {
     const params = `?project_id=${projectId}&time_range=${timeRange}`;
     const response = await api.get(`/analytics/dashboard/analytics${params}`);

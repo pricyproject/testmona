@@ -59,8 +59,8 @@ def register_definitions_routes(app):
     @app.get("/test-type-definitions/", response_model=List[schemas.TestTypeDefinition])
     def read_test_type_definitions(
         project_id: Optional[int] = Query(None),
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -131,8 +131,8 @@ def register_definitions_routes(app):
     @app.get("/priority-definitions/", response_model=List[schemas.PriorityDefinition])
     def read_priority_definitions(
         project_id: Optional[int] = Query(None),
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):

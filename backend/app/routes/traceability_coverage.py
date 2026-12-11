@@ -66,7 +66,7 @@ def register_traceability_coverage_routes(app):
             test_case_scope = [
                 TestSuite.project_id == project_id,
                 TestCase.test_suite_id == TestSuite.id,
-                TestCase.is_deleted.is_(False),
+                TestCase.is_deleted.is_not(True),
             ]
             if test_case_condition is not None:
                 test_case_scope.append(test_case_condition)
@@ -138,7 +138,7 @@ def register_traceability_coverage_routes(app):
                 TestCase.test_suite_id == TestSuite.id,
             ).where(
                 TestSuite.project_id == project_id,
-                TestCase.is_deleted.is_(False),
+                TestCase.is_deleted.is_not(True),
             ).subquery()
             matching_status_test_cases = select(latest_result_rank.c.test_case_id).where(
                 latest_result_rank.c.result_rank == 1,
@@ -183,7 +183,7 @@ def register_traceability_coverage_routes(app):
             ).filter(
                 TraceabilityMatrix.requirement_id.in_(requirement_ids),
                 TestSuite.project_id == project_id,
-                TestCase.is_deleted.is_(False),
+                TestCase.is_deleted.is_not(True),
             ).all()
             for entry in traceability_entries:
                 entries_by_requirement.setdefault(entry.requirement_id, {})[entry.test_case_id] = entry
@@ -201,7 +201,7 @@ def register_traceability_coverage_routes(app):
             ).filter(
                 link_table.c.requirement_id.in_(requirement_ids),
                 TestSuite.project_id == project_id,
-                TestCase.is_deleted.is_(False),
+                TestCase.is_deleted.is_not(True),
             ).all()
             for requirement_id, test_case_id in association_rows:
                 linked_test_case_ids.setdefault(requirement_id, set()).add(test_case_id)
@@ -215,7 +215,7 @@ def register_traceability_coverage_routes(app):
             ).filter(
                 Requirement.id.in_(requirement_ids),
                 TestSuite.project_id == project_id,
-                TestCase.is_deleted.is_(False),
+                TestCase.is_deleted.is_not(True),
             ).all()
             for requirement_id, test_case_id in legacy_rows:
                 linked_test_case_ids.setdefault(requirement_id, set()).add(test_case_id)
@@ -320,7 +320,7 @@ def register_traceability_coverage_routes(app):
                 TestSuite, TestCase.test_suite_id == TestSuite.id,
             ).filter(
                 TestSuite.project_id == project_id,
-                TestCase.is_deleted.is_(False),
+                TestCase.is_deleted.is_not(True),
             ).all()
         ]
         project_blocked_test_cases = 0
@@ -540,8 +540,8 @@ def register_traceability_coverage_routes(app):
     def read_coverage_reports(
         project_id: int,
         test_run_id: int = None,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -675,8 +675,8 @@ def register_traceability_coverage_routes(app):
     @app.get("/jira-integrations/", response_model=List[schemas.JiraIntegration])
     def read_jira_integrations(
         project_id: int,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -835,8 +835,8 @@ def register_traceability_coverage_routes(app):
     @app.get("/jira-issues")
     def read_jira_issues(
         integration_id: int,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):

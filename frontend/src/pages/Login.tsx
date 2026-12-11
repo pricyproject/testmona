@@ -11,6 +11,7 @@ import { ArrowLeft, Eye, EyeOff, LogIn, ShieldCheck } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAppName } from '@/hooks/useAppName';
 import { resolveSafeRedirect } from '@/utils/safeRedirect';
+import { getApiErrorMessage } from '@/lib/api/client';
 
 const normalizeTwoFactorInput = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16);
 
@@ -80,7 +81,7 @@ export function Login() {
       }
       navigate(resolveSafeRedirect(searchParams.get('next')) || '/dashboard');
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('loginFailed'));
+      setError(getApiErrorMessage(err, t('loginFailed')));
       if (requiresTwoFactor) {
         setValue('twoFactorCode', '');
       }
@@ -128,7 +129,12 @@ export function Login() {
                         disabled={isLoading}
                         autoComplete="username"
                         {...register('usernameOrEmail', { required: true })}
+                        aria-invalid={Boolean(formState.errors.usernameOrEmail)}
+                        aria-describedby={formState.errors.usernameOrEmail ? 'username-or-email-error' : undefined}
                       />
+                      {formState.errors.usernameOrEmail && (
+                        <p id="username-or-email-error" role="alert" className="mt-1 text-sm text-destructive">{t('thisFieldIsRequired')}</p>
+                      )}
                     </div>
 
                     <div>
@@ -142,7 +148,12 @@ export function Login() {
                           autoComplete="current-password"
                           className={isRTL ? 'pl-10' : 'pr-10'}
                           {...register('password', { required: true })}
+                          aria-invalid={Boolean(formState.errors.password)}
+                          aria-describedby={formState.errors.password ? 'password-error' : undefined}
                         />
+                        {formState.errors.password && (
+                          <p id="password-error" role="alert" className="mt-1 text-sm text-destructive">{t('thisFieldIsRequired')}</p>
+                        )}
                         <Button
                           type="button"
                           variant="ghost"

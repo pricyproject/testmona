@@ -19,6 +19,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
@@ -51,6 +61,8 @@ export function SavedFilters({ projectId, scope, currentDefinition, hasActiveFil
   const [newShared, setNewShared] = useState(false);
   const [newDefault, setNewDefault] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [filterToDelete, setFilterToDelete] = useState<SavedFilter | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -131,17 +143,21 @@ export function SavedFilters({ projectId, scope, currentDefinition, hasActiveFil
   };
 
   const handleDelete = async (filter: SavedFilter) => {
+    setIsDeleting(true);
     try {
       await savedFiltersAPI.remove(filter.id);
       setFilters((prev) => prev.filter((row) => row.id !== filter.id));
       if (appliedId === filter.id) setAppliedId(null);
       toast({ title: t('success'), description: t('savedFilterRemoved') });
+      setFilterToDelete(null);
     } catch (err) {
       toast({
         title: t('error'),
         description: getApiErrorMessage(err, t('failedToDeleteSavedFilter')),
         variant: 'destructive',
       });
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -215,23 +231,25 @@ export function SavedFilters({ projectId, scope, currentDefinition, hasActiveFil
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
-                        className="rounded p-1 hover:bg-accent"
+                        className="rounded p-1.5 hover:bg-accent"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleSetDefault(filter);
                         }}
                         title={filter.is_default ? t('unsetDefaultFilter') : t('setDefaultFilter')}
+                        aria-label={filter.is_default ? t('unsetDefaultFilter') : t('setDefaultFilter')}
                       >
                         <Star className={`h-3 w-3 ${filter.is_default ? 'fill-amber-500 text-amber-500' : 'text-muted-foreground'}`} />
                       </button>
                       <button
                         type="button"
-                        className="rounded p-1 hover:bg-destructive/10 text-destructive"
+                        className="rounded p-1.5 hover:bg-destructive/10 text-destructive"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDelete(filter);
+                          setFilterToDelete(filter);
                         }}
                         title={t('delete')}
+                        aria-label={t('delete')}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -263,8 +281,9 @@ export function SavedFilters({ projectId, scope, currentDefinition, hasActiveFil
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-2">
-              <Label>{t('name')}</Label>
+              <Label htmlFor="saved-filter-name">{t('name')}</Label>
               <Input
+                id="saved-filter-name"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => {
@@ -297,6 +316,25 @@ export function SavedFilters({ projectId, scope, currentDefinition, hasActiveFil
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <AlertDialog open={filterToDelete !== null} onOpenChange={(open) => { if (!open && !isDeleting) setFilterToDelete(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('confirmDelete')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {filterToDelete ? t('areYouSureToDeleteSuite', { name: filterToDelete.name }) : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeleting}>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={isDeleting}
+              onClick={(e) => { e.preventDefault(); if (filterToDelete) void handleDelete(filterToDelete); }}
+            >
+              {t('delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
