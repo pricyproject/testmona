@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
-import { usePermissions } from '@/hooks/usePermissions';
+import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { SharedStep, SharedStepCreate } from '@/types';
 import {
   useSharedSteps,
@@ -77,7 +77,10 @@ export function SharedSteps() {
   const { t, isRTL } = useTranslation();
   const { formatDateTime: fmtDateTime } = useDateFormat();
   const formatDateTime = (value?: string, fallback = '') => (value ? fmtDateTime(value) || fallback : fallback);
-  const { canWrite } = usePermissions();
+  // Project-scoped: a global tester who is a viewer in this project must not
+  // see controls that always 403. Delete needs the stricter delete permission.
+  const projectIdForPerms = projectId && Number.isInteger(Number(projectId)) && Number(projectId) > 0 ? Number(projectId) : null;
+  const { canWrite, canDelete } = useProjectPermissions(projectIdForPerms);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [selectedStep, setSelectedStep] = useState<SharedStep | null>(null);
@@ -301,10 +304,11 @@ export function SharedSteps() {
     setPendingCloseDialog(null);
   };
 
-  const handleKeyDown = (event: React.KeyboardEvent) => {
+  const handleKeyDown = (mode: 'create' | 'edit') => (event: React.KeyboardEvent) => {
     if (event.ctrlKey && event.key === 'Enter') {
       event.preventDefault();
-      handleCreateSharedStep();
+      if (mode === 'create') void handleCreateSharedStep();
+      else void handleEditSharedStep();
     }
   };
 
@@ -447,7 +451,7 @@ export function SharedSteps() {
               </Button>
             </DialogTrigger>
           )}
-          <DialogContent isRTL={isRTL} className="sm:max-w-[600px]" onKeyDown={handleKeyDown}>
+          <DialogContent isRTL={isRTL} className="sm:max-w-[600px]" onKeyDown={handleKeyDown('create')}>
             <DialogHeader>
               <DialogTitle>{t('createNewSharedStep')}</DialogTitle>
               <DialogDescription>{t('createNewSharedStepDescription')}</DialogDescription>
@@ -527,7 +531,7 @@ export function SharedSteps() {
                       ? t('createFirstSharedStep')
                       : t('selectProjectForSharedSteps')}
                 </p>
-                {!searchTerm && numericProjectId && (
+                {!searchTerm && numericProjectId && canWrite && (
                   <Button onClick={() => setIsCreateDialogOpen(true)}>
                     <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
                     {t('createSharedStep')}
@@ -553,6 +557,7 @@ export function SharedSteps() {
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
+                      {canWrite && (<>
                       <Button
                         variant="outline"
                         size="sm"
@@ -577,6 +582,8 @@ export function SharedSteps() {
                       >
                         <Edit className="h-4 w-4" />
                       </Button>
+                      </>)}
+                      {canDelete && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -591,6 +598,7 @@ export function SharedSteps() {
                           <Trash2 className="h-4 w-4" />
                         )}
                       </Button>
+                      )}
                     </div>
                   </div>
                 </CardHeader>
@@ -640,7 +648,7 @@ export function SharedSteps() {
       </Dialog>
 
       <Dialog open={isEditDialogOpen} onOpenChange={handleEditDialogOpenChange}>
-        <DialogContent isRTL={isRTL} className="sm:max-w-[600px]">
+        <DialogContent isRTL={isRTL} className="sm:max-w-[600px]" onKeyDown={handleKeyDown('edit')}>
           <DialogHeader>
             <DialogTitle>{t('editSharedStep')}</DialogTitle>
             <DialogDescription>{t('editSharedStepDescription')}</DialogDescription>

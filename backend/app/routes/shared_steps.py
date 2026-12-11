@@ -26,7 +26,7 @@ def register_shared_steps_routes(app):
         return project
     
     # Shared Steps Endpoints
-    @app.post("/shared-steps/", response_model=schemas.SharedStep,
+    @app.post("/shared-steps/", response_model=schemas.SharedStep, status_code=201,
               dependencies=[Depends(require_project_feature("shared_steps"))])
     def create_shared_step(
         step: schemas.SharedStepCreate,
@@ -81,7 +81,8 @@ def register_shared_steps_routes(app):
         accessible_project_ids = [project.id for project in rbac.get_accessible_projects(current_user, db)]
         return crud.get_shared_steps(db, project_ids=accessible_project_ids, skip=skip, limit=limit)
 
-    @app.get("/shared-steps/{step_id}", response_model=schemas.SharedStep)
+    @app.get("/shared-steps/{step_id}", response_model=schemas.SharedStep,
+         dependencies=[Depends(require_project_feature("shared_steps"))])
     def read_shared_step(
         step_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -96,7 +97,8 @@ def register_shared_steps_routes(app):
         
         return step
 
-    @app.put("/shared-steps/{step_id}", response_model=schemas.SharedStep)
+    @app.put("/shared-steps/{step_id}", response_model=schemas.SharedStep,
+         dependencies=[Depends(require_project_feature("shared_steps"))])
     def update_shared_step(
         step: schemas.SharedStepUpdate,
         step_id: int = Path(..., ge=1),
@@ -132,7 +134,8 @@ def register_shared_steps_routes(app):
         
         return db_step
 
-    @app.delete("/shared-steps/{step_id}", response_model=schemas.MessageResponse)
+    @app.delete("/shared-steps/{step_id}", response_model=schemas.MessageResponse,
+             dependencies=[Depends(require_project_feature("shared_steps"))])
     def delete_shared_step(
         step_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -172,7 +175,8 @@ def register_shared_steps_routes(app):
         
         return {"message": "Shared step deleted successfully"}
 
-    @app.post("/shared-steps/{step_id}/increment-usage")
+    @app.post("/shared-steps/{step_id}/increment-usage",
+            dependencies=[Depends(require_project_feature("shared_steps"))])
     def increment_shared_step_usage(
         step_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -192,29 +196,23 @@ def register_shared_steps_routes(app):
         return {"message": "Usage count incremented", "usage_count": step.usage_count}
 
     # Shared Step Templates Endpoints
-    @app.post("/shared-step-templates/", response_model=schemas.SharedStepTemplate)
+    @app.post("/shared-step-templates/", response_model=schemas.SharedStepTemplate, status_code=201,
+            dependencies=[Depends(require_project_feature("shared_steps"))])
     def create_shared_step_template(
         template: schemas.SharedStepTemplateCreate,
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
         if template.project_id is not None:
+            require_project_exists(db, template.project_id)
             if not rbac.has_permission(current_user, "write", template.project_id, db):
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
         elif not rbac.has_permission(current_user, "write"):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-        # Name uniqueness is scoped to the project.
-        existing_template = (
-            db.query(models.SharedStepTemplate)
-            .filter(
-                models.SharedStepTemplate.project_id == template.project_id,
-                models.SharedStepTemplate.name == template.name,
-                models.SharedStepTemplate.is_active == True,  # noqa: E712
-            )
-            .first()
-        )
-        if existing_template is not None:
+        # Name uniqueness is scoped to the project and case-insensitive, so
+        # "Login" and " login " cannot both exist in the same scope.
+        if crud.get_shared_step_template_by_name(db, template.name, project_id=template.project_id) is not None:
             raise HTTPException(status_code=400, detail="Shared step template name already exists")
 
         template_data = template.model_dump()
@@ -232,7 +230,7 @@ def register_shared_steps_routes(app):
                 action=AuditAction.CREATE.value,
                 entity_type=EntityType.SHARED_STEP_TEMPLATE.value,
                 entity_id=db_template.id,
-                project_id=None,
+                project_id=db_template.project_id,
                 description=f"Shared step template created: {db_template.name or 'Untitled'}",
             )
             audit_service.create_audit_trail(audit_data)
@@ -241,15 +239,17 @@ def register_shared_steps_routes(app):
         
         return db_template
 
-    @app.get("/shared-step-templates/", response_model=List[schemas.SharedStepTemplate])
+    @app.get("/shared-step-templates/", response_model=List[schemas.SharedStepTemplate],
+            dependencies=[Depends(require_project_feature("shared_steps"))])
     def read_shared_step_templates(
-        project_id: Optional[int] = Query(None),
+        project_id: Optional[int] = Query(None, ge=1),
         skip: int = Query(0, ge=0),
         limit: int = Query(100, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
         if project_id is not None:
+            require_project_exists(db, project_id)
             if not rbac.has_permission(current_user, "read", project_id, db):
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
         elif not rbac.has_permission(current_user, "read"):
@@ -257,7 +257,8 @@ def register_shared_steps_routes(app):
 
         return crud.get_shared_step_templates(db, skip=skip, limit=limit, project_id=project_id)
 
-    @app.get("/shared-step-templates/{template_id}", response_model=schemas.SharedStepTemplate)
+    @app.get("/shared-step-templates/{template_id}", response_model=schemas.SharedStepTemplate,
+            dependencies=[Depends(require_project_feature("shared_steps"))])
     def read_shared_step_template(
         template_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -275,7 +276,8 @@ def register_shared_steps_routes(app):
 
         return template
 
-    @app.put("/shared-step-templates/{template_id}", response_model=schemas.SharedStepTemplate)
+    @app.put("/shared-step-templates/{template_id}", response_model=schemas.SharedStepTemplate,
+            dependencies=[Depends(require_project_feature("shared_steps"))])
     def update_shared_step_template(
         template: schemas.SharedStepTemplateUpdate,
         template_id: int = Path(..., ge=1),
@@ -293,7 +295,9 @@ def register_shared_steps_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         if template.name is not None:
-            existing_template = crud.get_shared_step_template_by_name(db, template.name)
+            existing_template = crud.get_shared_step_template_by_name(
+                db, template.name, project_id=db_template.project_id
+            )
             if existing_template is not None and existing_template.id != template_id:
                 raise HTTPException(status_code=400, detail="Shared step template name already exists")
 
@@ -314,7 +318,7 @@ def register_shared_steps_routes(app):
                 action=AuditAction.UPDATE.value,
                 entity_type=EntityType.SHARED_STEP_TEMPLATE.value,
                 entity_id=db_template.id,
-                project_id=None,
+                project_id=db_template.project_id,
                 description=f"Shared step template updated: {db_template.name or 'Untitled'}",
             )
             audit_service.create_audit_trail(audit_data)
@@ -323,7 +327,8 @@ def register_shared_steps_routes(app):
         
         return db_template
 
-    @app.delete("/shared-step-templates/{template_id}", response_model=schemas.MessageResponse)
+    @app.delete("/shared-step-templates/{template_id}", response_model=schemas.MessageResponse,
+            dependencies=[Depends(require_project_feature("shared_steps"))])
     def delete_shared_step_template(
         template_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
@@ -342,6 +347,7 @@ def register_shared_steps_routes(app):
         # Store data for audit trail before deletion
         template_id_val = db_template.id
         template_name = db_template.name
+        template_project_id = db_template.project_id
 
         crud.delete_shared_step_template(db, template_id=template_id)
         
@@ -356,7 +362,7 @@ def register_shared_steps_routes(app):
                 action=AuditAction.DELETE.value,
                 entity_type=EntityType.SHARED_STEP_TEMPLATE.value,
                 entity_id=template_id_val,
-                project_id=None,
+                project_id=template_project_id,
                 description=f"Shared step template deleted: {template_name or 'Untitled'}",
             )
             audit_service.create_audit_trail(audit_data)

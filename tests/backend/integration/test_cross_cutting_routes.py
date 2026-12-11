@@ -119,7 +119,7 @@ def test_notifications_datasets_shared_steps_versioning_and_analytics_routes(cli
         "action": "Navigate to /login",
         "expected_result": "Login form is visible",
     })
-    assert shared_step.status_code == 200, shared_step.text
+    assert shared_step.status_code == 201, shared_step.text
     step_id = shared_step.json()["id"]
     step_update = client.put(f"/shared-steps/{step_id}", json={"description": "Reusable auth step"})
     assert step_update.status_code == 200, step_update.text

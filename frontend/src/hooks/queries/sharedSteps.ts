@@ -10,7 +10,7 @@ export const sharedStepKeys = {
 export function useSharedSteps(projectId: number | undefined, enabled: boolean) {
   return useQuery({
     queryKey: sharedStepKeys.list(projectId),
-    queryFn: ({ signal }) => sharedStepsAPI.getAll(projectId as number, 0, 100, signal) as Promise<SharedStep[]>,
+    queryFn: ({ signal }) => sharedStepsAPI.getAllPages(projectId as number, signal),
     enabled,
   });
 }

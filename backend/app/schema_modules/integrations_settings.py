@@ -286,7 +286,7 @@ class SharedStepTemplateUpdate(BaseModel):
     estimated_time: Optional[int] = Field(None, ge=1, le=1440)
     prerequisites: Optional[List[str]] = Field(None, max_length=50)
     related_steps: Optional[List[str]] = Field(None, max_length=50)
-    is_active: Optional[bool] = None
+    # ``is_active`` omitted: deactivation goes through DELETE (stricter check).
 
     @field_validator('name')
     @classmethod

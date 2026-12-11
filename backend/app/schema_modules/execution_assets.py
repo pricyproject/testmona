@@ -242,7 +242,8 @@ class SharedStepUpdate(BaseModel):
     description: Optional[str] = Field(None, max_length=500)
     action: Optional[str] = Field(None, min_length=1, max_length=1000)
     expected_result: Optional[str] = Field(None, min_length=1, max_length=1000)
-    is_active: Optional[bool] = None
+    # ``is_active`` is intentionally absent: soft-delete/resurrect must go
+    # through the DELETE endpoint's stricter permission check, not a write PUT.
 
     @field_validator('name', 'action', 'expected_result')
     @classmethod

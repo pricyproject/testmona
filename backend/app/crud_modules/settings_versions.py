@@ -392,12 +392,22 @@ def get_shared_step_template(db: Session, template_id: int):
     ).first()
 
 
-def get_shared_step_template_by_name(db: Session, name: str):
+def get_shared_step_template_by_name(db: Session, name: str, project_id: Optional[int] = None):
+    """Lookup by trimmed, case-insensitive name within one project scope.
+
+    ``project_id=None`` matches only cross-project (global) templates, mirroring
+    the per-scope uniqueness enforced on create.
+    """
     normalized_name = name.strip().lower()
-    return db.query(SharedStepTemplate).filter(
-        SharedStepTemplate.is_active == True,
-        func.lower(SharedStepTemplate.name) == normalized_name
-    ).first()
+    query = db.query(SharedStepTemplate).filter(
+        SharedStepTemplate.is_active == True,  # noqa: E712
+        func.lower(func.trim(SharedStepTemplate.name)) == normalized_name,
+    )
+    if project_id is None:
+        query = query.filter(SharedStepTemplate.project_id.is_(None))
+    else:
+        query = query.filter(SharedStepTemplate.project_id == project_id)
+    return query.first()
 
 
 def create_shared_step_template(db: Session, template: dict):

@@ -102,6 +102,20 @@ export const sharedStepsAPI = {
     });
     return response.data;
   },
+  /** Every shared step in a project, not just the API's first page. */
+  getAllPages: async (projectId: number, signal?: AbortSignal): Promise<SharedStep[]> => {
+    const pageSize = 500;
+    const maxPages = 40;
+    const all = new Map<number, SharedStep>();
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      const page = await sharedStepsAPI.getAll(projectId, pageIndex * pageSize, pageSize, signal);
+      const previousSize = all.size;
+      page.forEach((step) => all.set(step.id, step));
+      if (page.length < pageSize) break;
+      if (all.size === previousSize) throw new Error('Shared step pagination did not advance');
+    }
+    return Array.from(all.values());
+  },
   create: async (sharedStep: SharedStepCreate): Promise<SharedStep> => {
     const response = await api.post('/shared-steps/', sharedStep);
     return response.data;
