@@ -40,6 +40,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.calls = calls  # Max calls per period
         self.period = period  # Time period in seconds
         self.requests = defaultdict(list)
+        self._last_prune = 0.0
 
     def _prune(self, current_time: float) -> None:
         """Drop buckets whose whole window has expired.
@@ -62,7 +63,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         # Get current time
         current_time = time()
-        self._prune(current_time)
+        # Pruning scans every client bucket, so do it at most once per period
+        # instead of on every request (stale keys then linger <1 extra period).
+        if current_time - self._last_prune >= self.period:
+            self._last_prune = current_time
+            self._prune(current_time)
         
         # Clean up old requests
         self.requests[client_ip] = [

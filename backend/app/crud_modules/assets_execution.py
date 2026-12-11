@@ -395,10 +395,14 @@ def delete_impact_analysis(db: Session, analysis_id: int):
 
 
 # Execution Environment CRUD
-def get_execution_environments(db: Session, project_id: int = None):
+def get_execution_environments(db: Session, project_id: int = None, skip: int = None, limit: int = None):
     query = db.query(ExecutionEnvironment).filter(ExecutionEnvironment.is_active == True)  # noqa: E712
     if project_id:
         query = query.filter(ExecutionEnvironment.project_id == project_id)
+    if skip is not None:
+        query = query.offset(skip)
+    if limit is not None:
+        query = query.limit(limit)
     return query.all()
 
 

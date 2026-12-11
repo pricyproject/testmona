@@ -30,9 +30,11 @@ export const useTranslation = () => {
       const enDict = en as unknown as TranslationDict;
       const translation = locale[key] || enDict[key] || key;
       if (params) {
-        return Object.keys(params).reduce((str, paramKey) => {
-          return str.replace(new RegExp(`\\{${paramKey}\\}`, 'g'), String(params[paramKey]));
-        }, translation);
+        // split/join avoids compiling a fresh RegExp per param on this hot path.
+        return Object.keys(params).reduce(
+          (str, paramKey) => str.split(`{${paramKey}}`).join(String(params[paramKey])),
+          translation,
+        );
       }
       return translation;
     },

@@ -232,8 +232,9 @@ def effective_permissions(user: User, db: Session) -> dict:
     client falls back to ``global``. This keeps the payload small for
     admins/managers (uniform across every project) while still surfacing elevation.
 
-    Both sets are derived from :func:`has_permission` itself, so this endpoint can
-    never diverge from what the routes actually enforce (incl. owner elevation).
+    Per-project sets mirror :func:`has_permission` exactly (owner elevation
+    included) but are computed in memory from the already-fetched projects /
+    assignments, instead of ~2 queries per permission per project.
     """
     global_perms = {p for p in ALL_PERMISSIONS if has_permission(user, p)}
 
@@ -243,8 +244,13 @@ def effective_permissions(user: User, db: Session) -> dict:
     is_superuser = bool(getattr(user, "is_superuser", False))
     if not is_superuser and normalize_role(getattr(user, "role", None)) not in {Role.ADMIN, Role.MANAGER}:
         for entry in get_user_projects(user, db):
-            project_id = entry["project"].id
-            perms = {p for p in ALL_PERMISSIONS if has_permission(user, p, project_id, db)}
+            project = entry["project"]
+            project_id = project.id
+            if getattr(project, "owner_id", None) == user.id:
+                # Owner branch of has_permission: everything except manage_users.
+                perms = set(ALL_PERMISSIONS) - {"manage_users"}
+            else:
+                perms = set(ROLE_PERMISSIONS.get(normalize_role(entry["role"]), set()))
             if perms != global_perms:
                 projects[project_id] = sorted(perms)
 
@@ -345,17 +351,22 @@ def get_user_projects(user: User, db: Session):
         })
         seen_project_ids.add(project.id)
 
-    for assignment in assignments:
-        if assignment.project_id in seen_project_ids:
-            continue
-        project = db.query(Project).filter(
-            Project.id == assignment.project_id
-        ).first()
-        if project:
-            result.append({
-                "project": project,
-                "role": role_value(assignment.role),
-                "assigned_at": assignment.assigned_at
-            })
+    pending = [a for a in assignments if a.project_id not in seen_project_ids]
+    if pending:
+        # One IN query for all assigned projects instead of one query each.
+        projects_by_id = {
+            project.id: project
+            for project in db.query(Project).filter(
+                Project.id.in_([a.project_id for a in pending])
+            ).all()
+        }
+        for assignment in pending:
+            project = projects_by_id.get(assignment.project_id)
+            if project:
+                result.append({
+                    "project": project,
+                    "role": role_value(assignment.role),
+                    "assigned_at": assignment.assigned_at
+                })
 
     return result

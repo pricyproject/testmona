@@ -75,9 +75,10 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('/src/locales/')) {
-              return 'i18n'
-            }
+            // Locales are intentionally NOT grouped into one chunk: `en` is
+            // statically imported (lands in the shared chunk) while fa/ar are
+            // dynamic imports and must stay separate lazy chunks, otherwise
+            // every visitor downloads all three locales (~900 KB).
             if (!id.includes('node_modules')) return undefined
             if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/react-router-dom/') || id.includes('/zustand/') || id.includes('/@radix-ui/')) {
               return 'vendor-react'

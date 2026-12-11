@@ -34,12 +34,15 @@ def register_remaining_routes(app):
         current_user: schemas.User,
         db: Session,
         project_id: int = None,
+        skip: int = 0,
+        limit: int = 100,
     ) -> List[models.ExecutionEnvironment]:
+        """Authorized environments, paginated in SQL (never load-all-then-slice)."""
         if project_id is not None:
             _require_project_exists(db, project_id)
             if not rbac.has_permission(current_user, "read", project_id, db):
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
-            return crud.get_execution_environments(db, project_id=project_id)
+            return crud.get_execution_environments(db, project_id=project_id, skip=skip, limit=limit)
 
         project_ids = _readable_project_ids(current_user, db)
         if not project_ids:
@@ -47,7 +50,7 @@ def register_remaining_routes(app):
         return db.query(models.ExecutionEnvironment).filter(
             models.ExecutionEnvironment.project_id.in_(project_ids),
             models.ExecutionEnvironment.is_active == True,  # noqa: E712
-        ).all()
+        ).order_by(models.ExecutionEnvironment.id).offset(skip).limit(limit).all()
 
     # Execution Environment Endpoints
     @app.get("/execution-environments/", response_model=List[schemas.ExecutionEnvironment],
@@ -59,8 +62,7 @@ def register_remaining_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
-        environments = _get_authorized_environments(current_user, db, project_id)
-        return environments[skip:skip+limit]
+        return _get_authorized_environments(current_user, db, project_id, skip=skip, limit=limit)
 
     @app.get("/execution-environments/{environment_id}", response_model=schemas.ExecutionEnvironment,
              dependencies=[Depends(require_project_feature("environments"))])
@@ -207,8 +209,7 @@ def register_remaining_routes(app):
         current_user: schemas.User = Depends(get_current_active_user)
     ):
         """Get environments - endpoint to match frontend expectations"""
-        environments = _get_authorized_environments(current_user, db, project_id)
-        return environments[skip:skip+limit]
+        return _get_authorized_environments(current_user, db, project_id, skip=skip, limit=limit)
 
     @app.get("/environments/{environment_id}", response_model=schemas.ExecutionEnvironment,
              dependencies=[Depends(require_project_feature("environments"))])

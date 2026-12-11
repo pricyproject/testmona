@@ -41,7 +41,7 @@ def _record_audit_admin_action(db, current_user, description: str, entity_id=Non
     ))
 
 @router.get("", response_model=AuditTrailList)
-async def get_audit_trails(
+def get_audit_trails(
     user_id: Optional[int] = Query(None, ge=1, description="Filter by user ID"),
     action: Optional[AuditAction] = Query(None, description="Filter by action"),
     entity_type: Optional[EntityType] = Query(None, description="Filter by entity type"),
@@ -107,7 +107,7 @@ async def get_audit_trails(
     )
 
 @router.get("/recent", response_model=List[AuditTrailResponse])
-async def get_recent_activities(
+def get_recent_activities(
     limit: int = Query(50, ge=1, le=1000, description="Number of items to return"),
     project_id: Optional[int] = Query(None, ge=1, description="Filter by project ID"),
     db: Session = Depends(get_db),
@@ -134,7 +134,7 @@ async def get_recent_activities(
     return [AuditTrailResponse.from_orm(activity) for activity in activities]
 
 @router.get("/project-counts")
-async def get_project_audit_counts(
+def get_project_audit_counts(
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_check_password_change),
     audit_service: AuditService = Depends(get_audit_service)
@@ -154,7 +154,7 @@ async def get_project_audit_counts(
     return result
 
 @router.get("/{audit_id}", response_model=AuditTrailResponse)
-async def get_audit_trail(
+def get_audit_trail(
     audit_id: int,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_check_password_change),
@@ -177,7 +177,7 @@ async def get_audit_trail(
     return AuditTrailResponse.from_orm(audit_trail)
 
 @router.get("/entity/{entity_type}/{entity_id}", response_model=EntityHistory)
-async def get_entity_history(
+def get_entity_history(
     entity_type: EntityType,
     entity_id: int,
     limit: int = Query(100, ge=1, le=1000, description="Number of items to return"),
@@ -241,7 +241,7 @@ async def get_entity_history(
     )
 
 @router.get("/user/{user_id}/summary", response_model=ActivitySummary)
-async def get_user_activity_summary(
+def get_user_activity_summary(
     user_id: int,
     days: int = Query(30, ge=1, le=365, description="Number of days to look back"),
     db: Session = Depends(get_db),
@@ -259,7 +259,7 @@ async def get_user_activity_summary(
     return summary
 
 @router.get("/project/{project_id}/summary", response_model=ActivitySummary)
-async def get_project_activity_summary(
+def get_project_activity_summary(
     project_id: int,
     days: int = Query(30, ge=1, le=365, description="Number of days to look back"),
     db: Session = Depends(get_db),
@@ -277,7 +277,7 @@ async def get_project_activity_summary(
     return summary
 
 @router.put("/{audit_id}", response_model=AuditTrailResponse)
-async def update_audit_trail(
+def update_audit_trail(
     audit_id: int,
     update_data: AuditTrailUpdate,
     db: Session = Depends(get_db),
@@ -304,7 +304,7 @@ async def update_audit_trail(
     return AuditTrailResponse.from_orm(audit_trail)
 
 @router.delete("/{audit_id}")
-async def delete_audit_trail(
+def delete_audit_trail(
     audit_id: int,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_check_password_change),
@@ -335,7 +335,7 @@ async def delete_audit_trail(
     return {"message": "Audit trail deleted successfully"}
 
 @router.delete("/project/{project_id}")
-async def delete_project_audit_trails(
+def delete_project_audit_trails(
     project_id: int,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user_check_password_change),
@@ -371,7 +371,7 @@ async def delete_project_audit_trails(
 
 # Endpoint to create audit trails (used by other services)
 @router.post("", response_model=AuditTrailResponse)
-async def create_audit_trail(
+def create_audit_trail(
     audit_data: dict,
     request: Request,
     db: Session = Depends(get_db),
@@ -440,7 +440,7 @@ async def create_audit_trail(
     return AuditTrailResponse.from_orm(audit_trail)
 
 
-async def log_audit_event(
+def log_audit_event(
     db: Session,
     user_id: int,
     action: str,

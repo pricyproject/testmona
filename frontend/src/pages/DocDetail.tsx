@@ -22,7 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { markdownToHtml } from '@/components/ui/content-editor';
+import { markdownToHtml } from '@/lib/markdownConvert';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { DocVersionHistory } from '@/components/docs/DocVersionHistory';
 import { WatchButton } from '@/components/WatchButton';

@@ -1,4 +1,4 @@
-import { htmlToMarkdown } from '@/components/ui/content-editor';
+import { htmlToMarkdown } from '@/lib/markdownConvert';
 import { isGherkinText } from './gherkin';
 
 export const decodeHtmlEntities = (value?: string | null): string => {

@@ -422,7 +422,7 @@ def register_user_routes(app):
         return rbac.effective_permissions(current_user, db)
 
     @app.get("/users/me/statistics")
-    async def get_user_statistics(
+    def get_user_statistics(
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):

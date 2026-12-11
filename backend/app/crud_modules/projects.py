@@ -66,44 +66,51 @@ def safe_commit(db: Session) -> bool:
         raise
 
 
+def _attach_project_counts(db: Session, projects: List) -> List:
+    """Attach per-project counts with 3 grouped queries total (not 3 per project)."""
+    if not projects:
+        return projects
+    project_ids = [project.id for project in projects]
+    test_case_counts = dict(
+        db.query(TestSuite.project_id, func.count(TestCase.id))
+        .join(TestCase, TestCase.test_suite_id == TestSuite.id)
+        .filter(
+            TestSuite.project_id.in_(project_ids),
+            ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))),
+        )
+        .group_by(TestSuite.project_id)
+        .all()
+    )
+    test_suite_counts = dict(
+        db.query(TestSuite.project_id, func.count(TestSuite.id))
+        .filter(TestSuite.project_id.in_(project_ids))
+        .group_by(TestSuite.project_id)
+        .all()
+    )
+    test_run_counts = dict(
+        db.query(TestRun.project_id, func.count(TestRun.id))
+        .filter(TestRun.project_id.in_(project_ids))
+        .group_by(TestRun.project_id)
+        .all()
+    )
+    for project in projects:
+        # Transient (non-column) attributes consumed by the response schemas.
+        project.test_cases_count = test_case_counts.get(project.id, 0)
+        project.test_suites_count = test_suite_counts.get(project.id, 0)
+        project.test_runs_count = test_run_counts.get(project.id, 0)
+    return projects
+
+
 def get_project(db: Session, project_id: int):
     project = db.query(Project).filter(Project.id == project_id).first()
     if project:
-        # Add test case counts for the project
-        test_case_count = db.query(TestCase).join(TestSuite).filter(
-            TestSuite.project_id == project.id,
-            ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))),
-        ).count()
-        test_suite_count = db.query(TestSuite).filter(TestSuite.project_id == project.id).count()
-        test_run_count = db.query(TestRun).filter(TestRun.project_id == project.id).count()
-        
-        # Add counts as attributes
-        project.test_cases_count = test_case_count
-        project.test_suites_count = test_suite_count
-        project.test_runs_count = test_run_count
-    
+        _attach_project_counts(db, [project])
     return project
 
 
 def get_projects(db: Session, skip: int = 0, limit: int = 100):
     projects = db.query(Project).offset(skip).limit(limit).all()
-    
-    # Add test case counts for each project
-    for project in projects:
-        # Count test cases through test suites
-        test_case_count = db.query(TestCase).join(TestSuite).filter(
-            TestSuite.project_id == project.id,
-            ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))),
-        ).count()
-        test_suite_count = db.query(TestSuite).filter(TestSuite.project_id == project.id).count()
-        test_run_count = db.query(TestRun).filter(TestRun.project_id == project.id).count()
-        
-        # Add counts as attributes (these won't be saved to DB but will be returned)
-        project.test_cases_count = test_case_count
-        project.test_suites_count = test_suite_count
-        project.test_runs_count = test_run_count
-    
-    return projects
+    return _attach_project_counts(db, projects)
 
 
 def create_project(db: Session, project: ProjectCreate):
