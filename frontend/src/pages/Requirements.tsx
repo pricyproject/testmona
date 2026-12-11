@@ -2056,7 +2056,7 @@ export function Requirements() {
     let covered = 0;
     let uncovered = 0;
     for (const req of requirements) {
-      if (req.status === 'verified' || req.status === 'implemented') verified += 1;
+      if (req.status === 'verified') verified += 1;
       else if (req.status !== 'deprecated') open += 1;
       const status = coverageMap[req.id]?.status || 'uncovered';
       if (status === 'covered' || status === 'partial') covered += 1;
