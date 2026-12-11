@@ -2142,6 +2142,14 @@ def register_requirements_defects_plans_routes(app):
         if not defect.title.strip():
             raise HTTPException(status_code=400, detail="Title is required")
 
+        # A defect cannot be born closed without a resolution (mirrors the
+        # update guard; previously creation bypassed it entirely).
+        if defect.status == models.DefectStatus.CLOSED and not str(defect.resolution or "").strip():
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot close a defect without recording a resolution.",
+            )
+
         _validate_defect_links(
             db,
             project_id=defect.project_id,
@@ -2197,8 +2205,8 @@ def register_requirements_defects_plans_routes(app):
              dependencies=[Depends(require_project_feature("defects"))])
     def read_defects(
         project_id: int,
-        skip: int = 0,
-        limit: int = 100,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
         search: Optional[str] = None,
         status: Optional[str] = None,
         milestone_id: Optional[int] = Query(None, ge=1),
@@ -2686,7 +2694,9 @@ def register_requirements_defects_plans_routes(app):
             raise HTTPException(status_code=404, detail="Test result not found")
 
         project_id = _resolve_test_result_project(db, test_result)
-        if project_id is not None and not rbac.has_permission(current_user, "read", project_id, db):
+        if project_id is None:
+            raise HTTPException(status_code=400, detail="Test result is not associated with a project")
+        if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         return crud.get_test_result_defect_links(db, test_result_id)
@@ -2748,6 +2758,16 @@ def register_requirements_defects_plans_routes(app):
                 context_updates["test_run_id"] = test_result.test_run_id
             if context_updates:
                 new_defect = new_defect.model_copy(update=context_updates)
+                # Auto-filled context was not part of the validated payload —
+                # re-validate the effective links before creating anything.
+                _validate_defect_links(
+                    db,
+                    project_id=project_id,
+                    test_case_id=new_defect.test_case_id,
+                    test_run_id=new_defect.test_run_id,
+                    requirement_id=new_defect.requirement_id,
+                    assigned_to=new_defect.assigned_to,
+                )
             if _is_auto_project_defect_id(new_defect.defect_id, project_id):
                 duplicate = db.query(models.Defect.id).filter(
                     models.Defect.defect_id == new_defect.defect_id
@@ -2836,7 +2856,9 @@ def register_requirements_defects_plans_routes(app):
 
         test_result = crud.get_test_result(db, test_result_id=test_result_id)
         project_id = _resolve_test_result_project(db, test_result)
-        if project_id is not None and not rbac.has_permission(current_user, "write", project_id, db):
+        if project_id is None:
+            raise HTTPException(status_code=400, detail="Test result is not associated with a project")
+        if not rbac.has_permission(current_user, "write", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         crud.unlink_defect_from_test_result(db, link_id)

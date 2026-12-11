@@ -4,9 +4,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { defectsAPI, enumsAPI, getApiErrorMessage, projectAssignmentsAPI, requirementsAPI, testCasesAPI, testResultsAPI } from '@/lib/api';
-import { useDefectsList } from '@/hooks/queries/defects';
+import { defectKeys, useDefectsList } from '@/hooks/queries/defects';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SavedFilters } from '@/components/SavedFilters';
 import { BulkEditDefectsDialog } from '@/components/BulkEditDefectsDialog';
@@ -138,6 +138,13 @@ const externalUrlOf = (defect: any): string | null => {
 const timeOf = (value?: string | null): number => {
   const parsed = new Date(String(value || '')).getTime();
   return Number.isFinite(parsed) ? parsed : 0;
+};
+
+// NaN marks unparsable timestamps so sorts can push them last in BOTH
+// directions (epoch 0 would sort first under "oldest").
+const timeOfOrNaN = (value?: string | null): number => {
+  const parsed = new Date(String(value || '')).getTime();
+  return Number.isFinite(parsed) ? parsed : NaN;
 };
 
 const normalize = (value: unknown): string => String(value ?? '').trim().toLowerCase();
@@ -352,6 +359,19 @@ export function Defects() {
   const defectsQuery = useDefectsList(numericProjectId, linkedMilestoneId, numericProjectId != null);
   const isLoading = numericProjectId != null && defectsQuery.isLoading;
   const loadDefects = () => defectsQuery.refetch();
+  const queryClient = useQueryClient();
+  // Keep the React Query cache in step with the local list state: a background
+  // refetch must never resurrect a just-deleted defect or drop a just-created
+  // one by reseeding from stale server data (seed effect below).
+  const syncDefectsCache = (updater: (prev: any[]) => any[]) => {
+    queryClient.setQueryData(defectKeys.list(numericProjectId, linkedMilestoneId), updater);
+  };
+  // Defect routes are keyed on the per-project seq — never fall back to the
+  // global id, which would silently open a different defect.
+  const defectDetailPath = (defect: any): string =>
+    defect?.project_seq != null
+      ? `/projects/${projectId}/defects/${defect.project_seq}`
+      : `/projects/${projectId}/defects`;
 
   // Seed the fetched defect list into local state so the page's optimistic
   // create/update/delete mutations keep working unchanged; manual reloads below
@@ -365,7 +385,14 @@ export function Defects() {
     queryKey: ['defects', 'formData', numericProjectId],
     queryFn: async () => {
       const pid = numericProjectId as number;
-      const testCasesData = await loadAllProjectTestCases(pid);
+      // Each reference dataset loads independently: one failure must not
+      // empty the others (priorities / requirements / members).
+      let testCasesData: any[] = [];
+      try {
+        testCasesData = await loadAllProjectTestCases(pid);
+      } catch (testCasesError) {
+        console.warn('Failed to load test cases for defect linking:', testCasesError);
+      }
       let priorityColors: PriorityColorOption[] = [];
       try {
         const prioritiesData = await enumsAPI.getPriorities(pid);
@@ -537,13 +564,14 @@ export function Defects() {
   };
   const clearDefectSelection = () => setSelectedDefectIds([]);
 
-  const loadDefectResultLinks = async (defectId: number, force = false) => {
-    if (!force && defectResultLinks[defectId]) return;
+  const loadDefectResultLinks = async (defectId: number, force = false): Promise<boolean> => {
+    if (!force && defectResultLinks[defectId]) return true;
 
     setLoadingDefectResultLinks((prev) => new Set(prev).add(defectId));
     try {
       const links = await defectsAPI.getResultLinks(defectId);
       setDefectResultLinks((prev) => ({ ...prev, [defectId]: links }));
+      return true;
     } catch (error) {
       console.error('Failed to load defect result snapshots:', error);
       toast({
@@ -551,6 +579,7 @@ export function Defects() {
         description: getApiErrorMessage(error, t('failedToLoadDefectSnapshots')),
         variant: 'destructive',
       });
+      return false;
     } finally {
       setLoadingDefectResultLinks((prev) => {
         const next = new Set(prev);
@@ -565,15 +594,18 @@ export function Defects() {
     link: any,
     clearFailingStep = false,
   ) => {
-    if (!link?.id || !link?.test_result_id) return;
+    if (!link?.id || !link?.test_result_id || !canWrite) return;
 
     setCorrectingSnapshotIds((prev) => new Set(prev).add(link.id));
     try {
       await testResultsAPI.updateDefectLinkSnapshot(link.test_result_id, link.id, {
         clear_failing_step: clearFailingStep,
       });
-      await loadDefectResultLinks(defectId, true);
-      toast({ title: t('success'), description: t('snapshotCorrectedSuccessfully') });
+      // Only claim success when the refreshed snapshot actually loaded;
+      // otherwise the user sees contradictory error + success toasts.
+      if (await loadDefectResultLinks(defectId, true)) {
+        toast({ title: t('success'), description: t('snapshotCorrectedSuccessfully') });
+      }
     } catch (error) {
       console.error('Failed to correct defect snapshot:', error);
       toast({
@@ -591,16 +623,15 @@ export function Defects() {
   };
 
   const toggleDefectExpansion = (defectId: number) => {
+    // Fetch outside the state updater: updaters must be pure (StrictMode
+    // double-invokes them, which fired duplicate result-link requests).
+    const isExpanded = expandedDefectIds.has(defectId);
     setExpandedDefectIds((prev) => {
       const next = new Set(prev);
-      if (next.has(defectId)) {
-        next.delete(defectId);
-      } else {
-        next.add(defectId);
-        void loadDefectResultLinks(defectId);
-      }
+      if (isExpanded) next.delete(defectId); else next.add(defectId);
       return next;
     });
+    if (!isExpanded) void loadDefectResultLinks(defectId);
   };
   
   // Dialog states
@@ -608,6 +639,9 @@ export function Defects() {
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [editingDefect, setEditingDefect] = useState<any>(null);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
+  const [pendingDialogClose, setPendingDialogClose] = useState<'create' | 'edit' | null>(null);
+  const [showDiscardDraftConfirm, setShowDiscardDraftConfirm] = useState(false);
+  const [snapshotLinkToClear, setSnapshotLinkToClear] = useState<{ defectId: number; link: any } | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isCreateDialogExpanded, setIsCreateDialogExpanded] = useState(false);
@@ -623,6 +657,7 @@ export function Defects() {
   const [testingConnectionIds, setTestingConnectionIds] = useState<Set<number>>(new Set());
   const [isTestingDraftIntegration, setIsTestingDraftIntegration] = useState(false);
   const [isDeletingIntegration, setIsDeletingIntegration] = useState(false);
+  const [isSavingIntegration, setIsSavingIntegration] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   
   // Integration form state
@@ -727,7 +762,10 @@ export function Defects() {
   const draftStorageKey = projectId ? `defects.reportDefectDraft.project-${projectId}` : null;
 
   // Anything the user typed into the report dialog that isn't yet persisted.
-  const hasDraftContent = defectTitle.trim() !== ''
+  const hasDraftContent = defectId.trim() !== ''
+    || defectSeverity !== ''
+    || defectPriority !== ''
+    || defectTitle.trim() !== ''
     || defectDescription.trim() !== ''
     || defectSteps.trim() !== ''
     || defectExpected.trim() !== ''
@@ -799,7 +837,7 @@ export function Defects() {
   // land directly in the form instead of on a list the user must act on.
   const createFromQueryHandled = useRef(false);
   useEffect(() => {
-    if (!urlState.create || createFromQueryHandled.current || numericProjectId == null) return;
+    if (!urlState.create || createFromQueryHandled.current || numericProjectId == null || !canWrite) return;
     createFromQueryHandled.current = true;
     resetDefectForm();
     setIsCreateDialogOpen(true);
@@ -808,7 +846,7 @@ export function Defects() {
       next.delete('create');
       return next;
     }, { replace: true });
-  }, [urlState.create, numericProjectId, setSearchParams]);
+  }, [urlState.create, numericProjectId, setSearchParams, canWrite]);
 
   const integrationsRequestRef = useRef(0);
   const fetchIntegrations = useCallback(async () => {
@@ -846,12 +884,6 @@ export function Defects() {
     }
   }, [isCreateDialogOpen]);
 
-  // Reset to page 1 whenever filters/search change so users don't see
-  // an empty page after narrowing results.
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchQuery, statusFilter, severityFilter, priorityFilter, sortMode]);
-
   // Drop any selection carried over from a previous project — those IDs aren't
   // in the new project and would silently land in skipped_ids on a bulk edit.
   useEffect(() => {
@@ -861,7 +893,8 @@ export function Defects() {
   // Same for defects that disappeared from the list (deleted elsewhere, or the
   // milestone filter changed): keep the selection to what actually exists.
   useEffect(() => {
-    if (defects.length === 0) return;
+    // No empty-list exemption: switching to a scope with zero defects must
+    // also drop phantom selections, or they land in bulk edit as skipped ids.
     const liveIds = new Set(defects.map((defect) => defect.id));
     setSelectedDefectIds((prev) => {
       const next = prev.filter((id) => liveIds.has(id));
@@ -1028,6 +1061,7 @@ export function Defects() {
     // flight, leaving the user with no feedback either way.
     if (!open && isCreating) return;
     if (!open && hasUnsavedChanges) {
+      setPendingDialogClose('create');
       setShowUnsavedDialog(true);
     } else {
       setIsCreateDialogOpen(open);
@@ -1040,12 +1074,17 @@ export function Defects() {
 
   const handleUnsavedConfirm = (discard: boolean) => {
     setShowUnsavedDialog(false);
-    if (discard) {
-      clearDraftStorage();
-      resetDefectForm();
-      setIsCreateDialogOpen(false);
-      setIsCreateDialogExpanded(false);
+    const pending = pendingDialogClose;
+    setPendingDialogClose(null);
+    if (!discard) return;
+    if (pending === 'edit') {
+      handleEditDialogOpenChange(false, true);
+      return;
     }
+    clearDraftStorage();
+    resetDefectForm();
+    setIsCreateDialogOpen(false);
+    setIsCreateDialogExpanded(false);
   };
 
   // Ctrl/Cmd+Enter submits, but only when the footer's submit button would also
@@ -1145,20 +1184,32 @@ export function Defects() {
   const sortedDefects = useMemo(
     () =>
       [...filteredDefects].sort((a, b) => {
+        if (sortMode !== 'title_asc' && sortMode !== 'severity_desc' && sortMode !== 'priority_desc') {
+          const aRaw = sortMode === 'updated_desc' ? (a.updated_at || a.created_at) : a.created_at;
+          const bRaw = sortMode === 'updated_desc' ? (b.updated_at || b.created_at) : b.created_at;
+          const ta = timeOfOrNaN(aRaw);
+          const tb = timeOfOrNaN(bRaw);
+          if (Number.isNaN(ta) || Number.isNaN(tb)) {
+            if (Number.isNaN(ta) && Number.isNaN(tb)) return 0;
+            return Number.isNaN(ta) ? 1 : -1;
+          }
+        }
         switch (sortMode) {
           case 'oldest':
-            return timeOf(a.created_at) - timeOf(b.created_at);
+            return timeOf(a.created_at) - timeOf(b.created_at) || (a.id - b.id);
           case 'severity_desc':
-            return (SEVERITY_RANK[normalize(b.severity)] || 0) - (SEVERITY_RANK[normalize(a.severity)] || 0);
+            return (SEVERITY_RANK[normalize(b.severity)] || 0) - (SEVERITY_RANK[normalize(a.severity)] || 0)
+              || timeOf(b.created_at) - timeOf(a.created_at) || (b.id - a.id);
           case 'priority_desc':
-            return (PRIORITY_RANK[normalize(b.priority)] || 0) - (PRIORITY_RANK[normalize(a.priority)] || 0);
+            return (PRIORITY_RANK[normalize(b.priority)] || 0) - (PRIORITY_RANK[normalize(a.priority)] || 0)
+              || timeOf(b.created_at) - timeOf(a.created_at) || (b.id - a.id);
           case 'title_asc':
-            return String(a.title || '').localeCompare(String(b.title || ''), language);
+            return String(a.title || '').localeCompare(String(b.title || ''), language) || (a.id - b.id);
           case 'updated_desc':
-            return timeOf(b.updated_at || b.created_at) - timeOf(a.updated_at || a.created_at);
+            return timeOf(b.updated_at || b.created_at) - timeOf(a.updated_at || a.created_at) || (b.id - a.id);
           case 'newest':
           default:
-            return timeOf(b.created_at) - timeOf(a.created_at);
+            return timeOf(b.created_at) - timeOf(a.created_at) || (b.id - a.id);
         }
       }),
     // SEVERITY_RANK/PRIORITY_RANK are module-level constants; `language` only
@@ -1222,7 +1273,17 @@ export function Defects() {
     || severityFilter !== 'all'
     || priorityFilter !== 'all'
     || attentionFilter !== 'all'
+    || linkedMilestoneId != null
     || requirementFilter != null;
+
+  const clearMilestoneFilter = () => {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.delete('milestone_id');
+      next.delete('milestoneId');
+      return next;
+    }, { replace: true });
+  };
 
   const resetFilters = () => {
     setSearchQuery('');
@@ -1231,10 +1292,12 @@ export function Defects() {
     setSeverityFilter('all');
     setPriorityFilter('all');
     setRequirementFilter(undefined);
+    if (linkedMilestoneId != null) clearMilestoneFilter();
     setCurrentPage(1);
   };
 
   const handleCreateDefect = async () => {
+    if (!canWrite || isCreating) return;
     const trimmedTitle = defectTitle.trim();
     const selectedTestCaseId = defectTestCaseId && defectTestCaseId !== 'none' ? Number(defectTestCaseId) : null;
     const selectedRequirementId = defectRequirementId && defectRequirementId !== 'none' ? Number(defectRequirementId) : null;
@@ -1279,7 +1342,7 @@ export function Defects() {
       return;
     }
 
-    if (selectedTestCaseId !== null && !Number.isFinite(selectedTestCaseId)) {
+    if (selectedTestCaseId !== null && (!Number.isInteger(selectedTestCaseId) || selectedTestCaseId <= 0)) {
       toast({
         title: t('validationError'),
         description: t('invalidTestCaseId'),
@@ -1288,7 +1351,7 @@ export function Defects() {
       return;
     }
 
-    if (selectedRequirementId !== null && !Number.isFinite(selectedRequirementId)) {
+    if (selectedRequirementId !== null && (!Number.isInteger(selectedRequirementId) || selectedRequirementId <= 0)) {
       toast({
         title: t('validationError'),
         description: t('invalidRequirementId'),
@@ -1312,11 +1375,13 @@ export function Defects() {
         external_issue_url: externalIssueValue || null,
         test_case_id: selectedTestCaseId,
         requirement_id: selectedRequirementId,
-        project_id: parseInt(projectId),
+        project_id: (numericProjectId as number),
       };
 
       const createdDefect = await defectsAPI.create(defectData);
-      setDefects(prevDefects => [createdDefect, ...prevDefects]);
+      const withCreated = (prevDefects: any[]) => [createdDefect, ...prevDefects];
+      setDefects(withCreated);
+      syncDefectsCache(withCreated);
 
       clearDraftStorage();
       resetDefectForm();
@@ -1345,8 +1410,9 @@ export function Defects() {
     setDefectTitle(defect.title || '');
     setDefectDescription(defect.description || '');
     setDefectStatus(defect.status || 'open');
-    setDefectSeverity(defect.severity || 'medium');
-    setDefectPriority(defect.priority || 'medium');
+    // Never silently rewrite a legacy empty value to 'medium' on save.
+    setDefectSeverity(defect.severity || '');
+    setDefectPriority(defect.priority || '');
     setDefectSteps(defect.steps_to_reproduce || '');
     setDefectExpected(defect.expected_result || '');
     setDefectActual(defect.actual_result || '');
@@ -1365,7 +1431,30 @@ export function Defects() {
   // The create and edit dialogs share one set of form fields, so the edit dialog
   // must hand them back empty — otherwise the next "Report defect" opens
   // pre-filled with the defect that was last edited.
-  const handleEditDialogOpenChange = (open: boolean) => {
+  const isEditingDefectDirty = () => {
+    if (!editingDefect) return false;
+    return defectId !== (editingDefect.defect_id || '')
+      || defectTitle !== (editingDefect.title || '')
+      || defectDescription !== (editingDefect.description || '')
+      || defectStatus !== (editingDefect.status || 'open')
+      || defectSeverity !== (editingDefect.severity || '')
+      || defectPriority !== (editingDefect.priority || '')
+      || defectSteps !== (editingDefect.steps_to_reproduce || '')
+      || defectExpected !== (editingDefect.expected_result || '')
+      || defectActual !== (editingDefect.actual_result || '')
+      || defectEnvironment !== (editingDefect.environment || '')
+      || defectTags !== (editingDefect.tags || '')
+      || defectResolution !== (editingDefect.resolution || '');
+  };
+
+  const handleEditDialogOpenChange = (open: boolean, force = false) => {
+    // Edit previously discarded changes silently (create had a guard).
+    if (!open && !force && isUpdating) return;
+    if (!open && !force && isEditingDefectDirty()) {
+      setPendingDialogClose('edit');
+      setShowUnsavedDialog(true);
+      return;
+    }
     setIsEditDialogOpen(open);
     if (!open) {
       setEditingDefect(null);
@@ -1374,7 +1463,7 @@ export function Defects() {
   };
 
   const handleUpdateDefect = async () => {
-    if (!editingDefect || !projectId || isUpdating) return;
+    if (!editingDefect || !projectId || isUpdating || !canWrite) return;
 
     const trimmedDefectId = defectId.trim();
     const trimmedTitle = defectTitle.trim();
@@ -1403,7 +1492,7 @@ export function Defects() {
       return;
     }
 
-    if (selectedTestCaseId !== null && !Number.isFinite(selectedTestCaseId)) {
+    if (selectedTestCaseId !== null && (!Number.isInteger(selectedTestCaseId) || selectedTestCaseId <= 0)) {
       toast({
         title: t('validationError'),
         description: t('invalidTestCaseId'),
@@ -1412,10 +1501,19 @@ export function Defects() {
       return;
     }
 
-    if (selectedRequirementId !== null && !Number.isFinite(selectedRequirementId)) {
+    if (selectedRequirementId !== null && (!Number.isInteger(selectedRequirementId) || selectedRequirementId <= 0)) {
       toast({
         title: t('validationError'),
         description: t('invalidRequirementId'),
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (!DEFECT_SEVERITY_OPTIONS.includes(defectSeverity) || !DEFECT_PRIORITY_OPTIONS.includes(defectPriority)) {
+      toast({
+        title: t('validationError'),
+        description: t('fieldRequired', { field: t('defectSeverity') }),
         variant: "destructive",
       });
       return;
@@ -1454,20 +1552,22 @@ export function Defects() {
       const updatedDefect = await defectsAPI.update(editingDefect.id, defectData);
       // The PUT response omits the link sequences the list route attaches, so
       // preserve them instead of blanking the row's execution/requirement links.
-      setDefects((prev) =>
-        prev.map((d) =>
+      const withUpdated = (prev: any[]) =>
+        prev.map((d: any) =>
           d.id === editingDefect.id
             ? {
                 ...d,
                 ...updatedDefect,
                 test_case_seq: updatedDefect.test_case_seq ?? d.test_case_seq,
                 test_run_seq: updatedDefect.test_run_seq ?? d.test_run_seq,
+                project_seq: updatedDefect.project_seq ?? d.project_seq,
               }
             : d,
-        ),
-      );
+        );
+      setDefects(withUpdated);
+      syncDefectsCache(withUpdated);
 
-      handleEditDialogOpenChange(false);
+      handleEditDialogOpenChange(false, true);
 
       toast({
         title: t('success'),
@@ -1487,12 +1587,19 @@ export function Defects() {
 
   const confirmDeleteDefect = async () => {
     const target = defectToDelete;
-    if (!target) return;
+    if (!target || !canDelete || isDeletingDefect) return;
 
     setIsDeletingDefect(true);
     try {
       await defectsAPI.delete(target.id);
-      setDefects((prev) => prev.filter((d) => d.id !== target.id));
+      const withoutDeleted = (prev: any[]) => prev.filter((d: any) => d.id !== target.id);
+      setDefects(withoutDeleted);
+      syncDefectsCache(withoutDeleted);
+      setDefectResultLinks((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
       // A deleted id left in the selection would silently land in a later bulk
       // edit's skipped_ids, and keeps the bulk toolbar showing a phantom count.
       setSelectedDefectIds((prev) => prev.filter((id) => id !== target.id));
@@ -1528,7 +1635,7 @@ export function Defects() {
       navigate(`/projects/${projectId}/test-cases`);
       return;
     }
-    const linkedTestCase = testCases.find((testCase) => testCase.id === defect.test_case_id);
+    const linkedTestCase = testCases.find((testCase) => String(testCase.id) === String(defect.test_case_id));
     const testCaseSeq = defect.test_case_seq ?? linkedTestCase?.project_seq;
     if (testCaseSeq == null) {
       // No per-project seq known: a global id in the seq slot could open a
@@ -1651,13 +1758,13 @@ export function Defects() {
   };
 
   const handleSyncWithExternal = async () => {
-    if (!projectId || !syncingDefectId || !selectedSyncIntegrationId) return;
+    if (!projectId || !syncingDefectId || !selectedSyncIntegrationId || !canWrite || isSyncing) return;
 
     setIsSyncing(true);
     try {
       const syncingDefect = defects.find((d) => d.id === syncingDefectId);
       const result = await defectManagementAPI.syncDefectWithExternal(
-        parseInt(projectId),
+        (numericProjectId as number),
         syncingDefectId,
         {
           integration_id: selectedSyncIntegrationId,
@@ -1741,7 +1848,7 @@ export function Defects() {
   };
 
   const handleSaveIntegration = async () => {
-    if (!projectId) return;
+    if (!projectId || !canManageProject || isSavingIntegration) return;
     
     // Mark all fields as touched
     setTouchedFields({
@@ -1785,10 +1892,11 @@ export function Defects() {
       username: integrationForm.username.trim(),
       project_key: integrationForm.project_key.trim(),
     };
+    setIsSavingIntegration(true);
     try {
       if (editingIntegration) {
         await defectManagementAPI.updateIssueTrackerIntegration(
-          parseInt(projectId),
+          (numericProjectId as number),
           editingIntegration.id,
           payload
         );
@@ -1798,7 +1906,7 @@ export function Defects() {
         });
       } else {
         await defectManagementAPI.createIssueTrackerIntegration(
-          parseInt(projectId),
+          (numericProjectId as number),
           payload
         );
         toast({
@@ -1817,6 +1925,8 @@ export function Defects() {
         description: getApiErrorMessage(error, t('failedToSaveIntegration')),
         variant: 'destructive',
       });
+    } finally {
+      setIsSavingIntegration(false);
     }
   };
 
@@ -1831,7 +1941,7 @@ export function Defects() {
     }
     setIsTestingDraftIntegration(true);
     try {
-      const result = await defectManagementAPI.testIssueTrackerConnectionDraft(parseInt(projectId), {
+      const result = await defectManagementAPI.testIssueTrackerConnectionDraft((numericProjectId as number), {
         tracker_type: integrationForm.tracker_type.trim().toLowerCase(),
         api_url: integrationForm.api_url.trim().replace(/\/+$/, ''),
         api_token: integrationForm.api_token.trim() || undefined,
@@ -1861,7 +1971,7 @@ export function Defects() {
 
     setIsDeletingIntegration(true);
     try {
-      await defectManagementAPI.deleteIssueTrackerIntegration(parseInt(projectId), integrationToDelete.id);
+      await defectManagementAPI.deleteIssueTrackerIntegration((numericProjectId as number), integrationToDelete.id);
       toast({
         title: t('success'),
         description: t('integrationDeletedSuccessfully'),
@@ -1885,7 +1995,7 @@ export function Defects() {
 
     setTestingConnectionIds((prev) => new Set(prev).add(integrationId));
     try {
-      const result = await defectManagementAPI.testIssueTrackerConnection(parseInt(projectId), integrationId);
+      const result = await defectManagementAPI.testIssueTrackerConnection((numericProjectId as number), integrationId);
       if (result.success) {
         toast({
           title: t('success'),
@@ -2241,10 +2351,10 @@ export function Defects() {
 
                       <div className="grid gap-3 md:grid-cols-2">
                         <div>
-                          <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-foreground">
+                          <Label htmlFor="defectEnvironment" className="mb-2 flex items-center gap-2 text-xs font-semibold text-foreground">
                             <Settings className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                             {t('environment')}
-                          </div>
+                          </Label>
                           <Input
                             id="defectEnvironment"
                             value={defectEnvironment}
@@ -2255,10 +2365,10 @@ export function Defects() {
                           />
                         </div>
                         <div>
-                          <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-foreground">
+                          <Label htmlFor="defectTags" className="mb-2 flex items-center gap-2 text-xs font-semibold text-foreground">
                             <FileText className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                             {t('tags')}
-                          </div>
+                          </Label>
                           <Input
                             id="defectTags"
                             value={defectTags}
@@ -2411,7 +2521,7 @@ export function Defects() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={handleDiscardDraft}
+                  onClick={() => setShowDiscardDraftConfirm(true)}
                   disabled={isCreating}
                   className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                 >
@@ -2449,7 +2559,7 @@ export function Defects() {
               <Button variant="outline" onClick={() => handleUnsavedConfirm(false)}>
                 {t('keepEditingModal')}
               </Button>
-              <Button onClick={() => handleUnsavedConfirm(true)}>
+              <Button className="bg-red-600 hover:bg-red-700" onClick={() => handleUnsavedConfirm(true)}>
                 {t('discardChangesModal')}
               </Button>
             </DialogFooter>
@@ -2496,9 +2606,9 @@ export function Defects() {
       <div className="space-y-3 rounded-lg border border-border bg-card p-4 shadow-sm">
         {(selectedDefectIds.length > 0 || projectId) && (
           <div className="flex flex-wrap items-center gap-2">
-            {projectId && (
+            {numericProjectId != null && (
               <SavedFilters
-                projectId={parseInt(projectId)}
+                projectId={numericProjectId}
                 scope="defects"
                 applyDefaultOnMount={!initialUrlHasState}
                 hasActiveFilters={hasActiveFilters || sortMode !== 'newest'}
@@ -2507,14 +2617,21 @@ export function Defects() {
                   statusFilter,
                   severityFilter,
                   priorityFilter,
+                  attentionFilter,
+                  requirementFilter: requirementFilter ?? undefined,
                   sortMode,
                 }}
                 onApply={(def) => {
-                  if (typeof def.searchQuery === 'string') setSearchQuery(def.searchQuery);
-                  if (typeof def.statusFilter === 'string') setStatusFilter(def.statusFilter);
-                  if (typeof def.severityFilter === 'string') setSeverityFilter(def.severityFilter);
-                  if (typeof def.priorityFilter === 'string') setPriorityFilter(def.priorityFilter);
-                  if (typeof def.sortMode === 'string') setSortMode(def.sortMode);
+                  // Validate against allowed enums and reset dimensions the
+                  // saved view doesn't specify, so applying a view never
+                  // silently intersects with leftover invisible filters.
+                  setSearchQuery(typeof def.searchQuery === 'string' ? def.searchQuery : '');
+                  setStatusFilter(pickAllowedFilter(typeof def.statusFilter === 'string' ? def.statusFilter : 'all', DEFECT_STATUS_FILTER_OPTIONS));
+                  setSeverityFilter(pickAllowedFilter(typeof def.severityFilter === 'string' ? def.severityFilter : 'all', DEFECT_SEVERITY_OPTIONS));
+                  setPriorityFilter(pickAllowedFilter(typeof def.priorityFilter === 'string' ? def.priorityFilter : 'all', DEFECT_PRIORITY_OPTIONS));
+                  setAttentionFilter(pickAllowedFilter(typeof def.attentionFilter === 'string' ? def.attentionFilter : 'all', DEFECT_ATTENTION_OPTIONS));
+                  setRequirementFilter(typeof def.requirementFilter === 'number' && Number.isFinite(def.requirementFilter) ? def.requirementFilter : undefined);
+                  setSortMode(pickAllowedFilter(typeof def.sortMode === 'string' ? def.sortMode : 'newest', DEFECT_SORT_MODES, 'newest'));
                 }}
               />
             )}
@@ -2554,7 +2671,7 @@ export function Defects() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-40">
+              <SelectTrigger className="w-40" aria-label={t('status')}>
                 <SelectValue placeholder={t('status')} />
               </SelectTrigger>
               <SelectContent>
@@ -2568,7 +2685,7 @@ export function Defects() {
               </SelectContent>
             </Select>
             <Select value={severityFilter} onValueChange={setSeverityFilter}>
-              <SelectTrigger className="w-40">
+              <SelectTrigger className="w-40" aria-label={t('defectSeverity')}>
                 <SelectValue placeholder={t('defectSeverity')} />
               </SelectTrigger>
               <SelectContent>
@@ -2580,7 +2697,7 @@ export function Defects() {
               </SelectContent>
             </Select>
             <Select value={priorityFilter} onValueChange={setPriorityFilter}>
-              <SelectTrigger className="w-40">
+              <SelectTrigger className="w-40" aria-label={t('defectPriority')}>
                 <SelectValue placeholder={t('defectPriority')} />
               </SelectTrigger>
               <SelectContent>
@@ -2592,7 +2709,7 @@ export function Defects() {
               </SelectContent>
             </Select>
             <Select value={sortMode} onValueChange={setSortMode}>
-              <SelectTrigger className="w-40">
+              <SelectTrigger className="w-40" aria-label={t('sort')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -2604,10 +2721,22 @@ export function Defects() {
                 <SelectItem value="title_asc">{t('defectsSortTitle')}</SelectItem>
               </SelectContent>
             </Select>
+            {attentionFilter === 'open' && (
+              <Button variant="outline" size="sm" onClick={() => setAttentionFilter('all')}>
+                <X className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
+                {t('open')}
+              </Button>
+            )}
+            {linkedMilestoneId != null && (
+              <Button variant="outline" size="sm" onClick={clearMilestoneFilter}>
+                <X className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
+                {t('milestones')} #{linkedMilestoneId}
+              </Button>
+            )}
             {requirementFilter != null && (
               <Button variant="outline" size="sm" onClick={() => setRequirementFilter(undefined)}>
                 <X className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
-                {t('requirement')} #{requirementFilter}
+                {t('requirement')} {requirements.find((r) => String(r.id) === String(requirementFilter))?.requirement_id || `#${requirementFilter}`}
               </Button>
             )}
             {hasActiveFilters && (
@@ -2622,7 +2751,23 @@ export function Defects() {
 
       {/* Defects list */}
       <div className="space-y-3">
-        {isLoading ? (
+        {defectsQuery.isError ? (
+          <div className="rounded-2xl border border-destructive/40 bg-card p-10 text-center shadow-xs" role="alert">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10">
+              <AlertCircle className="h-6 w-6 text-destructive" aria-hidden="true" />
+            </div>
+            <h3 className="mt-4 text-base font-semibold">{t('error')}</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {getApiErrorMessage(defectsQuery.error, t('failedToLoadDefects'))}
+            </p>
+            <div className="mt-5">
+              <Button variant="outline" onClick={() => void loadDefects()}>
+                <RefreshCw className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
+                {t('retry')}
+              </Button>
+            </div>
+          </div>
+        ) : isLoading ? (
           viewMode === 'table' ? (
             <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-xs" role="status" aria-busy="true" aria-label={t('loading')}>
               <div className="flex items-center gap-4 border-b border-border bg-muted/40 px-4 py-3">
@@ -2702,21 +2847,21 @@ export function Defects() {
                             <Checkbox
                               checked={selectedDefectIds.includes(defect.id)}
                               onCheckedChange={() => toggleDefectSelection(defect.id)}
-                              aria-label={t('selectDefect')}
+                              aria-label={`${t('selectDefect')}: ${defect.defect_id || defect.title || ''}`}
                             />
                           )}
                         </TableCell>
                         <TableCell className="py-2">
                           <Link
-                            to={`/projects/${projectId}/defects/${defect.project_seq ?? defect.id}`}
+                            to={defectDetailPath(defect)}
                             className="font-mono text-xs text-blue-600 hover:underline dark:text-blue-400"
                           >
-                            {defect.defect_id}
+                            {defect.defect_id || `#${defect.id}`}
                           </Link>
                         </TableCell>
                         <TableCell className="max-w-[320px] py-2">
                           <Link
-                            to={`/projects/${projectId}/defects/${defect.project_seq ?? defect.id}`}
+                            to={defectDetailPath(defect)}
                             className="block truncate font-medium text-slate-900 hover:text-blue-700 hover:underline dark:text-slate-100 dark:hover:text-blue-300"
                             title={defect.title}
                           >
@@ -2748,7 +2893,7 @@ export function Defects() {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align={isRTL ? 'start' : 'end'} className="w-52">
-                              <DropdownMenuItem onClick={() => navigate(`/projects/${projectId}/defects/${defect.project_seq ?? defect.id}`)}>
+                              <DropdownMenuItem onClick={() => navigate(defectDetailPath(defect))}>
                                 <FileText className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
                                 {t('defectsOpenDetail')}
                               </DropdownMenuItem>
@@ -2816,27 +2961,49 @@ export function Defects() {
                         <p className="px-2 py-6 text-center text-xs text-slate-400 dark:text-slate-500">{t('defectsBoardEmptyColumn')}</p>
                       ) : (
                         column.defects.map((defect) => (
-                          <Link
+                          <div
                             key={defect.id}
-                            to={`/projects/${projectId}/defects/${defect.project_seq ?? defect.id}`}
-                            className="block rounded-xl border border-border bg-card p-3 shadow-xs transition hover:border-foreground/20 hover:shadow-sm"
+                            className="rounded-xl border border-border bg-card p-3 shadow-xs transition hover:border-foreground/20 hover:shadow-sm"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono text-xs text-blue-600 dark:text-blue-400">{defect.defect_id}</span>
-                              <span className="text-[11px] text-gray-400 dark:text-gray-500">
-                                {formatDefectDate(defect.created_at)}
-                              </span>
-                            </div>
-                            <p className="mt-1 line-clamp-2 text-sm font-medium text-slate-900 dark:text-slate-100">{defect.title}</p>
-                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                              <Badge className={`${getSeverityBadge(defect.severity)} gap-1 text-[11px]`}>
-                                <ShieldAlert className="h-3 w-3" />{getTriageLabel(defect.severity)}
-                              </Badge>
-                              <Badge className={`${getPriorityBadge(defect.priority)} gap-1 text-[11px]`}>
-                                <Flag className="h-3 w-3" />{getTriageLabel(defect.priority)}
-                              </Badge>
-                            </div>
-                          </Link>
+                            <Link to={defectDetailPath(defect)} className="block">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-xs text-blue-600 dark:text-blue-400">{defect.defect_id || `#${defect.id}`}</span>
+                                <span className="text-[11px] text-gray-400 dark:text-gray-500">
+                                  {formatDefectDate(defect.created_at)}
+                                </span>
+                              </div>
+                              <p className="mt-1 line-clamp-2 text-sm font-medium text-slate-900 dark:text-slate-100" title={defect.title}>{defect.title}</p>
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                <Badge className={`${getSeverityBadge(defect.severity)} gap-1 text-[11px]`}>
+                                  <ShieldAlert className="h-3 w-3" />{getTriageLabel(defect.severity)}
+                                </Badge>
+                                <Badge className={`${getPriorityBadge(defect.priority)} gap-1 text-[11px]`}>
+                                  <Flag className="h-3 w-3" />{getTriageLabel(defect.priority)}
+                                </Badge>
+                              </div>
+                            </Link>
+                            {(canWrite || canDelete) && (
+                              <div className="mt-2 flex items-center gap-1 border-t border-border pt-2">
+                                {canWrite && (
+                                  <>
+                                    <Checkbox
+                                      checked={selectedDefectIds.includes(defect.id)}
+                                      onCheckedChange={() => toggleDefectSelection(defect.id)}
+                                      aria-label={`${t('selectDefect')}: ${defect.defect_id || defect.title || ''}`}
+                                    />
+                                    <Button variant="ghost" size="sm" onClick={() => handleEditDefect(defect)} aria-label={t('edit')} className="h-8 w-8 p-0">
+                                      <Edit className="h-4 w-4" />
+                                    </Button>
+                                  </>
+                                )}
+                                {canDelete && (
+                                  <Button variant="ghost" size="sm" onClick={() => setDefectToDelete(defect)} aria-label={t('delete')} className="h-8 w-8 p-0 text-red-600 dark:text-red-400">
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         ))
                       )}
                     </div>
@@ -2850,7 +3017,7 @@ export function Defects() {
             const externalUrl = externalUrlOf(defect);
             const accentClass = SEVERITY_STRIPE[normalize(defect.severity)] || 'bg-slate-300';
             const linkedRequirement = defect.requirement_id
-              ? requirements.find((requirement) => requirement.id === defect.requirement_id)
+              ? requirements.find((requirement) => String(requirement.id) === String(defect.requirement_id))
               : null;
             return (
               <Card key={defect.id} className="group relative overflow-hidden transition hover:border-foreground/20 hover:shadow-sm">
@@ -2863,12 +3030,12 @@ export function Defects() {
                           <Checkbox
                             checked={selectedDefectIds.includes(defect.id)}
                             onCheckedChange={() => toggleDefectSelection(defect.id)}
-                            aria-label={t('selectDefect')}
+                            aria-label={`${t('selectDefect')}: ${defect.defect_id || defect.title || ''}`}
                             onClick={(e) => e.stopPropagation()}
                           />
                         )}
                         <Link
-                          to={`/projects/${projectId}/defects/${defect.project_seq ?? defect.id}`}
+                          to={defectDetailPath(defect)}
                           className="font-mono text-xs text-blue-600 hover:underline dark:text-blue-400"
                         >
                           {defect.defect_id}
@@ -2888,7 +3055,7 @@ export function Defects() {
                       </div>
                       <CardTitle className="text-base font-semibold">
                         <Link
-                          to={`/projects/${projectId}/defects/${defect.project_seq ?? defect.id}`}
+                          to={defectDetailPath(defect)}
                           className="text-slate-900 hover:text-blue-700 hover:underline dark:text-slate-50 dark:hover:text-blue-300"
                         >
                           {defect.title}
@@ -2924,7 +3091,7 @@ export function Defects() {
                         )}
                         {defect.requirement_id && (
                           <Link
-                            to={`/projects/${projectId}/requirements/${linkedRequirement?.project_seq ?? defect.requirement_id}`}
+                            to={linkedRequirement?.project_seq != null ? `/projects/${projectId}/requirements/${linkedRequirement.project_seq}` : `/projects/${projectId}/requirements`}
                             className="inline-flex items-center gap-1 text-emerald-700 hover:underline dark:text-emerald-300"
                           >
                             <FileText className="h-3 w-3" aria-hidden="true" />
@@ -2984,7 +3151,7 @@ export function Defects() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align={isRTL ? 'start' : 'end'} className="w-52">
-                          <DropdownMenuItem onClick={() => navigate(`/projects/${projectId}/defects/${defect.project_seq ?? defect.id}`)}>
+                          <DropdownMenuItem onClick={() => navigate(defectDetailPath(defect))}>
                             <FileText className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
                             {t('defectsOpenDetail')}
                           </DropdownMenuItem>
@@ -3111,7 +3278,7 @@ export function Defects() {
                                         <Button
                                           variant="ghost"
                                           size="sm"
-                                          onClick={() => handleCorrectDefectSnapshot(defect.id, link, true)}
+                                          onClick={() => setSnapshotLinkToClear({ defectId: defect.id, link })}
                                           disabled={isCorrecting}
                                           className="h-8 gap-1 text-xs"
                                         >
@@ -3254,11 +3421,11 @@ export function Defects() {
                   value={integrationForm.tracker_type}
                   onValueChange={(value) => {
                     // Tracker-specific fields from the previous tracker are stale.
-                    setIntegrationForm((prev) => ({...prev, tracker_type: value, api_url: '', project_key: '', username: ''}));
+                    setIntegrationForm((prev) => ({...prev, tracker_type: value, api_url: '', api_token: '', project_key: '', username: ''}));
                     setValidationErrors((prev) => ({...prev, project_key: '', api_url: ''}));
                   }}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="tracker-type">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3345,7 +3512,7 @@ export function Defects() {
                 value={integrationForm.sync_direction}
                 onValueChange={(value) => setIntegrationForm({...integrationForm, sync_direction: value})}
               >
-                <SelectTrigger>
+                <SelectTrigger id="sync-direction">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -3384,7 +3551,8 @@ export function Defects() {
             <Button variant="outline" onClick={() => setIsIntegrationFormOpen(false)}>
               {t('cancel')}
             </Button>
-            <Button onClick={handleSaveIntegration}>
+            <Button onClick={handleSaveIntegration} disabled={isSavingIntegration}>
+              {isSavingIntegration && <Loader2 className="h-4 w-4 animate-spin me-2" />}
               {editingIntegration ? t('updateIntegration') : t('createIntegration')}
             </Button>
           </DialogFooter>
@@ -3724,7 +3892,7 @@ export function Defects() {
             <Button
               type="submit"
               onClick={handleUpdateDefect}
-              disabled={isUpdating || !defectId.trim() || !defectTitle.trim() || isExternalIssueUrlInvalid}
+              disabled={isUpdating || !defectId.trim() || !defectTitle.trim() || !defectSeverity || !defectPriority || isExternalIssueUrlInvalid}
               className="min-w-36"
             >
               {isUpdating && <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />}
@@ -3782,6 +3950,47 @@ export function Defects() {
             <AlertDialogAction onClick={confirmDeleteIntegration} disabled={isDeletingIntegration} className="bg-red-600 hover:bg-red-700">
               {isDeletingIntegration && <Loader2 className="h-4 w-4 animate-spin me-2" />}
               {t('delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={showDiscardDraftConfirm} onOpenChange={setShowDiscardDraftConfirm}>
+        <AlertDialogContent isRTL={isRTL}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('defectModalDiscardDraft')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('unsavedChangesModalMessage')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-red-600 hover:bg-red-700"
+              onClick={() => { setShowDiscardDraftConfirm(false); handleDiscardDraft(); }}
+            >
+              {t('discardChangesModal')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={!!snapshotLinkToClear} onOpenChange={(open) => { if (!open) setSnapshotLinkToClear(null); }}>
+        <AlertDialogContent isRTL={isRTL}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('clearFailingStepSnapshot')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('unsavedChangesModalMessage')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-red-600 hover:bg-red-700"
+              onClick={() => {
+                if (snapshotLinkToClear) {
+                  void handleCorrectDefectSnapshot(snapshotLinkToClear.defectId, snapshotLinkToClear.link, true);
+                }
+                setSnapshotLinkToClear(null);
+              }}
+            >
+              {t('clearFailingStepSnapshot')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

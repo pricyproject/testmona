@@ -73,11 +73,18 @@ def get_defects(
     milestone_id: int = None,
 ):
     query = db.query(Defect)
-    if project_id:
+    if project_id is not None:
         query = query.filter(Defect.project_id == project_id)
     if status:
-        query = query.filter(Defect.status == status)
-    if milestone_id:
+        # Enum columns store member NAMEs (OPEN); callers send lowercase
+        # values (open). Coerce case-insensitively by name or value; an
+        # unknown value matches nothing instead of silently returning all.
+        coerced = next(
+            (s for s in DefectStatus if status.strip().upper() in (s.name, s.value.upper())),
+            None,
+        )
+        query = query.filter(Defect.status == coerced) if coerced else query.filter(Defect.status == "__no_match__")
+    if milestone_id is not None:
         milestone_plan_ids = (
             db.query(TestPlan.id)
             .filter(TestPlan.milestone_id == milestone_id)
@@ -159,7 +166,7 @@ def update_defect(db: Session, defect_id: int, defect: DefectUpdate):
         for key, value in update_data.items():
             # Server-owned identity fields are never client-updatable (defense
             # in depth alongside the DefectUpdate schema).
-            if key in {"defect_id", "project_id", "project_seq"}:
+            if key in {"defect_id", "project_id", "project_seq", "external_issue_id", "external_sync_status"}:
                 continue
             setattr(db_defect, key, value)
         safe_commit(db)

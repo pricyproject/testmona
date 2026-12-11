@@ -453,6 +453,14 @@ def register_saved_filters_and_bulk_routes(app) -> None:
                 skipped.append(defect_id)
                 continue
 
+            # Capture priors so counts/webhooks/notifications only fire on an
+            # actual change (mirrors the single-update path); re-applying the
+            # same values is a no-op, not an "update".
+            prior_assigned_to = defect.assigned_to
+            prior_status = defect.status
+            prior_severity = defect.severity
+            prior_priority = defect.priority
+
             if assignee_user is not None:
                 ok = assignee_project_cache.get(project_id)
                 if ok is None:
@@ -461,9 +469,9 @@ def register_saved_filters_and_bulk_routes(app) -> None:
                 if not ok:
                     skipped.append(defect_id)
                     continue
-                prior_assigned_to = defect.assigned_to
                 defect.assigned_to = assignee_user.id
-                newly_assigned.append((defect, prior_assigned_to))
+                if defect.assigned_to != prior_assigned_to:
+                    newly_assigned.append((defect, prior_assigned_to))
             elif payload.clear_assignee:
                 defect.assigned_to = None
 
@@ -481,17 +489,28 @@ def register_saved_filters_and_bulk_routes(app) -> None:
                 defect.severity = payload.severity
             if payload.priority is not None:
                 defect.priority = payload.priority
-            applied = [name for name, value in (
-                ("status", payload.status), ("severity", payload.severity), ("priority", payload.priority),
-            ) if value is not None]
-            if assignee_user is not None or payload.clear_assignee:
-                applied.append("assigned_to")
-            if applied:
-                webhook_changed.append((defect, sorted(set(applied))))
-            updated += 1
+            changed_fields = []
+            if payload.status is not None and defect.status != prior_status:
+                changed_fields.append("status")
+            if payload.severity is not None and defect.severity != prior_severity:
+                changed_fields.append("severity")
+            if payload.priority is not None and defect.priority != prior_priority:
+                changed_fields.append("priority")
+            if defect.assigned_to != prior_assigned_to:
+                changed_fields.append("assigned_to")
+            if changed_fields:
+                webhook_changed.append((defect, sorted(set(changed_fields))))
+                updated += 1
 
         if updated:
             safe_commit(db)
+            # Mirror the single-update lifecycle: a status change means linked
+            # execution results should be re-verified.
+            for defect, _prior_status in status_changed:
+                try:
+                    crud.flag_linked_results_for_retest(db, defect.id)
+                except Exception:
+                    logger.exception("Failed to flag linked results for retest (bulk defect %s)", defect.id)
             # One batch across the whole bulk op: intents for different defects key
             # on distinct entities so they never collide, while a defect that was
             # both reassigned and status-changed de-dupes via the ladder (ASSIGNMENT

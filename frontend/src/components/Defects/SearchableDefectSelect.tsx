@@ -50,8 +50,10 @@ export function SearchableDefectSelect({
   const { t, isRTL } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const selectedDefect = useMemo(
     () => defects.find((defect) => String(defect.id) === value) || null,
@@ -85,25 +87,43 @@ export function SearchableDefectSelect({
     return () => window.clearTimeout(timeoutId);
   }, [isOpen]);
 
+  const updateQuery = (nextQuery: string) => {
+    setQuery(nextQuery);
+    setActiveIndex(-1);
+    onSearchChange?.(nextQuery);
+  };
+
+  // Closing by any path clears the search term (and any parent-owned server
+  // filter) and returns focus to the trigger; previously the stale query
+  // survived and kept the parent list invisibly filtered.
+  const closeDropdown = () => {
+    updateQuery('');
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  };
+
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
+        closeDropdown();
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onSearchChange]);
 
-  const updateQuery = (nextQuery: string) => {
-    setQuery(nextQuery);
-    onSearchChange?.(nextQuery);
-  };
+  // If the parent disables the select while the dropdown is open, close it —
+  // otherwise the option buttons stayed clickable.
+  useEffect(() => {
+    if (disabled && isOpen) closeDropdown();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [disabled, isOpen]);
 
   const selectValue = (nextValue: string) => {
+    if (disabled) return;
     onChange(nextValue);
-    updateQuery('');
-    setIsOpen(false);
+    closeDropdown();
   };
 
   const selectedDefectCode = selectedDefect
@@ -114,6 +134,7 @@ export function SearchableDefectSelect({
     <div ref={rootRef} className={cn('relative w-full min-w-0', className)} dir={isRTL ? 'rtl' : 'ltr'}>
       <Button
         id={id}
+        ref={triggerRef}
         type="button"
         variant="outline"
         disabled={disabled}
@@ -148,10 +169,31 @@ export function SearchableDefectSelect({
                 onChange={(event) => updateQuery(event.target.value)}
                 placeholder={t('searchDefects')}
                 className={cn('h-9', isRTL ? 'pr-9 pl-8' : 'pl-9 pr-8')}
+                aria-activedescendant={
+                  activeIndex >= 0 && filteredDefects[activeIndex]
+                    ? `${id}-option-${filteredDefects[activeIndex].id}`
+                    : undefined
+                }
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') {
                     event.preventDefault();
-                    setIsOpen(false);
+                    closeDropdown();
+                  } else if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setActiveIndex((prev) => Math.min(prev + 1, filteredDefects.length - 1));
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    setActiveIndex((prev) => Math.max(prev - 1, -1));
+                  } else if (event.key === 'Home') {
+                    event.preventDefault();
+                    setActiveIndex(-1);
+                  } else if (event.key === 'End') {
+                    event.preventDefault();
+                    setActiveIndex(filteredDefects.length - 1);
+                  } else if (event.key === 'Enter') {
+                    event.preventDefault();
+                    const active = filteredDefects[activeIndex];
+                    selectValue(active ? String(active.id) : NONE_VALUE);
                   }
                 }}
               />
@@ -174,6 +216,7 @@ export function SearchableDefectSelect({
             <button
               type="button"
               role="option"
+              disabled={disabled}
               aria-selected={value === NONE_VALUE}
               onClick={() => selectValue(NONE_VALUE)}
               className="flex w-full items-center justify-between gap-2 px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800"
@@ -187,19 +230,28 @@ export function SearchableDefectSelect({
                 {normalizedQuery ? t('noDefectsMatchSearch') : t('noOpenDefects')}
               </div>
             ) : (
-              filteredDefects.map((defect) => {
+              filteredDefects.map((defect, index) => {
                 const optionValue = String(defect.id);
                 const isSelected = value === optionValue;
                 const severityKey = String(defect.severity || '').toLowerCase();
+                const statusKey = String(defect.status || '').toLowerCase().replace(/[\s-]+/g, '_');
+                const severityLabel = (() => { const v = t(severityKey); return v !== severityKey ? v : defect.severity; })();
+                const statusLabel = (() => { const v = t(statusKey); return v !== statusKey ? v : defect.status; })();
 
                 return (
                   <button
                     key={defect.id}
+                    id={`${id}-option-${defect.id}`}
                     type="button"
                     role="option"
+                    disabled={disabled}
                     aria-selected={isSelected}
                     onClick={() => selectValue(optionValue)}
-                    className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left hover:bg-gray-100 rtl:text-right dark:hover:bg-gray-800"
+                    onMouseEnter={() => setActiveIndex(index)}
+                    className={cn(
+                      'flex w-full items-start justify-between gap-3 px-3 py-2 text-left hover:bg-gray-100 rtl:text-right dark:hover:bg-gray-800',
+                      index === activeIndex && 'bg-accent',
+                    )}
                   >
                     <span className="min-w-0 space-y-1">
                       <span className="block truncate text-sm font-medium">
@@ -211,10 +263,10 @@ export function SearchableDefectSelect({
                         </Badge>
                         {defect.severity && (
                           <Badge className={cn('text-[11px]', SEVERITY_STYLES[severityKey] || SEVERITY_STYLES.low)}>
-                            {defect.severity}
+                            {severityLabel}
                           </Badge>
                         )}
-                        {defect.status && <Badge variant="secondary" className="text-[11px]">{defect.status}</Badge>}
+                        {defect.status && <Badge variant="secondary" className="text-[11px]">{statusLabel}</Badge>}
                       </span>
                     </span>
                     {isSelected && <Check className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />}

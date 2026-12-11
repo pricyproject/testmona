@@ -132,9 +132,10 @@ class DefectUpdate(BaseModel):
     root_cause: Optional[str] = None
     estimated_fix_time: Optional[float] = None
     actual_fix_time: Optional[float] = None
-    external_issue_id: Optional[str] = Field(default=None, max_length=100)
+    # external_issue_id / external_sync_status are server-owned by the sync
+    # flow; accepting them here let a caller point sync at an arbitrary
+    # external issue and falsely claim "synced".
     external_issue_url: Optional[str] = Field(default=None, max_length=500)
-    external_sync_status: Optional[str] = Field(default=None, max_length=50)
 
     @model_validator(mode='before')
     @classmethod
@@ -353,9 +354,8 @@ class DefectManagementUpdate(BaseModel):
     browser_info: Optional[str] = None
     estimated_fix_time: Optional[float] = None
     actual_fix_time: Optional[float] = None
-    external_issue_id: Optional[str] = None
+    # external_issue_id / external_sync_status are server-owned (sync flow).
     external_issue_url: Optional[str] = None
-    external_sync_status: Optional[str] = None
     resolution: Optional[str] = None
     root_cause: Optional[str] = None
     fix_version: Optional[str] = None

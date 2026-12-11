@@ -94,18 +94,25 @@ def get_defects_management(
     """Get defects with advanced filtering"""
     query = db.query(models.Defect).filter(models.Defect.project_id == project_id)
     
+    def _enum_filter(column, raw, enum_cls):
+        coerced = next(
+            (e for e in enum_cls if raw.strip().upper() in (e.name, e.value.upper())),
+            None,
+        )
+        return column == coerced if coerced else column == "__no_match__"
+
     # Apply filters
     if status:
-        query = query.filter(models.Defect.status == status)
+        query = query.filter(_enum_filter(models.Defect.status, status, models.DefectStatus))
     if severity:
-        query = query.filter(models.Defect.severity == severity)
+        query = query.filter(_enum_filter(models.Defect.severity, severity, models.DefectSeverity))
     if priority:
-        query = query.filter(models.Defect.priority == priority)
-    if assigned_to:
+        query = query.filter(_enum_filter(models.Defect.priority, priority, models.DefectPriority))
+    if assigned_to is not None:
         query = query.filter(models.Defect.assigned_to == assigned_to)
     if search:
         # Escape SQL wildcard characters to prevent SQL injection
-        escaped_search = search.replace('%', '\\%').replace('_', '\\_')
+        escaped_search = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         search_filter = or_(
             models.Defect.title.ilike(f"%{escaped_search}%"),
             models.Defect.description.ilike(f"%{escaped_search}%"),
@@ -143,8 +150,12 @@ def create_defect_management(
     the listener.
     """
     try:
+        defect_data = defect.model_dump()
+        # Sync identity/status are server-owned; never honour client values.
+        defect_data["external_issue_id"] = None
+        defect_data["external_sync_status"] = "not_synced"
         db_defect = models.Defect(
-            **defect.model_dump(),
+            **defect_data,
             project_id=project_id,
             reported_by=reported_by,
         )
@@ -389,6 +400,8 @@ def update_defect_management(
 
     # Track changes for history
     update_data = defect_update.model_dump(exclude_unset=True)
+    for server_owned in ("external_issue_id", "external_sync_status", "project_id", "project_seq", "defect_id"):
+        update_data.pop(server_owned, None)
     status_changed = False
     for field_name, new_value in update_data.items():
         old_value = getattr(db_defect, field_name)

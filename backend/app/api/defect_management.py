@@ -1,9 +1,9 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from app import crud, crud_defect_management, models, schemas
 from app.database import get_db
-from app.auth import get_current_user
+from app.auth import get_current_active_user
 from app.rbac import has_permission, require_permission
 from app.security_utils import validate_file_size, MAX_ATTACHMENT_SIZE
 from app.services import notification_engine
@@ -165,20 +165,63 @@ def _get_project_template_or_404(db: Session, project_id: int, template_id: int)
         raise HTTPException(status_code=404, detail="Template not found")
     return template
 
+def _validate_management_links(db: Session, project_id: int, *, test_case_id=None, test_run_id=None,
+                               requirement_id=None, assigned_to=None, duplicate_of=None, defect_id=None):
+    """Mirror the main /defects link validation on the management paths.
+
+    Without this, a caller could link a defect to another project's test
+    case, run, requirement, assignee, or duplicate target.
+    """
+    if requirement_id is not None:
+        req = db.query(models.Requirement).filter(models.Requirement.id == requirement_id).first()
+        if req is None:
+            raise HTTPException(status_code=404, detail="Requirement not found")
+        if req.project_id != project_id:
+            raise HTTPException(status_code=400, detail="Requirement does not belong to this project")
+    if test_case_id is not None:
+        case = crud.get_test_case(db, test_case_id=test_case_id)
+        if case is None:
+            raise HTTPException(status_code=404, detail="Test case not found")
+        case_project = case.project_id if case.project_id is not None else (
+            case.test_suite.project_id if getattr(case, "test_suite", None) else None)
+        if case_project != project_id:
+            raise HTTPException(status_code=400, detail="Test case does not belong to this project")
+    if test_run_id is not None:
+        run = crud.get_test_run(db, test_run_id=test_run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Test run not found")
+        if run.project_id != project_id:
+            raise HTTPException(status_code=400, detail="Test run does not belong to this project")
+    if assigned_to is not None:
+        user = db.query(models.User).filter(models.User.id == assigned_to).first()
+        if user is None:
+            raise HTTPException(status_code=404, detail="Assigned user not found")
+        if not user.is_active or not has_permission(user, "read", project_id, db):
+            raise HTTPException(status_code=400, detail="Assigned user does not have access to this project")
+    if duplicate_of is not None:
+        if defect_id is not None and duplicate_of == defect_id:
+            raise HTTPException(status_code=400, detail="A defect cannot be a duplicate of itself")
+        dup = db.query(models.Defect).filter(models.Defect.id == duplicate_of).first()
+        if dup is None:
+            raise HTTPException(status_code=404, detail="Duplicate defect not found")
+        if dup.project_id != project_id:
+            raise HTTPException(status_code=400, detail="Duplicate defect does not belong to this project")
+
+
 # Defect Management Endpoints
 
 @router.get("/projects/{project_id}/defects-management", response_model=List[schemas.DefectManagement])
 def get_defects_management(
     project_id: int,
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
     status: Optional[str] = None,
     severity: Optional[str] = None,
     priority: Optional[str] = None,
     assigned_to: Optional[int] = None,
     search: Optional[str] = None,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Get all defects for a project with advanced filtering"""
     # Check project access
@@ -202,7 +245,7 @@ def get_defect_management_detail(
     project_id: int,
     defect_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Get detailed defect information with all related data"""
     # Check project access
@@ -220,7 +263,7 @@ def create_defect_management(
     project_id: int,
     defect: schemas.DefectManagementCreate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Create a new defect with enhanced fields"""
     # Check project access and write permission
@@ -229,7 +272,16 @@ def create_defect_management(
     
     if not has_permission(current_user, "write", project_id, db):
         raise HTTPException(status_code=403, detail="Write permission required")
-    
+
+    if defect.status == models.DefectStatus.CLOSED and not str(defect.resolution or "").strip():
+        raise HTTPException(status_code=409, detail="Cannot close a defect without recording a resolution.")
+    _validate_management_links(
+        db, project_id,
+        test_case_id=defect.test_case_id, test_run_id=defect.test_run_id,
+        requirement_id=defect.requirement_id, assigned_to=defect.assigned_to,
+        duplicate_of=defect.duplicate_of,
+    )
+
     return crud_defect_management.create_defect_management(
         db=db,
         defect=defect,
@@ -243,7 +295,7 @@ def update_defect_management(
     defect_id: int,
     defect_update: schemas.DefectManagementUpdate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Update defect with change tracking"""
     # Check project access and write permission
@@ -257,7 +309,24 @@ def update_defect_management(
     existing_defect = crud_defect_management.get_defect_management_detail(db, defect_id=defect_id)
     if not existing_defect or existing_defect.project_id != project_id:
         raise HTTPException(status_code=404, detail="Defect not found")
-    
+
+    update_data = defect_update.model_dump(exclude_unset=True)
+    if (
+        update_data.get("status") == models.DefectStatus.CLOSED
+        and existing_defect.status != models.DefectStatus.CLOSED
+        and not str(update_data.get("resolution", existing_defect.resolution) or "").strip()
+    ):
+        raise HTTPException(status_code=409, detail="Cannot close a defect without recording a resolution.")
+    _validate_management_links(
+        db, project_id,
+        test_case_id=update_data.get("test_case_id", existing_defect.test_case_id),
+        test_run_id=update_data.get("test_run_id", existing_defect.test_run_id),
+        requirement_id=update_data.get("requirement_id", existing_defect.requirement_id),
+        assigned_to=update_data.get("assigned_to", existing_defect.assigned_to),
+        duplicate_of=update_data.get("duplicate_of", existing_defect.duplicate_of),
+        defect_id=defect_id,
+    )
+
     # Update defect with history tracking
     updated_defect = crud_defect_management.update_defect_management(
         db=db,
@@ -273,7 +342,7 @@ def delete_defect_management(
     project_id: int,
     defect_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Delete a defect"""
     # Check project access and delete permission
@@ -304,7 +373,7 @@ def get_defect_comments(
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Get all comments for a defect"""
     # Check project access
@@ -322,7 +391,7 @@ def create_defect_comment(
     defect_id: int,
     comment: schemas.DefectCommentCreate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Add a comment to a defect"""
     # Check project access and write permission
@@ -366,7 +435,7 @@ def update_defect_comment(
     comment_id: int,
     comment_update: schemas.DefectCommentUpdate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Update a comment"""
     # Check project access and write permission
@@ -392,7 +461,7 @@ def delete_defect_comment(
     defect_id: int,
     comment_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Delete a comment"""
     # Check project access and delete permission
@@ -418,7 +487,7 @@ def get_defect_attachments(
     project_id: int,
     defect_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Get all attachments for a defect"""
     # Check project access
@@ -436,7 +505,7 @@ async def upload_defect_attachment(
     defect_id: int,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Upload an attachment to a defect"""
     # Check project access and write permission
@@ -501,7 +570,7 @@ def delete_defect_attachment(
     defect_id: int,
     attachment_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Delete an attachment"""
     # Check project access and delete permission
@@ -551,7 +620,7 @@ def get_defect_history(
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Get change history for a defect"""
     # Check project access
@@ -569,7 +638,7 @@ def get_defect_history(
 def get_issue_tracker_integrations(
     project_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Get all issue tracker integrations for a project"""
     # Check project access
@@ -583,7 +652,7 @@ def create_issue_tracker_integration(
     project_id: int,
     integration: schemas.IssueTrackerIntegrationCreate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Create a new issue tracker integration"""
     # Check project access and manage permission
@@ -609,7 +678,7 @@ def update_issue_tracker_integration(
     integration_id: int,
     integration_update: schemas.IssueTrackerIntegrationUpdate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Update an issue tracker integration"""
     # Check project access and manage permission
@@ -636,7 +705,7 @@ def delete_issue_tracker_integration(
     project_id: int,
     integration_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Delete an issue tracker integration"""
     # Check project access and manage permission
@@ -660,7 +729,7 @@ def test_issue_tracker_connection(
     project_id: int,
     integration_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Test connection to an issue tracker integration"""
     # Check project access and manage permission
@@ -697,7 +766,7 @@ def test_issue_tracker_connection_draft(
     project_id: int,
     payload: schemas.IssueTrackerDraftTest,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Test connection with unsaved form values (no integration is persisted)."""
     if not has_permission(current_user, "view", project_id, db):
@@ -728,7 +797,7 @@ def sync_defect_with_external(
     defect_id: int,
     sync_data: schemas.DefectSyncRequest,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Sync a defect with external issue tracker"""
     # Check project access and write permission
@@ -874,7 +943,7 @@ def sync_defect_with_external(
 def get_defect_templates(
     project_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Get all defect templates for a project"""
     # Check project access
@@ -888,7 +957,7 @@ def create_defect_template(
     project_id: int,
     template: schemas.DefectTemplateCreate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Create a new defect template"""
     # Check project access and write permission
@@ -911,7 +980,7 @@ def update_defect_template(
     template_id: int,
     template_update: schemas.DefectTemplateUpdate,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Update a defect template"""
     # Check project access and write permission
@@ -935,7 +1004,7 @@ def delete_defect_template(
     project_id: int,
     template_id: int,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    current_user: models.User = Depends(get_current_active_user)
 ):
     """Delete a defect template"""
     # Check project access. Defect templates are reusable project config (like

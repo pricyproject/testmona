@@ -260,7 +260,8 @@ class SyncService:
             'low': 'Low',
             'medium': 'Medium',
             'high': 'High',
-            'critical': 'Highest'
+            'critical': 'Highest',
+            'urgent': 'Highest'
         }
         priority = priority_map.get(SyncService._plain(defect.get('priority') or 'medium').lower(), 'Medium')
         
@@ -448,6 +449,7 @@ class SyncService:
         # Map priority
         priority_map = {
             'critical': 'Urgent',
+            'urgent': 'Urgent',
             'high': 'High',
             'medium': 'Medium',
             'low': 'Low'
@@ -512,6 +514,7 @@ class SyncService:
         # Map priority
         priority_map = {
             'critical': 'High',
+            'urgent': 'High',
             'high': 'High',
             'medium': 'Medium',
             'low': 'Low'
