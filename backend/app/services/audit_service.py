@@ -148,14 +148,23 @@ class AuditService:
         audit_payload["ip_address"] = audit_payload.get("ip_address") or current_client_ip()
         audit_payload["user_agent"] = audit_payload.get("user_agent") or current_user_agent()
         audit_trail = AuditTrail(**audit_payload)
+        # Insert inside a SAVEPOINT so a failed audit write rolls back only
+        # itself, never the caller's transaction. Auditing must not break
+        # (or silently undo) the business operation it records.
         try:
-            self.db.add(audit_trail)
+            with self.db.begin_nested():
+                self.db.add(audit_trail)
+                self.db.flush()
+        except Exception as e:
+            logger.error(f"Failed to create audit trail: {e}")
+            return None
+        try:
             self.db.commit()
             self.db.refresh(audit_trail)
         except Exception as e:
             self.db.rollback()
             logger.error(f"Failed to create audit trail: {e}")
-            raise
+            return None
         return audit_trail
 
     def get_audit_trail_by_id(self, audit_id: int) -> Optional[AuditTrail]:
@@ -165,34 +174,41 @@ class AuditService:
     def _build_audit_trail_query(self, filters: AuditTrailFilter):
         query = self.db.query(AuditTrail).options(joinedload(AuditTrail.user))
 
-        if filters.user_id:
+        if filters.user_id is not None:
             query = query.filter(AuditTrail.user_id == filters.user_id)
 
-        if filters.action:
+        if filters.action is not None:
             query = query.filter(AuditTrail.action == filters.action)
 
-        if filters.entity_type:
+        if filters.entity_type is not None:
             query = query.filter(AuditTrail.entity_type == filters.entity_type)
 
-        if filters.entity_id:
+        if filters.entity_id is not None:
             query = query.filter(AuditTrail.entity_id == filters.entity_id)
 
-        if filters.project_id:
+        if filters.project_id is not None:
             query = query.filter(AuditTrail.project_id == filters.project_id)
 
-        if filters.date_from:
+        if filters.date_from is not None:
             query = query.filter(AuditTrail.created_at >= filters.date_from)
 
-        if filters.date_to:
+        if filters.date_to is not None:
             query = query.filter(AuditTrail.created_at <= filters.date_to)
 
         if filters.search and filters.search.strip():
-            search_pattern = f"%{filters.search.strip()}%"
+            # Escape LIKE wildcards so % / _ in user input match literally.
+            escaped = (
+                filters.search.strip()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            search_pattern = f"%{escaped}%"
             query = query.filter(
                 or_(
-                    AuditTrail.description.ilike(search_pattern),
-                    cast(AuditTrail.entity_type, String).ilike(search_pattern),
-                    cast(AuditTrail.action, String).ilike(search_pattern)
+                    AuditTrail.description.ilike(search_pattern, escape="\\"),
+                    cast(AuditTrail.entity_type, String).ilike(search_pattern, escape="\\"),
+                    cast(AuditTrail.action, String).ilike(search_pattern, escape="\\")
                 )
             )
 
@@ -234,7 +250,7 @@ class AuditService:
                 AuditTrail.entity_type == entity_type,
                 AuditTrail.entity_id == entity_id
             )
-        ).order_by(desc(AuditTrail.created_at)).all()
+        ).order_by(desc(AuditTrail.created_at), desc(AuditTrail.id)).all()
 
         return EntityHistory(
             entity_type=entity_type,
@@ -248,14 +264,13 @@ class AuditService:
         date_from = datetime.now(UTC) - timedelta(days=days)
         date_to = datetime.now(UTC)
 
-        # Get all audit trails for the user in the date range
-        audit_trails = self.db.query(AuditTrail).filter(
+        total_activities = self.db.query(func.count(AuditTrail.id)).filter(
             and_(
                 AuditTrail.user_id == user_id,
                 AuditTrail.created_at >= date_from,
                 AuditTrail.created_at <= date_to
             )
-        ).all()
+        ).scalar() or 0
 
         # Count by action
         activity_counts = (
@@ -291,14 +306,19 @@ class AuditService:
             .all()
         )
 
+        audit_status = self.get_audit_status()
+
         return ActivitySummary(
             user_id=user_id,
             days=days,
-            total_activities=len(audit_trails),
+            total_activities=total_activities,
             activity_counts=[ActivityCount(action=action, count=count) for action, count in activity_counts],
             entity_counts=[EntityCount(entity_type=entity_type, count=count) for entity_type, count in entity_counts],
             date_from=date_from,
-            date_to=date_to
+            date_to=date_to,
+            audit_enabled=audit_status["enabled"],
+            audit_disabled_entities=audit_status["disabled_entities"],
+            audit_effectively_off=audit_status["effectively_off"],
         )
 
     def get_project_activity_summary(self, project_id: int, days: int = 30) -> ActivitySummary:
@@ -365,15 +385,6 @@ class AuditService:
             audit_disabled_entities=audit_status["disabled_entities"],
             audit_effectively_off=audit_status["effectively_off"],
         )
-
-    def get_recent_activities(self, limit: int = 50, project_id: Optional[int] = None) -> List[AuditTrail]:
-        """Get recent activities"""
-        query = self.db.query(AuditTrail)
-        
-        if project_id:
-            query = query.filter(AuditTrail.project_id == project_id)
-        
-        return query.order_by(desc(AuditTrail.created_at)).limit(limit).all()
 
     def update_audit_trail(self, audit_id: int, update_data: AuditTrailUpdate) -> Optional[AuditTrail]:
         """Update audit trail (limited fields for security)"""
@@ -455,16 +466,16 @@ class AuditService:
         
         Returns None if audit is disabled for the entity type.
         """
-        # Calculate field changes
+        # Calculate field changes over the union of keys, so fields that
+        # were added or removed are reported too.
         field_changes = None
-        if old_values and new_values:
+        if old_values or new_values:
             field_changes = {}
-            for key in old_values:
-                if key in new_values and old_values[key] != new_values[key]:
-                    field_changes[key] = {
-                        'old': old_values[key],
-                        'new': new_values[key]
-                    }
+            for key in set(old_values or {}) | set(new_values or {}):
+                old_value = (old_values or {}).get(key)
+                new_value = (new_values or {}).get(key)
+                if old_value != new_value:
+                    field_changes[key] = {'old': old_value, 'new': new_value}
 
         audit_data = AuditTrailCreate(
             user_id=user_id,

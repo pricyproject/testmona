@@ -297,14 +297,17 @@ export const auditAPI = {
     return response.data;
   },
   getAll: async (filters?: any, skip = 0, limit = 100) => {
-    const params = new URLSearchParams({ offset: skip.toString(), limit: limit.toString() });
+    const params = new URLSearchParams();
     if (filters) {
       Object.entries(filters).forEach(([key, value]) => {
         if (value !== undefined && value !== null) {
-          params.append(key, value.toString());
+          params.set(key, value.toString());
         }
       });
     }
+    // Explicit pagination wins without duplicating offset/limit keys.
+    params.set('offset', skip.toString());
+    params.set('limit', limit.toString());
     const response = await api.get(`/audit-trails?${params}`);
     return response.data;
   },

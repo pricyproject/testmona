@@ -169,7 +169,6 @@ const ENTITY_LABEL_KEYS: Partial<Record<EntityType, string>> = {
   dashboard_widget: 'entityDashboardWidget',
   traceability_entry: 'entityTraceabilityEntry',
   coverage_report: 'entityCoverageReport',
-  doc: 'entityDoc',
   jira_issue: 'entityJiraIssue',
   execution_environment: 'entityExecutionEnvironment',
 };

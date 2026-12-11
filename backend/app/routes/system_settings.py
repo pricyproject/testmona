@@ -246,9 +246,13 @@ def register_system_settings_routes(app):
         
         try:
             config_data = json.loads(setting.value) if setting.value else {}
+            if not isinstance(config_data, dict):
+                return schemas.AuditTrailConfig(enabled=True, entity_settings={})
             return schemas.AuditTrailConfig(**config_data)
-        except (json.JSONDecodeError, TypeError) as e:
-            # If the value is invalid, return default
+        except Exception:
+            # Invalid JSON, non-dict payload, or stale/unknown entity keys
+            # in the stored config: fall back to defaults instead of 500.
+            logger.warning("Invalid stored audit_trail_config; returning defaults")
             return schemas.AuditTrailConfig(enabled=True, entity_settings={})
 
     @app.get("/system/settings/signup-history")
@@ -271,10 +275,11 @@ def register_system_settings_routes(app):
 
             audit_service = get_audit_service(db)
 
-            # Get audit trails for system_settings entity type with signup_enabled in description
+            # Get audit trails for system_setting entity type with signup_enabled in description
+            from ..models import EntityType as AuditEntityType
             query = db.query(AuditTrail).filter(
-                AuditTrail.entity_type == "system_settings",
-                AuditTrail.description.like("%signup%")
+                AuditTrail.entity_type == AuditEntityType.SYSTEM_SETTING,
+                AuditTrail.description.ilike("%signup%")
             ).order_by(AuditTrail.created_at.desc())
 
             total = query.count()
@@ -367,7 +372,9 @@ def register_system_settings_routes(app):
         current_config = {}
         if setting and setting.value:
             try:
-                current_config = json.loads(setting.value)
+                parsed_config = json.loads(setting.value)
+                if isinstance(parsed_config, dict):
+                    current_config = parsed_config
             except (json.JSONDecodeError, TypeError):
                 current_config = {}
         
@@ -415,7 +422,20 @@ def register_system_settings_routes(app):
         except Exception as e:
             logger.warning(f"Failed to create audit trail for audit config update: {e}")
         
-        return schemas.AuditTrailConfig(**current_config)
+        # Drop any stale keys from the previously stored config so the
+        # response validation can't fail on entities that no longer exist.
+        from ..models import EntityType as _AuditEntityType
+        valid_entities = {e.value for e in _AuditEntityType}
+        merged_settings = current_config.get("entity_settings")
+        if isinstance(merged_settings, dict):
+            current_config["entity_settings"] = {
+                key: value for key, value in merged_settings.items()
+                if key in valid_entities
+            }
+        return schemas.AuditTrailConfig(
+            enabled=current_config.get("enabled", True),
+            entity_settings=current_config.get("entity_settings", {}),
+        )
 
     @app.post("/system/settings/audit-trail-config/reset", response_model=schemas.AuditTrailConfig)
     def reset_audit_trail_config(

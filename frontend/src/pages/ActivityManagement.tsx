@@ -96,7 +96,6 @@ const ENTITY_LABELS: Record<EntityType, string> = {
   dashboard_widget: 'entityDashboardWidget',
   traceability_entry: 'entityTraceabilityEntry',
   coverage_report: 'entityCoverageReport',
-  doc: 'entityDoc',
   jira_issue: 'entityJiraIssue',
   execution_environment: 'entityExecutionEnvironment'
 };
@@ -150,7 +149,6 @@ const ENTITY_ICONS: Record<EntityType, React.ReactNode> = {
   dashboard_widget: <Settings className="h-4 w-4" />,
   traceability_entry: <GitBranch className="h-4 w-4" />,
   coverage_report: <FileText className="h-4 w-4" />,
-  doc: <FileText className="h-4 w-4" />,
   jira_issue: <AlertTriangle className="h-4 w-4" />,
   execution_environment: <Settings className="h-4 w-4" />
 };
@@ -209,11 +207,12 @@ function ActivityLog({ projectId, initialEntityType, initialEntityId }: { projec
     return key ? t(key as any) : entityType.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
   };
 
-  const getLocalDateString = (date: Date): string => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+  // Local start-of-day as a full ISO instant, so "today"/"last 7 days"
+  // boundaries match the viewer's timezone instead of server UTC midnight.
+  const getLocalStartOfDayISO = (daysAgo: number): string => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
+    return start.toISOString();
   };
 
   const baseFilters = useMemo((): AuditTrailFilters => ({
@@ -223,14 +222,15 @@ function ActivityLog({ projectId, initialEntityType, initialEntityId }: { projec
     search: debouncedSearchQuery || undefined,
     action: selectedAction !== 'all' ? selectedAction : undefined,
     entity_type: selectedEntityType !== 'all' ? selectedEntityType : undefined,
-    entity_id: selectedEntityId,
+    // An entity_id alone would match unrelated entities of any type sharing
+    // the ID, so only send it scoped to a selected entity type.
+    entity_id: selectedEntityType !== 'all' ? selectedEntityId : undefined,
   }), [limit, offset, projectId, debouncedSearchQuery, selectedAction, selectedEntityType, selectedEntityId]);
 
   const buildFilters = useCallback((overrides: AuditTrailFilters = {}): AuditTrailFilters => {
-    const now = new Date();
-    const dateFrom = dateRange === 'today' ? getLocalDateString(now) :
-      dateRange === 'week' ? getLocalDateString(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)) :
-      dateRange === 'month' ? getLocalDateString(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)) :
+    const dateFrom = dateRange === 'today' ? getLocalStartOfDayISO(0) :
+      dateRange === 'week' ? getLocalStartOfDayISO(7) :
+      dateRange === 'month' ? getLocalStartOfDayISO(30) :
       undefined;
 
     return {
@@ -296,8 +296,10 @@ function ActivityLog({ projectId, initialEntityType, initialEntityId }: { projec
     setExporting(true);
     try {
       const pageSize = 1000;
+      const maxExportRows = 10000;
       let exportOffset = 0;
       let exportTotal = 0;
+      let truncated = false;
       const allAuditTrails: AuditTrail[] = [];
 
       do {
@@ -309,14 +311,26 @@ function ActivityLog({ projectId, initialEntityType, initialEntityId }: { projec
         if (response.items.length === 0) {
           break;
         }
+        if (allAuditTrails.length >= maxExportRows && allAuditTrails.length < exportTotal) {
+          truncated = true;
+          break;
+        }
       } while (allAuditTrails.length < exportTotal);
-      
+
       if (!allAuditTrails || allAuditTrails.length === 0) {
         alert(t('noAuditTrailsToExport'));
         return;
       }
+      if (truncated) {
+        alert(t('auditExportLimitExceeded', { count: maxExportRows }));
+      }
 
-      const csvValue = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+      // Neutralize spreadsheet formula injection (=, +, -, @, |, % at cell start).
+      const csvValue = (value: unknown) => {
+        const text = String(value ?? '');
+        const safe = /^[=+\-@|%]/.test(text) ? `'${text}` : text;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
       
       const csvContent = [
         t('csvHeader'),
@@ -406,7 +420,6 @@ function ActivityLog({ projectId, initialEntityType, initialEntityId }: { projec
       dashboard_widget: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-400',
       traceability_entry: 'bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-400',
       coverage_report: 'bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-400',
-      doc: 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400',
       jira_issue: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
       execution_environment: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400'
     };

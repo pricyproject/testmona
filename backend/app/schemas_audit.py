@@ -1,10 +1,17 @@
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 from typing import Optional, Dict, Any, List, Union
-from datetime import datetime
+from datetime import datetime, timezone
+import json
 from enum import Enum
 
 # Import enums from models to ensure consistency
 from app.models import AuditAction, EntityType
+
+def _validate_json_size(v, field_name: str, max_chars: int = 10000):
+    if v is not None and len(json.dumps(v, default=str)) > max_chars:
+        raise ValueError(f'{field_name} is too large (max {max_chars} characters)')
+    return v
+
 
 # Base schemas
 class AuditTrailBase(BaseModel):
@@ -21,6 +28,11 @@ class AuditTrailBase(BaseModel):
     description: Optional[str] = Field(None, max_length=2000)
     additional_metadata: Optional[Dict[str, Any]] = None
 
+    @field_validator('old_values', 'new_values', 'field_changes', 'additional_metadata')
+    @classmethod
+    def validate_json_fields(cls, v, info: ValidationInfo):
+        return _validate_json_size(v, info.field_name)
+
 class AuditTrailCreate(AuditTrailBase):
     user_id: int
 
@@ -31,15 +43,9 @@ class AuditTrailUpdate(BaseModel):
     @field_validator('additional_metadata')
     @classmethod
     def validate_metadata(cls, v):
-        if v is not None:
-            # Ensure metadata is a dict and not too large
-            if not isinstance(v, dict):
-                raise ValueError('additional_metadata must be a dictionary')
-            # Check total size (estimate)
-            import json
-            if len(json.dumps(v)) > 5000:
-                raise ValueError('additional_metadata is too large (max 5000 characters)')
-        return v
+        if v is not None and not isinstance(v, dict):
+            raise ValueError('additional_metadata must be a dictionary')
+        return _validate_json_size(v, 'additional_metadata', max_chars=5000)
 
 # Response schemas
 class AuditTrailResponse(AuditTrailBase):
@@ -77,15 +83,23 @@ class AuditTrailFilter(BaseModel):
         if v is None:
             return None
         if isinstance(v, datetime):
-            return v
+            return v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc)
         if isinstance(v, str):
+            text = v.strip()
+            # Date-only form is interpreted as a full UTC day.
             try:
-                parsed_date = datetime.strptime(v, '%Y-%m-%d')
+                parsed_date = datetime.strptime(text, '%Y-%m-%d').replace(tzinfo=timezone.utc)
                 if info.field_name == 'date_to':
                     return parsed_date.replace(hour=23, minute=59, second=59, microsecond=999999)
                 return parsed_date
             except ValueError:
-                raise ValueError('Date must be in YYYY-MM-DD format')
+                pass
+            # Full ISO-8601 datetime (optionally with offset / trailing Z).
+            try:
+                parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+            except ValueError:
+                raise ValueError('Date must be in YYYY-MM-DD or ISO-8601 format')
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
         return v
 
 # Activity summary schemas
@@ -119,6 +133,11 @@ class ActivitySummary(BaseModel):
     audit_enabled: bool = True
     audit_disabled_entities: List[str] = Field(default_factory=list)
     audit_effectively_off: bool = False
+    # Entity types always audited regardless of config (security/compliance),
+    # so the UI can explain why their toggles have no effect.
+    audit_always_on_entities: List[str] = Field(
+        default_factory=lambda: ["system_setting", "user"]
+    )
 
 # Entity history schema
 class EntityHistory(BaseModel):

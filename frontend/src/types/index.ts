@@ -503,7 +503,9 @@ export interface WatchStatus {
 // Audit Trail Types
 export type AuditAction = 'create' | 'update' | 'delete' | 'login' | 'logout' | 'execute' | 'assign' | 'unassign' | 'approve' | 'reject' | 'archive' | 'restore' | 'export' | 'import' | 'sync';
 
-export type EntityType = 'user' | 'project' | 'test_case' | 'test_suite' | 'test_run' | 'test_result' | 'test_plan' | 'requirement' | 'defect' | 'milestone' | 'custom_field' | 'jira_integration' | 'notification' | 'test_case_section' | 'test_schedule' | 'test_execution' | 'invitation' | 'shared_step' | 'shared_step_template' | 'system_setting' | 'global_parameter' | 'test_execution_settings' | 'automation_settings' | 'kpi_data' | 'test_step_result' | 'shareable_report' | 'root_cause_analysis' | 'dashboard_widget' | 'traceability_entry' | 'coverage_report' | 'doc' | 'jira_issue' | 'execution_environment';
+// Mirrors backend ``EntityType`` exactly (backend has no ``doc`` member;
+// doc events are attributed to their project server-side).
+export type EntityType = 'user' | 'project' | 'test_case' | 'test_suite' | 'test_run' | 'test_result' | 'test_plan' | 'requirement' | 'defect' | 'milestone' | 'custom_field' | 'jira_integration' | 'notification' | 'test_case_section' | 'test_schedule' | 'test_execution' | 'invitation' | 'shared_step' | 'shared_step_template' | 'system_setting' | 'global_parameter' | 'test_execution_settings' | 'automation_settings' | 'kpi_data' | 'test_step_result' | 'shareable_report' | 'root_cause_analysis' | 'dashboard_widget' | 'traceability_entry' | 'coverage_report' | 'jira_issue' | 'execution_environment';
 
 export interface AuditTrail {
   id: number;
@@ -554,7 +556,12 @@ export interface ActivitySummary {
   entity_counts: Array<{ entity_type: EntityType; count: number }>;
   date_from: string;
   date_to: string;
-  top_users?: Array<{ user_id: number; activity_count: number }>;
+  total_contributors?: number;
+  top_users?: Array<{ user_id: number; username?: string; full_name?: string; activity_count: number }>;
+  audit_enabled?: boolean;
+  audit_disabled_entities?: string[];
+  audit_effectively_off?: boolean;
+  audit_always_on_entities?: string[];
 }
 
 export interface EntityHistory {

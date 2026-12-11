@@ -16,6 +16,30 @@ from ..services.request_context import get_request_client_ip, get_request_user_a
 
 router = APIRouter()
 
+
+def _is_privileged(current_user) -> bool:
+    """Superuser or global admin role — matches ``rbac.require_admin`` so
+    admins who can manage audit config/deletion can also see global trails."""
+    return bool(
+        getattr(current_user, "is_superuser", False)
+        or rbac.is_role(current_user, rbac.Role.ADMIN)
+    )
+
+
+def _record_audit_admin_action(db, current_user, description: str, entity_id=None, project_id=None, action=AuditAction.UPDATE):
+    """Tombstone for audit-log administration itself, so tampering with the
+    log is itself logged. Uses the always-audited SYSTEM_SETTING type."""
+    from ..services.audit_service import AuditService
+    from ..schemas_audit import AuditTrailCreate
+    AuditService(db).create_audit_trail(AuditTrailCreate(
+        user_id=current_user.id,
+        action=action,
+        entity_type=EntityType.SYSTEM_SETTING,
+        entity_id=entity_id,
+        project_id=project_id,
+        description=description,
+    ))
+
 @router.get("", response_model=AuditTrailList)
 async def get_audit_trails(
     user_id: Optional[int] = Query(None, ge=1, description="Filter by user ID"),
@@ -36,19 +60,16 @@ async def get_audit_trails(
     Get audit trails with filtering and pagination.
     Requires view permissions for the requested entities.
     """
-    # Validate project_id exists if provided
+    # Permission before existence, so unauthorized callers can't probe
+    # which project IDs exist by distinguishing 403 from 404.
+    if project_id and not _is_privileged(current_user) and not rbac.has_permission(current_user, "view", project_id, db):
+        raise HTTPException(status_code=403, detail="Not enough permissions to view audit trails for this project")
+
     if project_id:
         from ..models import Project
         project = db.query(Project).filter(Project.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-
-    # Validate user_id exists if provided
-    if user_id:
-        from ..models import User
-        user = db.query(User).filter(User.id == user_id).first()
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found")
 
     # Build filter object
     try:
@@ -70,16 +91,12 @@ async def get_audit_trails(
     if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
         raise HTTPException(status_code=400, detail="date_from cannot be after date_to")
 
-    # Check permissions - users can only see audit trails for entities they have access to
-    if project_id and not rbac.has_permission(current_user, "view", project_id, db):
-        raise HTTPException(status_code=403, detail="Not enough permissions to view audit trails for this project")
-
     accessible_project_ids = [project.id for project in rbac.get_accessible_projects(current_user, db)]
     audit_trails, total = audit_service.get_visible_audit_trails(
         filters,
         current_user_id=current_user.id,
         accessible_project_ids=accessible_project_ids,
-        is_superuser=current_user.is_superuser,
+        is_superuser=_is_privileged(current_user),
     )
 
     return AuditTrailList(
@@ -102,7 +119,7 @@ async def get_recent_activities(
     Returns activities the current user has permission to see.
     """
     # Check project permissions if project_id is specified
-    if project_id and not rbac.has_permission(current_user, "view", project_id, db):
+    if project_id and not _is_privileged(current_user) and not rbac.has_permission(current_user, "view", project_id, db):
         raise HTTPException(status_code=403, detail="Not enough permissions to view activities for this project")
 
     filters = AuditTrailFilter(limit=limit, project_id=project_id)
@@ -111,7 +128,7 @@ async def get_recent_activities(
         filters,
         current_user_id=current_user.id,
         accessible_project_ids=accessible_project_ids,
-        is_superuser=current_user.is_superuser,
+        is_superuser=_is_privileged(current_user),
     )
 
     return [AuditTrailResponse.from_orm(activity) for activity in activities]
@@ -132,7 +149,7 @@ async def get_project_audit_counts(
     for project_id, count in counts:
         if project_id is None:
             continue
-        if current_user.is_superuser or rbac.has_permission(current_user, "manage_projects", project_id, db):
+        if _is_privileged(current_user) or rbac.has_permission(current_user, "manage_projects", project_id, db):
             result[project_id] = count
     return result
 
@@ -152,9 +169,9 @@ async def get_audit_trail(
         raise HTTPException(status_code=404, detail="Audit trail not found")
 
     # Check permissions
-    if (audit_trail.user_id != current_user.id and 
-        not (audit_trail.project_id and rbac.has_permission(current_user, "view", audit_trail.project_id, db)) and
-        not current_user.is_superuser):
+    if (audit_trail.user_id != current_user.id
+        and not (audit_trail.project_id and rbac.has_permission(current_user, "view", audit_trail.project_id, db))
+        and not _is_privileged(current_user)):
         raise HTTPException(status_code=403, detail="Not enough permissions to view this audit trail")
 
     return AuditTrailResponse.from_orm(audit_trail)
@@ -163,6 +180,8 @@ async def get_audit_trail(
 async def get_entity_history(
     entity_type: EntityType,
     entity_id: int,
+    limit: int = Query(100, ge=1, le=1000, description="Number of items to return"),
+    offset: int = Query(0, ge=0, description="Number of items to skip"),
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user),
     audit_service: AuditService = Depends(get_audit_service)
@@ -171,16 +190,21 @@ async def get_entity_history(
     Get complete history for a specific entity.
     Requires view permissions for the entity.
     """
-    # Check if user has permission to view this entity type and ID
-    if not current_user.is_superuser:
-        # Check based on entity type
+    privileged = _is_privileged(current_user)
+    if not privileged:
         entity_type_value = entity_type.value
         if entity_type_value == "project":
             if not rbac.has_permission(current_user, "view", entity_id, db):
                 raise HTTPException(status_code=403, detail="Not enough permissions to view this entity history")
-        elif entity_type_value in ["test_case", "test_suite", "test_run", "test_result", "test_plan", "requirement", "defect", "milestone"]:
-            # For project-related entities, check if user has view permission on the project
-            # First, get the project_id from the entity
+        elif entity_type_value == "user":
+            # Users can only view their own user history
+            if entity_id != current_user.id:
+                raise HTTPException(status_code=403, detail="Not enough permissions to view this entity history")
+        else:
+            # For project-related entities, if the entity still exists and has
+            # a project, require view on it. A deleted entity must NOT 404:
+            # its audit history is exactly what should survive deletion; the
+            # per-row filter below then decides visibility.
             from ..models import TestCase, TestSuite, TestRun, TestResult, TestPlan, Requirement, Defect, Milestone
             entity_map = {
                 "test_case": TestCase,
@@ -195,31 +219,25 @@ async def get_entity_history(
             model_class = entity_map.get(entity_type_value)
             if model_class:
                 entity = db.query(model_class).filter(model_class.id == entity_id).first()
-                if not entity:
-                    raise HTTPException(status_code=404, detail="Entity not found")
-                if hasattr(entity, 'project_id') and entity.project_id:
+                if entity is not None and hasattr(entity, 'project_id') and entity.project_id:
                     if not rbac.has_permission(current_user, "view", entity.project_id, db):
                         raise HTTPException(status_code=403, detail="Not enough permissions to view this entity history")
-        elif entity_type_value == "user":
-            # Users can only view their own user history
-            if entity_id != current_user.id:
-                raise HTTPException(status_code=403, detail="Not enough permissions to view this entity history")
 
     history = audit_service.get_entity_history(entity_type.value, entity_id)
 
     # Filter history based on permissions
     filtered_history = []
     for audit in history.history:
-        if (audit.user_id == current_user.id or 
-            (audit.project_id and rbac.has_permission(current_user, "view", audit.project_id, db)) or
-            current_user.is_superuser):
+        if (audit.user_id == current_user.id
+            or (audit.project_id and rbac.has_permission(current_user, "view", audit.project_id, db))
+            or privileged):
             filtered_history.append(audit)
 
     return EntityHistory(
         entity_type=history.entity_type,
         entity_id=history.entity_id,
         total_changes=len(filtered_history),
-        history=filtered_history
+        history=filtered_history[offset:offset + limit]
     )
 
 @router.get("/user/{user_id}/summary", response_model=ActivitySummary)
@@ -234,7 +252,7 @@ async def get_user_activity_summary(
     Get activity summary for a specific user.
     Users can only see their own summary unless they're admin.
     """
-    if user_id != current_user.id and not current_user.is_superuser:
+    if user_id != current_user.id and not _is_privileged(current_user):
         raise HTTPException(status_code=403, detail="Not enough permissions to view user activity summary")
 
     summary = audit_service.get_user_activity_summary(user_id, days)
@@ -252,7 +270,7 @@ async def get_project_activity_summary(
     Get activity summary for a specific project.
     Requires view permissions for the project.
     """
-    if not rbac.has_permission(current_user, "view", project_id, db):
+    if not _is_privileged(current_user) and not rbac.has_permission(current_user, "view", project_id, db):
         raise HTTPException(status_code=403, detail="Not enough permissions to view project activity summary")
 
     summary = audit_service.get_project_activity_summary(project_id, days)
@@ -270,13 +288,19 @@ async def update_audit_trail(
     Update audit trail metadata (limited fields for security).
     Only admins can update audit trails.
     """
-    if not current_user.is_superuser:
+    if not _is_privileged(current_user):
         raise HTTPException(status_code=403, detail="Only admins can update audit trails")
 
     audit_trail = audit_service.update_audit_trail(audit_id, update_data)
     if not audit_trail:
         raise HTTPException(status_code=404, detail="Audit trail not found")
 
+    # Tampering with the log is itself logged.
+    _record_audit_admin_action(
+        db, current_user,
+        f"Audit trail {audit_id} metadata updated by admin",
+        entity_id=audit_id, project_id=audit_trail.project_id,
+    )
     return AuditTrailResponse.from_orm(audit_trail)
 
 @router.delete("/{audit_id}")
@@ -290,13 +314,24 @@ async def delete_audit_trail(
     Delete audit trail.
     Only admins can delete audit trails.
     """
-    if not current_user.is_superuser:
+    if not _is_privileged(current_user):
         raise HTTPException(status_code=403, detail="Only admins can delete audit trails")
+
+    existing = audit_service.get_audit_trail_by_id(audit_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Audit trail not found")
+    deleted_project_id = existing.project_id
 
     success = audit_service.delete_audit_trail(audit_id)
     if not success:
         raise HTTPException(status_code=404, detail="Audit trail not found")
 
+    # Tampering with the log is itself logged.
+    _record_audit_admin_action(
+        db, current_user,
+        f"Audit trail {audit_id} deleted by admin",
+        entity_id=audit_id, project_id=deleted_project_id, action=AuditAction.DELETE,
+    )
     return {"message": "Audit trail deleted successfully"}
 
 @router.delete("/project/{project_id}")
@@ -315,7 +350,7 @@ async def delete_project_audit_trails(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    if not current_user.is_superuser and not rbac.has_permission(current_user, "manage_projects", project_id, db):
+    if not _is_privileged(current_user) and not rbac.has_permission(current_user, "manage_projects", project_id, db):
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions to delete audit trails for this project",
@@ -323,15 +358,13 @@ async def delete_project_audit_trails(
 
     deleted = audit_service.delete_project_audit_trails(project_id)
 
-    # Record the purge itself so the action is not silently lost
-    await log_audit_event(
-        db=db,
-        user_id=current_user.id,
-        action=AuditAction.DELETE.value,
-        entity_type=EntityType.PROJECT.value,
-        entity_id=project_id,
-        project_id=project_id,
-        description=f"Deleted {deleted} audit trail records for project {project_id}",
+    # Record the purge itself so the action is not silently lost. Use the
+    # always-audited SYSTEM_SETTING type (project_id keeps it in the project
+    # feed) so the tombstone survives even when project auditing is off.
+    _record_audit_admin_action(
+        db, current_user,
+        f"Deleted {deleted} audit trail records for project {project_id}",
+        entity_id=project_id, project_id=project_id, action=AuditAction.DELETE,
     )
 
     return {"message": f"Successfully deleted {deleted} audit trail records", "deleted": deleted}
@@ -347,8 +380,16 @@ async def create_audit_trail(
 ):
     """
     Create a new audit trail entry.
-    This endpoint is typically used by other services to log actions.
+
+    Internal services log audits in-process via ``AuditService``; this HTTP
+    endpoint is restricted to admins/superusers so ordinary users cannot
+    forge audit entries for arbitrary entities or actions.
     """
+    if not _is_privileged(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only admins can create audit trails via this endpoint",
+        )
     # Extract client information
     client_ip = get_request_client_ip(request)
     user_agent = get_request_user_agent(request)
@@ -364,14 +405,34 @@ async def create_audit_trail(
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors()) from exc
 
-    # Prevent forging audit entries for projects the user cannot access
-    if (audit_create.project_id
-            and not current_user.is_superuser
-            and not rbac.has_permission(current_user, "view", audit_create.project_id, db)):
-        raise HTTPException(
-            status_code=403,
-            detail="Not enough permissions to create audit trails for this project",
+    # Referenced project/entity must exist, so entries can't attribute
+    # actions to entities that were never there.
+    if audit_create.project_id:
+        from ..models import Project
+        if not db.query(Project).filter(Project.id == audit_create.project_id).first():
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    if audit_create.entity_id:
+        from ..models import (
+            TestCase, TestSuite, TestRun, TestResult, TestPlan,
+            Requirement, Defect, Milestone, User,
         )
+        entity_models = {
+            EntityType.TEST_CASE: TestCase,
+            EntityType.TEST_SUITE: TestSuite,
+            EntityType.TEST_RUN: TestRun,
+            EntityType.TEST_RESULT: TestResult,
+            EntityType.TEST_PLAN: TestPlan,
+            EntityType.REQUIREMENT: Requirement,
+            EntityType.DEFECT: Defect,
+            EntityType.MILESTONE: Milestone,
+            EntityType.USER: User,
+        }
+        model_class = entity_models.get(audit_create.entity_type)
+        if model_class and not db.query(model_class).filter(
+            model_class.id == audit_create.entity_id
+        ).first():
+            raise HTTPException(status_code=404, detail="Entity not found")
 
     audit_trail = audit_service.create_audit_trail(audit_create)
     if audit_trail is None:

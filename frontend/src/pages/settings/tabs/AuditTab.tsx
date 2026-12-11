@@ -14,13 +14,25 @@ import {
 } from '@/components/ui/alert-dialog';
 import { useTranslation } from '@/hooks/useTranslation';
 import { SettingsSection } from '../components/SettingsPrimitives';
-import { useAuditConfig, AUDIT_ENTITY_KEYS } from '../hooks/useAuditConfig';
+import { useAuditConfig, AUDIT_ENTITY_KEYS, AUDIT_ALWAYS_ON_ENTITY_KEYS } from '../hooks/useAuditConfig';
 
+// Reuses the shared ``entity*`` labels (present in every locale) so all
+// backend entity types can be labelled without duplicating translations.
 const ENTITY_LABEL_KEY: Record<string, string> = {
-  user: 'auditEntityUser', project: 'auditEntityProject', test_case: 'auditEntityTestCase',
-  test_suite: 'auditEntityTestSuite', test_run: 'auditEntityTestRun', test_result: 'auditEntityTestResult',
-  test_plan: 'auditEntityTestPlan', requirement: 'auditEntityRequirement', defect: 'auditEntityDefect',
-  milestone: 'auditEntityMilestone', custom_field: 'auditEntityCustomField', system_setting: 'auditEntitySystemSetting',
+  user: 'entityUser', project: 'entityProject', test_case: 'entityTestCase',
+  test_suite: 'entityTestSuite', test_run: 'entityTestRun', test_result: 'entityTestResult',
+  test_plan: 'entityTestPlan', requirement: 'entityRequirement', defect: 'entityDefect',
+  milestone: 'entityMilestone', custom_field: 'entityCustomField', system_setting: 'entitySystemSetting',
+  jira_integration: 'entityJiraIntegration', notification: 'entityNotification',
+  test_case_section: 'entityTestCaseSection', test_schedule: 'entityTestSchedule',
+  test_execution: 'entityTestExecution', invitation: 'entityInvitation',
+  shared_step: 'entitySharedStep', shared_step_template: 'entitySharedStepTemplate',
+  global_parameter: 'entityGlobalParameter', test_execution_settings: 'entityTestExecutionSettings',
+  automation_settings: 'entityAutomationSettings', kpi_data: 'entityKpiData',
+  test_step_result: 'entityTestStepResult', shareable_report: 'entityShareableReport',
+  root_cause_analysis: 'entityRootCauseAnalysis', dashboard_widget: 'entityDashboardWidget',
+  traceability_entry: 'entityTraceabilityEntry', coverage_report: 'entityCoverageReport',
+  jira_issue: 'entityJiraIssue', execution_environment: 'entityExecutionEnvironment',
 };
 
 export function AuditTab() {
@@ -28,7 +40,7 @@ export function AuditTab() {
   const data = useAuditConfig();
   const [selectedProjectId, setSelectedProjectId] = useState('');
 
-  const eligibleProjects = data.projects.filter((p) => (data.projectAuditCounts[String(p.id)] ?? 0) >= 10);
+  const eligibleProjects = data.projects.filter((p) => (data.projectAuditCounts[String(p.id)] ?? 0) > 0);
   const hasDeletableLogs = eligibleProjects.length > 0;
 
   return (
@@ -85,16 +97,24 @@ export function AuditTab() {
               </div>
               <p className="text-sm text-muted-foreground">{t('entitySpecificSettingsDesc')}</p>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-                {AUDIT_ENTITY_KEYS.map((key) => (
-                  <div key={key} className="flex items-center justify-between rounded-lg border border-border/60 bg-card p-3">
-                    <Label className="cursor-pointer text-sm font-medium">{t(ENTITY_LABEL_KEY[key])}</Label>
-                    <Switch
-                      checked={data.entitySettings[key] !== false}
-                      onCheckedChange={(checked) => data.toggleEntity(key, checked)}
-                      disabled={!data.enabled}
-                    />
-                  </div>
-                ))}
+                {AUDIT_ENTITY_KEYS.map((key) => {
+                  const alwaysOn = AUDIT_ALWAYS_ON_ENTITY_KEYS.has(key);
+                  return (
+                    <div key={key} className="flex items-center justify-between rounded-lg border border-border/60 bg-card p-3">
+                      <div className="flex items-center gap-2">
+                        <Label className="cursor-pointer text-sm font-medium">{t(ENTITY_LABEL_KEY[key])}</Label>
+                        {alwaysOn && (
+                          <Badge variant="secondary">{t('auditAlwaysAudited')}</Badge>
+                        )}
+                      </div>
+                      <Switch
+                        checked={alwaysOn ? true : data.entitySettings[key] !== false}
+                        onCheckedChange={(checked) => data.toggleEntity(key, checked)}
+                        disabled={!data.enabled || alwaysOn}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

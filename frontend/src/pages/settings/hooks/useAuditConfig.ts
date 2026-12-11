@@ -48,10 +48,7 @@ export function useAuditConfig() {
   useEffect(() => { load(); }, [load]);
 
   const toggleEntity = useCallback((entityType: string, value: boolean) => {
-    setEnabled((globalEnabled) => {
-      if (globalEnabled) setEntitySettings((prev) => ({ ...prev, [entityType]: value }));
-      return globalEnabled;
-    });
+    setEntitySettings((prev) => ({ ...prev, [entityType]: value }));
   }, []);
 
   const save = useCallback(async () => {
@@ -86,7 +83,9 @@ export function useAuditConfig() {
     setSaving(true);
     try {
       const { data } = await api.delete('/system/settings/audit-trails/all');
-      setProjectAuditCounts({});
+      // Server keeps one tombstone row for the deletion itself; refetch
+      // instead of assuming zero.
+      try { setProjectAuditCounts(await auditAPI.getProjectAuditCounts()); } catch { setProjectAuditCounts({}); }
       ok(data?.message || t('deleteAllAuditTrailsSuccess'));
     } catch {
       fail(t('deleteAllAuditTrailsError'));
@@ -100,7 +99,13 @@ export function useAuditConfig() {
     setDeletingProjectAudit(true);
     try {
       const data = await auditAPI.deleteProjectAuditTrails(Number(projectId));
-      setProjectAuditCounts((prev) => { const next = { ...prev }; delete next[projectId]; return next; });
+      // A tombstone row for the purge itself remains server-side; refetch
+      // counts rather than locally assuming the project reached zero.
+      try {
+        setProjectAuditCounts(await auditAPI.getProjectAuditCounts());
+      } catch {
+        setProjectAuditCounts((prev) => { const next = { ...prev }; delete next[projectId]; return next; });
+      }
       ok(data?.message || t('deleteAllAuditTrailsSuccess'));
     } catch {
       fail(t('deleteAllAuditTrailsError'));
@@ -128,7 +133,21 @@ export function useAuditConfig() {
 
 export type AuditConfigData = ReturnType<typeof useAuditConfig>;
 
+// Mirrors backend ``EntityType`` exactly so every auditable entity type
+// can be configured, not just the original twelve.
 export const AUDIT_ENTITY_KEYS = [
   'user', 'project', 'test_case', 'test_suite', 'test_run', 'test_result',
-  'test_plan', 'requirement', 'defect', 'milestone', 'custom_field', 'system_setting',
+  'test_plan', 'requirement', 'defect', 'milestone', 'custom_field',
+  'jira_integration', 'notification', 'test_case_section', 'test_schedule',
+  'test_execution', 'invitation', 'shared_step', 'shared_step_template',
+  'system_setting', 'global_parameter', 'test_execution_settings',
+  'automation_settings', 'kpi_data', 'test_step_result', 'shareable_report',
+  'root_cause_analysis', 'dashboard_widget', 'traceability_entry',
+  'coverage_report', 'jira_issue', 'execution_environment',
 ] as const;
+
+// Entity types the backend always audits regardless of config
+// (security/compliance), so their switches are informational only.
+export const AUDIT_ALWAYS_ON_ENTITY_KEYS: ReadonlySet<string> = new Set([
+  'user', 'system_setting',
+]);
