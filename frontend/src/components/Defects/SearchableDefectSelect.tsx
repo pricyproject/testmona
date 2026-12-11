@@ -110,14 +110,12 @@ export function SearchableDefectSelect({
     };
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onSearchChange]);
 
   // If the parent disables the select while the dropdown is open, close it —
   // otherwise the option buttons stayed clickable.
   useEffect(() => {
     if (disabled && isOpen) closeDropdown();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [disabled, isOpen]);
 
   const selectValue = (nextValue: string) => {

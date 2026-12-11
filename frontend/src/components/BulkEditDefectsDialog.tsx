@@ -62,7 +62,6 @@ export function BulkEditDefectsDialog({
 
   useEffect(() => {
     if (open) setTargetIds([...ids]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {
