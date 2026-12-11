@@ -1306,7 +1306,7 @@ export function DocHub() {
               />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" className="h-10 shrink-0 gap-2 px-3">
+                  <Button variant="outline" aria-label={t('moreActions')} className="h-10 shrink-0 gap-2 px-3">
                     <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
                     <span>{t('moreActions')}</span>
                     <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />

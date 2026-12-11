@@ -226,7 +226,7 @@ export function SharedStepsSection({ data, canManage }: { data: TestManagementDa
               {canManage && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm"><MoreHorizontal className="h-4 w-4" /></Button>
+                  <Button variant="outline" size="sm" aria-label={t('moreActions')}><MoreHorizontal className="h-4 w-4" /></Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onClick={() => openEdit(step)}><Edit className="mr-2 h-4 w-4 rtl:ml-2 rtl:mr-0" />{t('edit')}</DropdownMenuItem>

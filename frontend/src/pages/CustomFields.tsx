@@ -1031,7 +1031,7 @@ export function CustomFields() {
                       <TableRow key={field.id}>
                         <TableCell className="font-medium" scope="row">{field.name}</TableCell>
                         <TableCell>
-                          <Badge className={getFieldTypeColor(field.field_type)} aria-label={`Field type: ${field.field_type}`}>
+                          <Badge className={getFieldTypeColor(field.field_type)} aria-label={t('fieldTypeLabel', { type: field.field_type })}>
                             {field.field_type}
                           </Badge>
                         </TableCell>
@@ -1071,7 +1071,7 @@ export function CustomFields() {
                               <Button 
                                 variant="ghost" 
                                 size="sm"
-                                aria-label={`Actions for ${field.name}`}
+                                aria-label={t('actionsFor', { name: field.name })}
                               >
                                 <MoreHorizontal className="h-4 w-4" />
                               </Button>

@@ -429,6 +429,9 @@ export const en = {
   executionStatusLabel: 'Execution Status',
   // Milestones / Test Plans rework
   moreActions: 'More actions',
+  actionsFor: 'Actions for {name}',
+  fieldTypeLabel: 'Field type: {type}',
+  breadcrumb: 'Breadcrumb',
   completeMilestone: 'Complete milestone',
   completeMilestoneRiskConfirm: 'This milestone still has failing runs, blockers, or open critical defects. Mark it completed anyway?',
   actualDate: 'Actual Completion Date',

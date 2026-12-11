@@ -205,7 +205,7 @@ export function TagsSection({ projectId, canManage }: { projectId?: number; canM
               {canManage && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0">
+                    <Button variant="ghost" size="icon" aria-label={t('moreActions')} className="h-8 w-8 shrink-0">
                       <MoreHorizontal className="h-4 w-4" />
                     </Button>
                   </DropdownMenuTrigger>

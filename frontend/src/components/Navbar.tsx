@@ -256,7 +256,7 @@ export function Navbar({
           </Button>
 
           {/* Breadcrumb trail */}
-          <nav aria-label="Breadcrumb" className="hidden min-w-0 items-center gap-1 text-sm md:flex">
+          <nav aria-label={t('breadcrumb')} className="hidden min-w-0 items-center gap-1 text-sm md:flex">
             {breadcrumbs.map((crumb, index) => {
               const isLast = index === breadcrumbs.length - 1;
               return (
