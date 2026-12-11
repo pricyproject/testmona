@@ -160,10 +160,22 @@ const ENTITY_TYPES = Object.keys(ENTITY_LABELS) as EntityType[];
 export function ActivityManagement() {
   const [searchParams] = useSearchParams();
   const projectId = parsePositiveQueryNumber(searchParams.get('project_id'));
-  return <ActivityLog key={projectId ?? 'all'} projectId={projectId} />;
+  const entityTypeParam = searchParams.get('entity_type');
+  const initialEntityType = entityTypeParam && (ENTITY_TYPES as string[]).includes(entityTypeParam)
+    ? (entityTypeParam as EntityType)
+    : undefined;
+  const entityId = parsePositiveQueryNumber(searchParams.get('entity_id'));
+  return (
+    <ActivityLog
+      key={`${projectId ?? 'all'}/${initialEntityType ?? 'all'}/${entityId ?? 'all'}`}
+      projectId={projectId}
+      initialEntityType={initialEntityType}
+      initialEntityId={entityId}
+    />
+  );
 }
 
-function ActivityLog({ projectId }: { projectId?: number }) {
+function ActivityLog({ projectId, initialEntityType, initialEntityId }: { projectId?: number; initialEntityType?: EntityType; initialEntityId?: number }) {
   const { t, isRTL } = useTranslation();
   const { formatDateTime: fmtDateTime } = useDateFormat();
   const projectName = useProjectStore((state) =>
@@ -178,7 +190,8 @@ function ActivityLog({ projectId }: { projectId?: number }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [selectedAction, setSelectedAction] = useState<AuditAction | 'all'>('all');
-  const [selectedEntityType, setSelectedEntityType] = useState<EntityType | 'all'>('all');
+  const [selectedEntityType, setSelectedEntityType] = useState<EntityType | 'all'>(() => initialEntityType ?? 'all');
+  const [selectedEntityId] = useState<number | undefined>(() => initialEntityId);
   const [dateRange, setDateRange] = useState('all');
   const [selectedAuditTrail, setSelectedAuditTrail] = useState<AuditTrail | null>(null);
   const [detailDialogOpen, setDetailDialogOpen] = useState(false);
@@ -209,8 +222,9 @@ function ActivityLog({ projectId }: { projectId?: number }) {
     project_id: projectId,
     search: debouncedSearchQuery || undefined,
     action: selectedAction !== 'all' ? selectedAction : undefined,
-    entity_type: selectedEntityType !== 'all' ? selectedEntityType : undefined
-  }), [limit, offset, projectId, debouncedSearchQuery, selectedAction, selectedEntityType]);
+    entity_type: selectedEntityType !== 'all' ? selectedEntityType : undefined,
+    entity_id: selectedEntityId,
+  }), [limit, offset, projectId, debouncedSearchQuery, selectedAction, selectedEntityType, selectedEntityId]);
 
   const buildFilters = useCallback((overrides: AuditTrailFilters = {}): AuditTrailFilters => {
     const now = new Date();

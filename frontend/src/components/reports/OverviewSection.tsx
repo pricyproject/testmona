@@ -23,6 +23,7 @@ import {
   arrayMove, rectSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { formatNumber } from '@/utils/datetime';
 import { ReportsData } from '@/hooks/useReportsData';
 import { DashboardWidgetDef, SectionKey } from '@/components/reports/reportsUtils';
 
@@ -43,7 +44,13 @@ const TREND_SERIES = [
 ] as const;
 
 export function OverviewSection({ ctx }: { ctx: ReportsData }) {
-  const { t, isRTL } = useTranslation();
+  const { t, isRTL, language } = useTranslation();
+  const fmtMetric = (value: unknown) => {
+    const num = typeof value === 'number' ? value : Number(value ?? 0);
+    return Number.isFinite(num)
+      ? formatNumber(num, language, { minimumFractionDigits: 0, maximumFractionDigits: 1 })
+      : String(value ?? 0);
+  };
   const { formatDate, formatDateTime } = useDateFormat();
   const navigate = useNavigate();
   const { search } = useLocation();
@@ -224,8 +231,8 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
         <CardContent>
           <div className="flex items-end justify-between">
             <div>
-              <div className="text-2xl font-bold">
-                {data.current}{valueSuffix}
+              <div className="text-2xl font-bold tabular-nums">
+                {fmtMetric(data.current)}{valueSuffix}
               </div>
               <div className="flex items-center gap-1 text-sm">
                 {data.trend === 'up' ? (
@@ -235,8 +242,8 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                 ) : (
                   <Activity className={`h-4 w-4 ${trendColor}`} />
                 )}
-                <span className={trendColor}>
-                  {Math.abs(data.change)}{valueSuffix}
+                <span className={`${trendColor} tabular-nums`}>
+                  {fmtMetric(Math.abs(data.change))}{valueSuffix}
                 </span>
               </div>
             </div>
@@ -521,15 +528,15 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             <div className="space-y-3">
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_testRunsToday')}</span>
-                <Badge variant="secondary">{dashboardAnalytics?.recent_activity?.test_runs_today ?? 0}</Badge>
+                <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.recent_activity?.test_runs_today ?? 0)}</Badge>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_testsExecuted')}</span>
-                <Badge variant="secondary">{dashboardAnalytics?.recent_activity?.tests_executed ?? 0}</Badge>
+                <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.recent_activity?.tests_executed ?? 0)}</Badge>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_defectsFound')}</span>
-                <Badge variant="destructive">{dashboardAnalytics?.recent_activity?.defects_found ?? 0}</Badge>
+                <Badge variant="destructive">{fmtMetric(dashboardAnalytics?.recent_activity?.defects_found ?? 0)}</Badge>
               </div>
             </div>
           </CardContent>
@@ -546,15 +553,15 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             <div className="space-y-3">
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_activeTesters')}</span>
-                <Badge variant="secondary">{dashboardAnalytics?.team_performance?.active_testers ?? 0}</Badge>
+                <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.team_performance?.active_testers ?? 0)}</Badge>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_avgExecutionTime')}</span>
-                <Badge variant="secondary">{dashboardAnalytics?.team_performance?.avg_execution_time ?? 0}h</Badge>
+                <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.team_performance?.avg_execution_time ?? 0)}h</Badge>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_productivityScore')}</span>
-                <Badge className="bg-green-600">{dashboardAnalytics?.team_performance?.productivity_score ?? 0}%</Badge>
+                <Badge className="bg-green-600">{fmtMetric(dashboardAnalytics?.team_performance?.productivity_score ?? 0)}%</Badge>
               </div>
             </div>
           </CardContent>
@@ -571,11 +578,11 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             <div className="space-y-3">
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_scheduledRuns')}</span>
-                <Badge variant="secondary">{dashboardAnalytics?.upcoming_items?.scheduled_runs ?? 0}</Badge>
+                <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.upcoming_items?.scheduled_runs ?? 0)}</Badge>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_pendingReviews')}</span>
-                <Badge variant="outline">{dashboardAnalytics?.upcoming_items?.pending_reviews ?? 0}</Badge>
+                <Badge variant="outline">{fmtMetric(dashboardAnalytics?.upcoming_items?.pending_reviews ?? 0)}</Badge>
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_releaseDeadline')}</span>

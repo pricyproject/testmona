@@ -64,8 +64,9 @@ export const loadWidgetLayout = (projectId: number, userId?: number): {
   pendingSync: boolean;
 } => {
   try {
-    const raw = localStorage.getItem(widgetLayoutKey(projectId, userId))
-      ?? localStorage.getItem(widgetLayoutKey(projectId));
+    // No fallback to the pre-user-scoped key: on a shared browser it leaked
+    // one user's layout to the next user of the same project.
+    const raw = localStorage.getItem(widgetLayoutKey(projectId, userId));
     const saved = raw ? JSON.parse(raw) : null;
     return {
       widgets: reconcileLayoutIds(Array.isArray(saved) ? saved : saved?.ids),

@@ -111,6 +111,10 @@ type PriorityColorOption = {
 const DEFECT_SEVERITY_OPTIONS = ['low', 'medium', 'high', 'critical'];
 const DEFECT_PRIORITY_OPTIONS = ['low', 'medium', 'high', 'urgent'];
 const DEFECT_STATUS_FILTER_OPTIONS = BOARD_COLUMNS.map((column) => column.status);
+// attention=open is an aggregate "still needs work" filter used by dashboard
+// CTAs; it is deliberately distinct from the exact status=open filter.
+const DEFECT_OPEN_ATTENTION_STATUSES = ['open', 'in_progress', 'reopened'];
+const DEFECT_ATTENTION_OPTIONS = ['open'];
 const DEFECT_SORT_MODES = ['newest', 'oldest', 'updated_desc', 'severity_desc', 'priority_desc', 'title_asc'];
 
 const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -413,6 +417,7 @@ export function Defects() {
   // initial values come from the shared list URL contract, so dashboard/report
   // CTAs land on an already-filtered view.
   const [statusFilter, setStatusFilter] = useState<string>(() => pickAllowedFilter(urlState.status, DEFECT_STATUS_FILTER_OPTIONS));
+  const [attentionFilter, setAttentionFilter] = useState<string>(() => pickAllowedFilter(urlState.attention, DEFECT_ATTENTION_OPTIONS));
   const [severityFilter, setSeverityFilter] = useState<string>(() => pickAllowedFilter(urlState.severity, DEFECT_SEVERITY_OPTIONS));
   const [priorityFilter, setPriorityFilter] = useState<string>(() => pickAllowedFilter(urlState.priority, DEFECT_PRIORITY_OPTIONS));
   const [requirementFilter, setRequirementFilter] = useState<number | undefined>(() => urlState.requirementId);
@@ -445,6 +450,7 @@ export function Defects() {
     priorityFilter,
     requirementFilter,
     sortMode,
+    attentionFilter,
   ]);
   const previousFilterSignature = useRef(filterSignature);
   useEffect(() => {
@@ -462,6 +468,7 @@ export function Defects() {
       status: statusFilter,
       severity: severityFilter,
       priority: priorityFilter,
+      attention: attentionFilter,
       requirementId: requirementFilter,
       milestoneId: linkedMilestoneId,
       planId: current.planId,
@@ -481,7 +488,7 @@ export function Defects() {
     if (lastUrlWritten.current !== currentUrl) return;
     lastUrlWritten.current = nextUrl;
     setSearchParams(next, { replace: true });
-  }, [statusFilter, severityFilter, priorityFilter, requirementFilter, linkedMilestoneId, searchQuery, currentPage, sortMode, searchParams, setSearchParams]);
+  }, [statusFilter, severityFilter, priorityFilter, attentionFilter, requirementFilter, linkedMilestoneId, searchQuery, currentPage, sortMode, searchParams, setSearchParams]);
 
   // Adopt browser back/forward (and any other external) URL changes.
   useEffect(() => {
@@ -491,6 +498,7 @@ export function Defects() {
     const nextStatus = pickAllowedFilter(next.status, DEFECT_STATUS_FILTER_OPTIONS);
     const nextSeverity = pickAllowedFilter(next.severity, DEFECT_SEVERITY_OPTIONS);
     const nextPriority = pickAllowedFilter(next.priority, DEFECT_PRIORITY_OPTIONS);
+    const nextAttention = pickAllowedFilter(next.attention, DEFECT_ATTENTION_OPTIONS);
     const nextSort = pickAllowedFilter(next.sort || 'newest', DEFECT_SORT_MODES, 'newest');
     previousFilterSignature.current = JSON.stringify([
       next.q,
@@ -499,8 +507,10 @@ export function Defects() {
       nextPriority,
       next.requirementId,
       nextSort,
+      nextAttention,
     ]);
     setStatusFilter(nextStatus);
+    setAttentionFilter(nextAttention);
     setSeverityFilter(nextSeverity);
     setPriorityFilter(nextPriority);
     setRequirementFilter(next.requirementId);
@@ -1116,12 +1126,13 @@ export function Defects() {
       defects.filter((defect) => {
         if (!defectMatchesQuery(defect, parsedSearchQuery)) return false;
         if (statusFilter !== 'all' && normalize(defect.status) !== statusFilter) return false;
+        if (attentionFilter === 'open' && !DEFECT_OPEN_ATTENTION_STATUSES.includes(normalize(defect.status))) return false;
         if (severityFilter !== 'all' && normalize(defect.severity) !== severityFilter) return false;
         if (priorityFilter !== 'all' && normalize(defect.priority) !== priorityFilter) return false;
         if (requirementFilter != null && Number(defect.requirement_id) !== requirementFilter) return false;
         return true;
       }),
-    [defects, parsedSearchQuery, statusFilter, severityFilter, priorityFilter, requirementFilter],
+    [defects, parsedSearchQuery, statusFilter, severityFilter, priorityFilter, requirementFilter, attentionFilter],
   );
 
   const sortedDefects = useMemo(
@@ -1203,11 +1214,13 @@ export function Defects() {
     || statusFilter !== 'all'
     || severityFilter !== 'all'
     || priorityFilter !== 'all'
+    || attentionFilter !== 'all'
     || requirementFilter != null;
 
   const resetFilters = () => {
     setSearchQuery('');
     setStatusFilter('all');
+    setAttentionFilter('all');
     setSeverityFilter('all');
     setPriorityFilter('all');
     setRequirementFilter(undefined);

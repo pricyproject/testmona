@@ -202,7 +202,7 @@ class AuditService:
         """Get audit trails with filtering and pagination"""
         query = self._build_audit_trail_query(filters)
         total = query.count()
-        audit_trails = query.order_by(desc(AuditTrail.created_at)).offset(filters.offset).limit(filters.limit).all()
+        audit_trails = query.order_by(desc(AuditTrail.created_at), desc(AuditTrail.id)).offset(filters.offset).limit(filters.limit).all()
 
         return audit_trails, total
 
@@ -223,7 +223,7 @@ class AuditService:
             query = query.filter(or_(*visibility_filters))
 
         total = query.count()
-        audit_trails = query.order_by(desc(AuditTrail.created_at)).offset(filters.offset).limit(filters.limit).all()
+        audit_trails = query.order_by(desc(AuditTrail.created_at), desc(AuditTrail.id)).offset(filters.offset).limit(filters.limit).all()
 
         return audit_trails, total
 

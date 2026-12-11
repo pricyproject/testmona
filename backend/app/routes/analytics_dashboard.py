@@ -1147,6 +1147,7 @@ def register_analytics_dashboard_routes(app):
                 open_critical_defects = untested_requirements = stale_tests = 0
                 readiness_pass_rate = readiness_executed = readiness_failed = 0
                 readiness_not_passed = 0
+                readiness_blocker_count = 0
                 readiness_requirement_ids = readiness_test_case_ids = []
             else:
                 # Batch-fetch all active test case IDs across all projects in one query
@@ -1205,8 +1206,8 @@ def register_analytics_dashboard_routes(app):
                         .filter(models.Milestone.project_id.in_(project_ids))
                         .scalar() or 0
                     )
-                except Exception as e:
-                    logger.warning("Error counting milestones: %s", e)
+                except Exception:
+                    logger.exception("Error counting milestones")
                     total_milestones = 0
                 total_test_plans = (
                     db.query(_func.count(models.TestPlan.id))
@@ -1228,20 +1229,26 @@ def register_analytics_dashboard_routes(app):
                     .scalar() or 0
                 )
 
-                stale_tests = (
-                    db.query(_func.count(models.TestDebtItem.id))
-                    .join(models.TestCase, models.TestDebtItem.test_case_id == models.TestCase.id)
-                    .join(models.TestSuite, models.TestCase.test_suite_id == models.TestSuite.id)
-                    .filter(
-                        models.TestDebtItem.project_id.in_(project_ids),
-                        models.TestDebtItem.debt_type == "stale",
-                        models.TestDebtItem.resolved_at.is_(None),
-                        active_suite_filter,
-                        active_case_filter,
-                        not_deleted_case_filter,
+                # "Stale tests" must count distinct test cases, not debt rows:
+                # a case can carry several unresolved stale debt items.
+                stale_test_case_ids = {
+                    row[0] for row in (
+                        db.query(models.TestCase.id)
+                        .join(models.TestDebtItem, models.TestDebtItem.test_case_id == models.TestCase.id)
+                        .join(models.TestSuite, models.TestCase.test_suite_id == models.TestSuite.id)
+                        .filter(
+                            models.TestDebtItem.project_id.in_(project_ids),
+                            models.TestDebtItem.debt_type == "stale",
+                            models.TestDebtItem.resolved_at.is_(None),
+                            active_suite_filter,
+                            active_case_filter,
+                            not_deleted_case_filter,
+                        )
+                        .distinct()
+                        .all()
                     )
-                    .scalar() or 0
-                )
+                }
+                stale_tests = len(stale_test_case_ids)
 
                 # Latest result per test case — single batch query instead of per-row loop
                 total_passed = total_failed = total_blocked = total_skipped = total_not_started = 0
@@ -1326,6 +1333,16 @@ def register_analytics_dashboard_routes(app):
                     requirement for requirement in readiness_requirements
                     if not linked_test_case_ids.get(requirement.id, set()).intersection(executed_test_case_ids)
                 ])
+                # Distinct release blockers: a test case that is both stale and
+                # not passed (or unexecuted) is one blocker, not two/three.
+                # Summing the per-category counts double-counted such cases.
+                blocker_test_case_ids = {
+                    test_case_id for test_case_id in readiness_test_case_ids
+                    if latest_status_by_test_case.get(test_case_id) != "passed"
+                } | stale_test_case_ids.intersection(readiness_test_case_ids)
+                readiness_blocker_count = (
+                    len(blocker_test_case_ids) + untested_requirements + open_critical_defects
+                )
             
             # Calculate pass rate (one decimal, like readiness, so the top card
             # and the readiness ring never disagree by rounding)
@@ -1361,12 +1378,13 @@ def register_analytics_dashboard_routes(app):
                     "executedTestCases": readiness_executed,
                     "failedTestCases": readiness_failed,
                     "notPassedTestCases": readiness_not_passed,
+                    "blockerCount": readiness_blocker_count,
                 }
             }
         except HTTPException:
             raise
-        except Exception as e:
-            logger.warning(f"Error in get_dashboard_statistics: {e}")
+        except Exception:
+            logger.exception("Error in get_dashboard_statistics")
             raise HTTPException(status_code=500, detail="Failed to load dashboard statistics")
 
     @app.get("/analytics/kpi/{project_id}")
