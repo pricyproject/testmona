@@ -1716,13 +1716,8 @@ def register_analytics_dashboard_routes(app):
         if export_formats and format not in export_formats:
             raise HTTPException(status_code=400, detail="The requested export format is not enabled for this report")
 
-        # Track downloads so view_count and last_viewed are meaningful, and audit
-        # who pulled the report (compliance trail).
-        try:
-            record_shareable_report_view(db, report)
-        except Exception as exc:
-            logger.warning(f"Failed to record view for shareable report {report.id}: {exc}")
-            db.rollback()
+        # Downloads are audited below but must not inflate view_count — that
+        # counter belongs to shared-link views only.
         try:
             from ..services.audit_service import get_audit_service
             from ..schemas_audit import AuditTrailCreate
@@ -1865,11 +1860,27 @@ def register_analytics_dashboard_routes(app):
             snapshot_mode=existing_content.get("snapshot_mode", "snapshot"),
             export_formats=existing_content.get("export_formats"),
         )
-        return update_shareable_report(
+        updated_report = update_shareable_report(
             db,
             report_id=report_id,
             report_data={"report_content": report_content},
         )
+        try:
+            from ..services.audit_service import get_audit_service
+            from ..schemas_audit import AuditTrailCreate
+            from ..models import AuditAction, EntityType
+            audit_service = get_audit_service(db)
+            audit_service.create_audit_trail(AuditTrailCreate(
+                user_id=current_user.id,
+                action=AuditAction.UPDATE.value,
+                entity_type=EntityType.SHAREABLE_REPORT.value,
+                entity_id=updated_report.id,
+                project_id=updated_report.project_id,
+                description=f"Shareable report regenerated: {updated_report.title}",
+            ))
+        except Exception as exc:
+            logger.warning(f"Failed to write audit for shareable report regeneration: {exc}")
+        return updated_report
 
     @app.delete("/analytics/shareable-reports/{report_id}", response_model=schemas.ShareableReport, dependencies=[Depends(require_project_feature("reports"))])
     def revoke_shareable_report(
@@ -1883,6 +1894,21 @@ def register_analytics_dashboard_routes(app):
         if not rbac.has_permission(current_user, "write", db_report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         db_report = deactivate_shareable_report(db, report_id)
+        try:
+            from ..services.audit_service import get_audit_service
+            from ..schemas_audit import AuditTrailCreate
+            from ..models import AuditAction, EntityType
+            audit_service = get_audit_service(db)
+            audit_service.create_audit_trail(AuditTrailCreate(
+                user_id=current_user.id,
+                action=AuditAction.DELETE.value,
+                entity_type=EntityType.SHAREABLE_REPORT.value,
+                entity_id=db_report.id,
+                project_id=db_report.project_id,
+                description=f"Shareable report revoked: {db_report.title}",
+            ))
+        except Exception as exc:
+            logger.warning(f"Failed to write audit for shareable report revoke: {exc}")
         return db_report
 
     # Root Cause Analysis
