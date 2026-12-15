@@ -43,6 +43,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   const [layoutLoading, setLayoutLoading] = useState(Boolean(userId && canWrite));
   const [layoutSaving, setLayoutSaving] = useState(false);
   const layoutLookupSucceeded = useRef(false);
+  const lastAppliedLayoutIds = useRef<string[] | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
   const [timeRangeState, setTimeRangeState] = useState(() => {
@@ -122,6 +123,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     const localLayout = loadWidgetLayout(id, userId);
     setDashboardWidgets(localLayout.widgets);
     setLayoutWidgetId(null);
+    lastAppliedLayoutIds.current = null;
     layoutLookupSucceeded.current = false;
 
     if (!userId || !canWrite) {
@@ -142,8 +144,13 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
           setLayoutWidgetId(layoutWidget.id);
           const ids = layoutWidget.widget_config?.ids;
           if (Array.isArray(ids) && !localLayout.pendingSync) {
-            setDashboardWidgets(reconcileLayoutIds(ids));
+            const applied = reconcileLayoutIds(ids);
+            setDashboardWidgets(applied);
+            lastAppliedLayoutIds.current = applied.map((w) => w.id);
           }
+        }
+        if (!lastAppliedLayoutIds.current) {
+          lastAppliedLayoutIds.current = localLayout.widgets.map((w) => w.id);
         }
       })
       .catch((err) => {
@@ -167,7 +174,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
         analyticsAPI.getDashboardAnalytics(selectedProject, timeRange),
         analyticsAPI.getAnalyticsTimeSeries(selectedProject, timeRange),
       ]);
-      if (!isLatestRequest('dashboard', seq)) return true;
+      if (!isLatestRequest('dashboard', seq)) return false;
       // Keep previously loaded data on a failed refresh (stale + error banner beats blank).
       setDashboardAnalytics((prev) => data.status === 'fulfilled' ? data.value : prev);
       setAnalyticsTimeSeries((prev) => timeSeries.status === 'fulfilled' ? timeSeries.value : prev);
@@ -195,7 +202,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
         filter_type: granularFilter,
         time_range: timeRange,
       });
-      if (!isLatestRequest('granular', seq)) return true;
+      if (!isLatestRequest('granular', seq)) return false;
       setGranularInsights(data);
       return true;
     } catch (err) {
@@ -221,11 +228,11 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
         limit: SHAREABLE_PAGE_SIZE + 1,
       });
       let data = await loadPage(page);
-      if (!isLatestRequest('shareable', seq)) return true;
+      if (!isLatestRequest('shareable', seq)) return false;
       if (page > 0 && data.length === 0) {
         setShareablePage(0);
         data = await loadPage(0);
-        if (!isLatestRequest('shareable', seq)) return true;
+        if (!isLatestRequest('shareable', seq)) return false;
       }
       setShareableReports(data.slice(0, SHAREABLE_PAGE_SIZE));
       setShareableHasNext(data.length > SHAREABLE_PAGE_SIZE);
@@ -254,12 +261,22 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
         skip: traceabilityPage * TRACEABILITY_PAGE_SIZE,
         limit: TRACEABILITY_PAGE_SIZE,
       });
-      if (!isLatestRequest('traceability', seq)) return true;
+      if (!isLatestRequest('traceability', seq)) return false;
       const matched = data?.matched_requirements;
       if (typeof matched === 'number') {
         const lastPage = Math.max(0, Math.ceil(matched / TRACEABILITY_PAGE_SIZE) - 1);
         if (traceabilityPage > lastPage) {
           setTraceabilityPage(lastPage);
+          const clamped = await analyticsAPI.getTraceabilityMatrix(selectedProject, {
+            priority: traceabilityFilters.priority === 'all' ? undefined : traceabilityFilters.priority,
+            coverage_status: traceabilityFilters.coverage_status === 'all' ? undefined : traceabilityFilters.coverage_status,
+            test_status: traceabilityFilters.test_status === 'all' ? undefined : traceabilityFilters.test_status,
+            search: traceabilityFilters.search.trim() || undefined,
+            skip: lastPage * TRACEABILITY_PAGE_SIZE,
+            limit: TRACEABILITY_PAGE_SIZE,
+          });
+          if (!isLatestRequest('traceability', seq)) return false;
+          setTraceabilityData(clamped);
           return true;
         }
       }
@@ -288,7 +305,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
           : analyticsAPI.getCoverageReports(selectedProject),
         analyticsAPI.getTestExecutionStatus(selectedProject),
       ]);
-      if (!isLatestRequest('coverage', seq)) return true;
+      if (!isLatestRequest('coverage', seq)) return false;
       const reports = coverage.status === 'fulfilled' ? coverage.value : null;
       if (coverage.status === 'fulfilled') setCoverageReports((Array.isArray(reports) ? reports : [reports]).filter(Boolean));
       setTestExecutionStatus((prev) => executionStatus.status === 'fulfilled' ? executionStatus.value : prev);
@@ -305,7 +322,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     try {
       const days = timeRangeToDays(timeRange);
       const data = await auditAPI.getProjectActivitySummary(selectedProject, days);
-      if (!isLatestRequest('activity', seq)) return true;
+      if (!isLatestRequest('activity', seq)) return false;
       setActivityStats(data);
       return true;
     } catch (err) {
@@ -328,7 +345,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       const endDate = new Date().toISOString();
       const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
       const data = await analyticsAPI.getTestActivity(selectedProject, startDate, endDate, 'day');
-      if (!isLatestRequest('test-activity', seq)) return true;
+      if (!isLatestRequest('test-activity', seq)) return false;
       setTestActivity(data);
       return true;
     } catch (err) {
@@ -401,6 +418,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
           if (created?.id) setLayoutWidgetId(created.id);
         }
         synced = true;
+        lastAppliedLayoutIds.current = ids;
         saveWidgetLayout(selectedProject, userId, dashboardWidgets, false);
       }
     } catch (err) {
@@ -408,9 +426,11 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       console.error('Failed to sync layout to backend:', err);
     } finally {
       setLayoutSaving(false);
-      setIsEditMode(false);
     }
     const saved = synced || local;
+    // Stay in edit mode on total failure so the user can retry the save or
+    // explicitly cancel, instead of silently exiting with an unsaved order.
+    if (saved) setIsEditMode(false);
     toast({
       title: !saved ? t('reports_toast_couldNotSaveLayout')
         : shouldSync && !synced ? t('reports_toast_layoutSavedLocallyOnly') : t('reports_toast_layoutSaved'),
@@ -423,7 +443,10 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
 
   // Discard in-progress reorder: restore the last saved local layout.
   const handleCancelEditMode = () => {
-    if (selectedProject != null) setDashboardWidgets(loadWidgetLayout(selectedProject, userId).widgets);
+    // Restore the last applied (backend-synced or saved) layout, not merely
+    // the localStorage copy, which may lag the synced layout.
+    if (lastAppliedLayoutIds.current) setDashboardWidgets(reconcileLayoutIds(lastAppliedLayoutIds.current));
+    else if (selectedProject != null) setDashboardWidgets(loadWidgetLayout(selectedProject, userId).widgets);
     setIsEditMode(false);
   };
 
@@ -492,6 +515,15 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       description: t('reports_toast_exportReadyDesc', { filename: entry.filename }),
     });
   };
+
+  // Back/forward or a hand-edited URL must move the range too; setTimeRange
+  // writes the URL, so this only fires for external navigations.
+  useEffect(() => {
+    const fromUrl = searchParams.get('time_range');
+    if (fromUrl && ['24h', '7d', '30d', '90d'].includes(fromUrl) && fromUrl !== timeRangeState) {
+      setTimeRangeState(fromUrl);
+    }
+  }, [searchParams, timeRangeState]);
 
   useEffect(() => {
     if (activeSection === 'overview') void loadDashboardAnalytics();
