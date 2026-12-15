@@ -95,6 +95,11 @@ def test_api_token_create_validation(client):
     blank = client.post("/api-tokens", json={"name": "   "})
     assert blank.status_code == 400, blank.text
 
+    # Control characters and bidi overrides must not be storable in a name.
+    for bad_name in ("bad\nname", "bad\u202ename"):
+        rejected = client.post("/api-tokens", json={"name": bad_name})
+        assert rejected.status_code == 400, rejected.text
+
     # A naive (offset-less) future expiry is assumed UTC, not a 500 from an
     # offset-naive/aware comparison. A naive past expiry is a clean 400.
     naive_future = (datetime.now(timezone.utc) + timedelta(days=1)).replace(tzinfo=None).isoformat()

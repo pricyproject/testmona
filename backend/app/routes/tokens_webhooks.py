@@ -91,6 +91,10 @@ def register_tokens_and_webhooks_routes(app) -> None:
         name = payload.name.strip()
         if not name:
             raise HTTPException(status_code=400, detail="Token name is required")
+        # Reject control characters and bidi overrides: a crafted name must not
+        # be able to spoof its rendered row/dialog text in RTL locales.
+        if any(ord(char) < 32 or ord(char) == 127 or char in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" for char in name):
+            raise HTTPException(status_code=400, detail="Token name contains invalid characters")
 
         expires_at = payload.expires_at
         if expires_at is not None:
