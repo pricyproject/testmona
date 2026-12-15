@@ -122,6 +122,55 @@ def test_api_token_credential_cannot_manage_tokens(client):
     assert client.delete(f"/api-tokens/{body['id']}").status_code == 204
 
 
+def test_api_token_last_used_throttled_and_inactive_not_bumped(client):
+    from datetime import datetime, timedelta, timezone
+
+    from app import models
+    from app.services import api_token_service
+
+    created = client.post("/api-tokens", json={"name": "Throttle check"})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    user_id = client.get("/users/me").json()["id"]
+
+    def _as_aware(value):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+    db = client.SessionLocal()
+    try:
+        # First use stamps last_used_at; an immediate second use is throttled,
+        # while a stale stamp (> interval) is refreshed.
+        assert api_token_service.get_user_for_token(db, body["token"]) is not None
+        token_row = db.query(models.ApiToken).filter(models.ApiToken.id == body["id"]).first()
+        first_stamp = _as_aware(token_row.last_used_at)
+        assert first_stamp is not None
+
+        token_row.last_used_at = first_stamp - timedelta(minutes=10)
+        db.commit()
+        assert api_token_service.get_user_for_token(db, body["token"]) is not None
+        second_stamp = _as_aware(token_row.last_used_at)
+        assert second_stamp > first_stamp - timedelta(minutes=10)
+
+        assert api_token_service.get_user_for_token(db, body["token"]) is not None
+        db.expire_all()
+        token_row = db.query(models.ApiToken).filter(models.ApiToken.id == body["id"]).first()
+        assert _as_aware(token_row.last_used_at) == second_stamp
+
+        # Inactive users are rejected before any last-used write.
+        stale_stamp = second_stamp - timedelta(minutes=10)
+        token_row.last_used_at = stale_stamp
+        owner = db.query(models.User).filter(models.User.id == user_id).first()
+        owner.is_active = False
+        db.commit()
+        assert api_token_service.get_user_for_token(db, body["token"]) is None
+        db.expire_all()
+        token_row = db.query(models.ApiToken).filter(models.ApiToken.id == body["id"]).first()
+        assert _as_aware(token_row.last_used_at) == stale_stamp
+    finally:
+        db.close()
+    assert client.delete(f"/api-tokens/{body['id']}").status_code == 204
+
+
 def test_notifications_datasets_shared_steps_versioning_and_analytics_routes(client):
     notification = client.post("/notifications/", json={
         "user_id": client.get("/users/me").json()["id"],

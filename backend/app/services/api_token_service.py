@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 from sqlalchemy.orm import Session
@@ -20,6 +20,9 @@ from ..models import ApiToken, User
 
 TOKEN_PREFIX = "tmona_"
 _SECRET_BYTES = 24  # 24 bytes => 32-char base64; plus 6-char prefix
+# Rewriting last_used_at on every authenticated request turns each CI call
+# into a DB write; one write per interval is enough for the management UI.
+_LAST_USED_WRITE_INTERVAL = timedelta(minutes=5)
 
 
 def generate_token() -> Tuple[str, str, str]:
@@ -78,14 +81,22 @@ def get_user_for_token(db: Session, raw_token: str) -> Optional[User]:
         if expires_at <= datetime.now(timezone.utc):
             return None
 
-    # Update last_used_at; failures here shouldn't break the request.
-    try:
-        token.last_used_at = datetime.now(timezone.utc)
-        db.commit()
-    except Exception:
-        db.rollback()
-
-    user = db.query(User).filter(User.id == token.user_id).first()
+    user_id = token.user_id
+    user = db.query(User).filter(User.id == user_id).first()
     if user is None or not user.is_active:
         return None
+
+    # Update last_used_at (throttled); failures shouldn't break the request,
+    # and rejected authentications above never reach this write.
+    now = datetime.now(timezone.utc)
+    last_used_at = token.last_used_at
+    if last_used_at is not None and last_used_at.tzinfo is None:
+        last_used_at = last_used_at.replace(tzinfo=timezone.utc)
+    if last_used_at is None or last_used_at <= now - _LAST_USED_WRITE_INTERVAL:
+        try:
+            token.last_used_at = now
+            db.commit()
+        except Exception:
+            db.rollback()
+
     return user
