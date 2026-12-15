@@ -120,6 +120,41 @@ def test_junit_properties_extract_tc_key_and_automation_key():
     assert record.explicit_case_id == 100
 
 
+def test_playwright_junit_annotations_supply_camelcase_property_keys():
+    """Playwright emits annotations verbatim as JUnit properties.
+
+    ``test.info().annotations.push({type: 'tcKey', description: 'TC-007'})``
+    becomes ``<property name="tcKey" value="TC-007"/>``; the collector
+    lower-cases names, so camelCase spellings must match too.
+    """
+    xml = b"""<?xml version="1.0"?>
+    <testsuites id="" name="" tests="1" failures="0" skipped="0" time="1">
+      <testsuite name="auth.spec.ts" tests="1" failures="0" skipped="0" errors="0" time="1">
+        <testcase name="Authentication API \\u203a logs in an operator" classname="auth.spec.ts" time="0.3">
+          <properties>
+            <property name="tcKey" value="P2-TC-007"/>
+            <property name="automationKey" value="tests/auth.spec.ts::login"/>
+          </properties>
+        </testcase>
+      </testsuite>
+    </testsuites>"""
+    [record] = parse(xml, "junit")
+    assert record.explicit_case_key == "P2-TC-007"
+    assert record.explicit_automation_key == "tests/auth.spec.ts::login"
+
+
+def test_ctrf_lowercase_extra_keys_are_accepted():
+    import json
+
+    payload = json.dumps({"results": {"tests": [{
+        "name": "login works", "status": "passed",
+        "extra": {"tckey": "TC-007", "externalkey": "tests/auth.spec.ts::login"},
+    }]}}).encode()
+    [record] = parse(payload, "ctrf")
+    assert record.explicit_case_key == "TC-007"
+    assert record.explicit_automation_key == "tests/auth.spec.ts::login"
+
+
 def test_ctrf_extra_extracts_tc_key_and_automation_key():
     import json
 
@@ -181,6 +216,46 @@ def test_name_token_matches_sequence_and_reports_scoped_key(mem_db):
     from app import models
     result = mem_db.query(models.TestResult).filter_by(test_run_id=run.id).one()
     assert result.status == "pass"
+
+
+def test_playwright_junit_report_parses_and_matches(mem_db):
+    """Real Playwright 1.56 JUnit shape: title-path names joined with \\u203a,
+    annotations as properties, CDATA system-out, skipped element, and a
+    flaky-then-passed test whose failed attempt is a nested flakyFailure
+    element (not a testcase) when includeRetries is on.
+    """
+    seed = _seed(mem_db)
+    xml = """<?xml version="1.0"?>
+    <testsuites id="" name="" tests="4" failures="1" skipped="1" time="2">
+      <testsuite name="auth.spec.ts" timestamp="2026-01-01T00:00:00.000Z" hostname="api" tests="2" failures="0" skipped="0" time="1" errors="0">
+        <testcase name="Authentication API › [P2-TC-007] logs in an operator" classname="auth.spec.ts" time="0.3">
+          <system-out><![CDATA[login ok]]></system-out>
+        </testcase>
+        <testcase name="Authentication API › [TC-003] global seven" classname="auth.spec.ts" time="0.4">
+          <flakyFailure message="expect failed" type="expect" time="0.2"><stackTrace>stack</stackTrace></flakyFailure>
+        </testcase>
+      </testsuite>
+      <testsuite name="businesses.spec.ts" timestamp="2026-01-01T00:00:00.000Z" hostname="api" tests="2" failures="1" skipped="1" time="1" errors="0">
+        <testcase name="Businesses (customers) API › [TC-008] creates a new client" classname="businesses.spec.ts">
+          <skipped></skipped>
+        </testcase>
+        <testcase name="Businesses (customers) API › [TC-999] ghost" classname="businesses.spec.ts" time="0.1">
+          <failure message="boom" type="FAILURE">traceback</failure>
+        </testcase>
+      </testsuite>
+    </testsuites>""".encode()
+
+    parsed = parse(xml, "junit")
+    # Nested flakyFailure retry entries are not testcases — exactly 4 records.
+    assert [record.status for record in parsed] == ["pass", "pass", "skip", "fail"]
+
+    run, summary = _record(mem_db, seed, parsed)
+    assert summary.matched == 3
+    assert summary.unmatched == 1
+    statuses = {result.test_case_id: result.status for result in run.test_results}
+    assert statuses[seed["seq_case"].id] == "pass"
+    assert statuses[seed["global_case"].id] == "pass"  # flaky attempt ignored, final verdict kept
+    assert statuses[seed["checkout"].id] == "skip"
 
 
 def test_automation_key_matches_external_key_custom_field(mem_db):

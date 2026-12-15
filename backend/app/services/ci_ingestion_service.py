@@ -96,8 +96,20 @@ _TC_KEY_FULL_RE = re.compile(r"\[?(?:(?P<prefix>[A-Za-z][A-Za-z0-9]*)-)?TC[-_]?(
 # per-project short key above, and ``automation_key``/``external_key`` is the
 # machine-stable locator stored in the ``external_key`` custom field.
 _PROPERTY_KEYS = {"tc_id", "tcid", "test_case_id", "testcase_id", "case_id", "tms_id"}
-_TC_KEY_PROPERTY_KEYS = {"tc_key", "tms_key", "test_case_key", "testcase_key", "case_key"}
-_AUTOMATION_KEY_PROPERTY_KEYS = {"automation_key", "external_key", "tms_automation_key", "automation_id", "external_id"}
+# The JUnit collector lower-cases property names, and Playwright emits test
+# annotations verbatim as property names (``{type: 'tcKey'}`` becomes
+# ``<property name="tcKey">``) — so camelCase and hyphen variants must be in
+# these sets alongside the snake_case spellings, in lower-cased form.
+_TC_KEY_PROPERTY_KEYS = {
+    "tc_key", "tms_key", "test_case_key", "testcase_key", "case_key",
+    "tckey", "tmskey", "testcasekey", "casekey",
+    "tc-key", "tms-key", "test-case-key",
+}
+_AUTOMATION_KEY_PROPERTY_KEYS = {
+    "automation_key", "external_key", "tms_automation_key", "automation_id", "external_id",
+    "automationkey", "externalkey", "tmsautomationkey",
+    "automation-key", "external-key",
+}
 
 
 def scoped_tc_prefix(project_id: Optional[int]) -> Optional[str]:
@@ -440,12 +452,12 @@ def _parse_ctrf(content: bytes) -> List[ParsedResult]:
         )
         explicit_case_key = _first_present(
             extra, entry,
-            ("tcKey", "tc_key", "tmsKey", "tms_key", "testCaseKey", "test_case_key", "testcase_key", "caseKey", "case_key"),
+            ("tcKey", "tc_key", "tckey", "tc-key", "tmsKey", "tms_key", "tmskey", "testCaseKey", "test_case_key", "testcase_key", "testcasekey", "caseKey", "case_key", "casekey"),
         )
         explicit_case_key = str(explicit_case_key).strip() if explicit_case_key is not None else None
         explicit_automation_key = _first_present(
             extra, entry,
-            ("automationKey", "automation_key", "externalKey", "external_key", "tmsAutomationKey", "automationId", "externalId"),
+            ("automationKey", "automation_key", "automationkey", "automation-key", "externalKey", "external_key", "externalkey", "external-key", "tmsAutomationKey", "tmsautomationkey", "automationId", "automationid", "externalId", "externalid"),
         )
         explicit_automation_key = str(explicit_automation_key).strip() if explicit_automation_key is not None else None
 
