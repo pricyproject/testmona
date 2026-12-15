@@ -4,6 +4,7 @@ import { Check, ChevronsUpDown, FolderOpen, RefreshCw, Search, X } from 'lucide-
 import { useProjectStore, type Project } from '@/stores/projectStore';
 import { projectsAPI } from '@/lib/api';
 import { useTranslation } from '@/hooks/useTranslation';
+import { formatNumber } from '@/utils/datetime';
 
 interface ProjectSelectorProps {
   onProjectSelected: (project: Project | null) => void;
@@ -25,7 +26,8 @@ const AVATAR_GRADIENTS = [
 const gradientFor = (project: Pick<Project, 'id'>) =>
   AVATAR_GRADIENTS[Math.abs(project.id ?? 0) % AVATAR_GRADIENTS.length];
 
-const initialOf = (name?: string) => (name?.trim()?.charAt(0) || '?').toUpperCase();
+// Spread iterates code points, so emoji/surrogate-pair initials are not split.
+const initialOf = (name?: string) => ([...(name?.trim() ?? '')][0] || '?').toUpperCase();
 
 function ProjectAvatar({ project, large = false }: { project: Project; large?: boolean }) {
   return (
@@ -42,7 +44,7 @@ export function ProjectSelector({
   onProjectSelected,
 }: ProjectSelectorProps) {
   const { selectedProject, projects, setSelectedProject, setProjects } = useProjectStore();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -126,6 +128,20 @@ export function ProjectSelector({
           event.stopPropagation();
           closeMenu();
           triggerRef.current?.focus();
+          return;
+        }
+        if (open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+          const options = Array.from(
+            containerRef.current?.querySelectorAll<HTMLElement>('[data-project-option]') ?? [],
+          );
+          if (options.length === 0) return;
+          event.preventDefault();
+          const currentIndex = options.indexOf(document.activeElement as HTMLElement);
+          const nextIndex =
+            event.key === 'ArrowDown'
+              ? Math.min(options.length - 1, currentIndex + 1)
+              : Math.max(0, currentIndex <= 0 ? 0 : currentIndex - 1);
+          options[nextIndex]?.focus();
         }
       }}
     >
@@ -134,6 +150,7 @@ export function ProjectSelector({
         type="button"
         onClick={() => open ? closeMenu() : setOpen(true)}
         aria-expanded={open}
+        aria-haspopup="listbox"
         className="group flex h-9 w-full items-center gap-2 rounded-lg border border-gray-200 bg-white ps-2 pe-2.5 text-start transition-colors hover:border-gray-300 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-800/60 dark:hover:border-gray-600 dark:hover:bg-gray-800"
       >
         {selectedProject ? (
@@ -144,7 +161,7 @@ export function ProjectSelector({
           </span>
         )}
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-gray-900 dark:text-white">
-          {selectedProject?.name || (!isLoading && projects.length === 0 ? t('noProjectSelected') : t('allProjects'))}
+          {selectedProject?.name || (isLoading ? t('loadingProjects') : projects.length === 0 ? t('noProjectSelected') : t('allProjects'))}
         </span>
         <ChevronsUpDown className="h-4 w-4 shrink-0 text-gray-400 transition-colors group-hover:text-gray-600 dark:group-hover:text-gray-300" />
       </button>
@@ -153,6 +170,9 @@ export function ProjectSelector({
         <div className="absolute inset-x-3 top-full z-50 mt-2 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl shadow-gray-900/10 sm:start-auto sm:end-0 sm:w-80 dark:border-gray-700 dark:bg-gray-900">
             <button
               type="button"
+              role="option"
+              aria-selected={!selectedProject}
+              data-project-option
               aria-pressed={!selectedProject}
               onClick={() => selectProject(null)}
               className="flex w-full items-center gap-2.5 border-b border-gray-100 px-3.5 py-2.5 text-start text-sm font-medium hover:bg-gray-100 dark:border-gray-800 dark:hover:bg-gray-800"
@@ -171,6 +191,7 @@ export function ProjectSelector({
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder={t('searchProjects')}
+                    aria-label={t('searchProjects')}
                     className="h-9 w-full rounded-lg border border-gray-200 bg-gray-50 ps-9 pe-8 text-sm text-gray-900 outline-none transition-colors focus:border-blue-400 focus:bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:focus:bg-gray-800"
                   />
                   {query && (
@@ -187,7 +208,7 @@ export function ProjectSelector({
               </div>
             )}
 
-            <div className="max-h-[300px] overflow-y-auto p-1.5">
+            <div className="max-h-[300px] overflow-y-auto p-1.5" role="listbox" aria-label={t('allProjects')}>
               {isLoading && <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{t('loadingProjects')}</p>}
               {hasError && (
                 <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
@@ -208,7 +229,7 @@ export function ProjectSelector({
               )}
               {filteredProjects.length === 0 && !isLoading && !hasError && (
                 <div className="px-3 py-8 text-center text-sm text-gray-500 dark:text-gray-400">
-                  {t('noProjectsFound')}
+                  {query.trim() ? t('noProjectsMatchFilters') : t('noProjectsFound')}
                   {!query.trim() && (
                     <Link to="/projects" onClick={closeMenu} className="mt-2 block font-medium text-primary hover:underline">
                       {t('goToProjects')}
@@ -222,6 +243,9 @@ export function ProjectSelector({
                     <button
                       key={project.id}
                       type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      data-project-option
                       aria-pressed={isSelected}
                       onClick={() => selectProject(project)}
                       className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-start transition-colors ${isSelected ? 'bg-blue-50 dark:bg-blue-950/40' : 'hover:bg-gray-100 dark:hover:bg-gray-800'}`}
@@ -231,9 +255,9 @@ export function ProjectSelector({
                         <span className={`block truncate text-sm ${isSelected ? 'font-semibold text-blue-700 dark:text-blue-300' : 'font-medium text-gray-900 dark:text-white'}`}>
                           {project.name}
                         </span>
-                        {project.test_cases_count !== undefined && (
+                        {project.test_cases_count !== undefined && project.test_cases_count !== null && (
                           <span className="block truncate text-xs text-gray-500 dark:text-gray-400">
-                            {t('testCasesCountSimple', { count: project.test_cases_count })}
+                            {t('testCasesCountSimple', { count: formatNumber(project.test_cases_count, language) })}
                           </span>
                         )}
                       </span>
