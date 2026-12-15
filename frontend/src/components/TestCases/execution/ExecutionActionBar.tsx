@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { Save, ChevronRight, Clock, RefreshCw, Loader2, Eye } from 'lucide-react';
+import { Save, ChevronRight, ChevronLeft, Clock, RefreshCw, Loader2, Eye } from 'lucide-react';
 import { formatDurationSeconds } from '@/utils/timeFormat';
 import { useExecution } from './ExecutionContext';
 
@@ -14,7 +14,8 @@ const PHASE_DOT: Record<string, string> = {
 export function ExecutionActionBar() {
   const {
     t, isRTL, executionStatus, executionState, elapsedSeconds, retestNeeded,
-    isDirty, isSaving, canWrite, hasNext, handleSaveExecution, handleSaveAndNext,
+    isDirty, isSaving, canWrite, hasNext, hasPrevious, timingSaveFailed,
+    handleSaveExecution, handleSaveAndNext, handleSaveAndPrevious,
   } = useExecution();
 
   const canSave = executionStatus !== 'pending' && !isSaving;
@@ -34,6 +35,13 @@ export function ExecutionActionBar() {
           <span className="hidden items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400 sm:flex">
             <RefreshCw className="h-3.5 w-3.5" />
             {t('retestNeededTitle')}
+          </span>
+        )}
+
+        {timingSaveFailed && canWrite && (
+          <span className="flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400" title={t('failedToSaveExecution')}>
+            <span className="h-2 w-2 rounded-full bg-red-500" />
+            <span className="hidden sm:inline">{t('failedToSaveExecution')}</span>
           </span>
         )}
 
@@ -57,6 +65,15 @@ export function ExecutionActionBar() {
                 ? <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} />
                 : <Save className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />}
               {t('save')}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={handleSaveAndPrevious}
+              disabled={!canSave || !hasPrevious}
+              className="h-9 rounded-full"
+            >
+              <ChevronLeft className={`h-4 w-4 ${isRTL ? 'ml-2 rotate-180' : 'mr-2'}`} />
+              {t('saveAndPrevious')}
             </Button>
             <Button
               onClick={handleSaveAndNext}

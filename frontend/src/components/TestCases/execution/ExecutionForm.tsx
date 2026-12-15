@@ -4,7 +4,8 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
-import { ClipboardCheck, User, Eye } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { ClipboardCheck, User, Eye, AlertTriangle } from 'lucide-react';
 import { useExecution } from './ExecutionContext';
 import { ExecutionTimer } from './ExecutionTimer';
 import { FailureContextFields } from './FailureContextFields';
@@ -17,6 +18,7 @@ export function ExecutionForm() {
     isFailedOrBlockedStatus, executionStatus,
     executionNotes, setExecutionNotes,
     executionLogs, setExecutionLogs,
+    datasetLoadError, reloadDataset,
   } = useExecution();
 
   // When blocked, the blocker panel owns the description (bound to the same
@@ -45,6 +47,13 @@ export function ExecutionForm() {
             {t('readOnlyNotice')}
           </div>
         )}
+        {datasetLoadError && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{t('failedToLoadData')}</span>
+            <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => void reloadDataset()}>{t('retry')}</Button>
+          </div>
+        )}
         <div>
           <Label className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
             {t('executionStatusLabel')}
@@ -59,11 +68,12 @@ export function ExecutionForm() {
             <Label htmlFor="assignee" className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
               {t('assigneeLabel')}
             </Label>
-            <Select value={assignee} onValueChange={setAssignee} disabled={!canWrite}>
+            <Select value={assignee || '__unassigned__'} onValueChange={(value) => setAssignee(value === '__unassigned__' ? '' : value)} disabled={!canWrite}>
               <SelectTrigger id="assignee" className="mt-1 h-9 text-sm">
                 <SelectValue placeholder={t('selectAssignee')} />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="__unassigned__">{t('unassigned')}</SelectItem>
                 {currentUser && (
                   <SelectItem value={currentUser.id.toString()}>
                     <div className="flex items-center gap-2">

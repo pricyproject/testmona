@@ -4652,6 +4652,8 @@ export const en = {
   timerResetDescription: 'Timer has been reset for this test case.',
   failedToResetTimer: 'Failed to reset test case timer.',
   saveAndNext: 'Save & Next',
+  saveAndPrevious: 'Save & Previous',
+  failedToSaveSteps: 'Result saved, but the step outcomes could not be saved. Please retry.',
   completeIterationsBeforeSaving: 'Record an outcome for every iteration before saving.',
   notYetRecorded: 'Not yet recorded',
   discardChangesPrompt: 'You have unsaved changes. Leave without saving?',

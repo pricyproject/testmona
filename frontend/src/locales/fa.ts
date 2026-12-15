@@ -4431,6 +4431,8 @@ export const fa = {
   timerResetDescription: 'تایمر برای این مورد آزمون بازنشانی شد.',
   failedToResetTimer: 'بازنشانی تایمر مورد آزمون ناموفق بود.',
   saveAndNext: 'ذخیره و بعدی',
+  saveAndPrevious: 'ذخیره و قبلی',
+  failedToSaveSteps: 'نتیجه ذخیره شد، اما نتایج مراحل ذخیره نشد. دوباره تلاش کنید.',
   notYetRecorded: 'هنوز ثبت نشده',
   discardChangesPrompt: 'تغییرات ذخیره‌نشده دارید. بدون ذخیره خارج می‌شوید؟',
   readOnlyMode: 'فقط‌خواندنی',

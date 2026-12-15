@@ -96,7 +96,7 @@ export function ExecutionHeader() {
               </div>
             ) : allTestCases.length > 0 && (
               DOT_LIMIT >= allTestCases.length ? (
-                <div className="flex items-center gap-1.5" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={completedPercent}>
+                <div className="flex items-center gap-1.5" role="progressbar" aria-label={t('progressPercent', { percent: completedPercent })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={completedPercent}>
                   {allTestCases.map((tc, index) => (
                     <div
                       key={tc.id ?? index}
@@ -105,7 +105,7 @@ export function ExecutionHeader() {
                   ))}
                 </div>
               ) : (
-                <div className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700" role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={completedPercent}>
+                <div className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700" role="progressbar" aria-label={t('progressPercent', { percent: completedPercent })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={completedPercent}>
                   <div
                     className="h-full rounded-full bg-indigo-500 transition-all duration-200"
                     style={{ width: `${completedPercent}%` }}

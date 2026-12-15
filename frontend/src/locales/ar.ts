@@ -4458,6 +4458,8 @@ export const ar = {
   timerResetDescription: 'تمت إعادة تعيين المؤقت لحالة الاختبار هذه.',
   failedToResetTimer: 'فشل في إعادة تعيين مؤقت حالة الاختبار.',
   saveAndNext: 'حفظ والتالي',
+  saveAndPrevious: 'حفظ وسابق',
+  failedToSaveSteps: 'تم حفظ النتيجة، لكن تعذّر حفظ نتائج الخطوات. يُرجى المحاولة مرة أخرى.',
   notYetRecorded: 'لم يُسجّل بعد',
   discardChangesPrompt: 'لديك تغييرات غير محفوظة. المغادرة دون حفظ؟',
   readOnlyMode: 'للقراءة فقط',

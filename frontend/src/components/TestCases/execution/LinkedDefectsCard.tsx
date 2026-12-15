@@ -92,7 +92,7 @@ export function LinkedDefectsCard() {
                       <div className="mb-1 flex flex-wrap items-center gap-1.5">
                         <DefectCodeChip
                           code={defect.defect_id || `#${link.defect_id}`}
-                          to={`/projects/${projectId}/defects/${defect.project_seq ?? link.defect_id}`}
+                          to={defect.project_seq != null ? `/projects/${projectId}/defects/${defect.project_seq}` : null}
                           copyLabel={t('copyDefectId')}
                           copiedLabel={t('copied')}
                         />
@@ -152,7 +152,7 @@ export function LinkedDefectsCard() {
                           })}
                         </div>
                       )}
-                      {canWrite && (
+                      {canWrite && (executionStatus === 'failed' || executionStatus === 'blocked') && (
                         <Button variant="ghost" size="sm" onClick={() => handleCorrectLinkSnapshot(link.id)} className="mt-2 h-7 px-2 text-xs">
                           <RefreshCw className="mr-1 h-3 w-3" />
                           {t('correctSnapshot')}
@@ -184,7 +184,9 @@ export function LinkedDefectsCard() {
 
 function DefectCodeChip({ code, to, copyLabel, copiedLabel }: {
   code: string;
-  to: string;
+  // Null when the defect has no per-project sequence: the URL slot expects a
+  // seq, and falling back to the global id there can open a different defect.
+  to: string | null;
   copyLabel: string;
   copiedLabel: string;
 }) {
@@ -204,14 +206,20 @@ function DefectCodeChip({ code, to, copyLabel, copiedLabel }: {
 
   return (
     <span className="inline-flex items-center overflow-hidden rounded-md border border-slate-200 dark:border-slate-700">
-      <button
-        type="button"
-        onClick={() => navigate(to)}
-        className="px-2 py-0.5 font-mono text-xs font-medium text-indigo-600 hover:bg-slate-50 hover:underline dark:text-indigo-400 dark:hover:bg-slate-800"
-        title={code}
-      >
-        {code}
-      </button>
+      {to ? (
+        <button
+          type="button"
+          onClick={() => navigate(to)}
+          className="px-2 py-0.5 font-mono text-xs font-medium text-indigo-600 hover:bg-slate-50 hover:underline dark:text-indigo-400 dark:hover:bg-slate-800"
+          title={code}
+        >
+          {code}
+        </button>
+      ) : (
+        <span className="px-2 py-0.5 font-mono text-xs font-medium text-slate-600 dark:text-slate-300" title={code}>
+          {code}
+        </span>
+      )}
       <button
         type="button"
         onClick={copy}

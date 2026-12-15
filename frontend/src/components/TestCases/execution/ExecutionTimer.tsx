@@ -65,7 +65,7 @@ export function ExecutionTimer() {
                 : (<><Pause className="mr-1 h-3.5 w-3.5" /> {t('pause')}</>)}
             </Button>
           )}
-          <Button variant="outline" size="sm" onClick={() => setShowManualTimeDialog(true)} disabled={executionState === 'idle'} className="h-8 text-xs">
+          <Button variant="outline" size="sm" onClick={() => setShowManualTimeDialog(true)} disabled={executionState === 'idle' || executionState === 'completed'} className="h-8 text-xs">
             <Clock className="mr-1 h-3.5 w-3.5" /> {t('addTime')}
           </Button>
           <Button variant="outline" size="sm" onClick={handleResetTimer} disabled={executionState === 'idle'} className="h-8 text-xs">

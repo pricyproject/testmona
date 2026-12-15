@@ -199,6 +199,8 @@ export function useTestCaseExecution() {
 
   // --- Data-driven iterations ---
   const [dataset, setDataset] = useState<TestDataset | null>(null);
+  const [datasetId, setDatasetId] = useState<number | null>(null);
+  const [datasetLoadError, setDatasetLoadError] = useState(false);
   const [activeIteration, setActiveIteration] = useState(0);
   const [iterationStatuses, setIterationStatuses] = useState<IterationStatusMap>({});
   const savedIterationSnapshotRef = useRef<string | null>(null);
@@ -307,12 +309,18 @@ export function useTestCaseExecution() {
         }
 
         let loadedDataset: TestDataset | null = null;
+        setDatasetId(caseData.dataset_id ?? null);
+        setDatasetLoadError(false);
         if (caseData.dataset_id) {
           try {
             loadedDataset = await datasetsAPI.get(caseData.dataset_id);
           } catch (datasetError) {
+            // Surface this instead of silently downgrading a data-driven case
+            // to a plain status picker (saving then would wipe its iteration
+            // results). The save path refuses while this flag is set.
             console.error('Failed to load dataset:', datasetError);
             loadedDataset = null;
+            if (!cancelled) setDatasetLoadError(true);
           }
         }
         if (cancelled) return;
@@ -385,17 +393,20 @@ export function useTestCaseExecution() {
           setTestStepsLoadError(false);
         }
 
-        try {
-          const history = await testCasesAPI.getExecutionHistory(currentTestCaseId, 50);
-          if (cancelled) return;
-          setExecutionHistory(history);
-          setHistoryLoadError(false);
-        } catch (historyError) {
-          if (cancelled) return;
-          console.error('Failed to load execution history:', historyError);
-          setHistoryLoadError(true);
-          setExecutionHistory([]);
-        }
+        // History enriches only its own card; it must not keep the whole
+        // execution page on the loading spinner.
+        void testCasesAPI.getExecutionHistory(currentTestCaseId, 50)
+          .then((history) => {
+            if (cancelled) return;
+            setExecutionHistory(history);
+            setHistoryLoadError(false);
+          })
+          .catch((historyError) => {
+            if (cancelled) return;
+            console.error('Failed to load execution history:', historyError);
+            setHistoryLoadError(true);
+            setExecutionHistory([]);
+          });
       } catch (error) {
         if (cancelled) return;
         console.error('Failed to load test data:', error);
@@ -416,6 +427,33 @@ export function useTestCaseExecution() {
       return () => clearTimeout(id);
     }
   }, [isDefectDialogOpen]);
+
+  // Only fetch the run's cases once the seq -> global id has resolved.
+  // Passing an unresolved NaN drops the test_run_id filter and would pull
+  // every result in the system, corrupting the "X of N" count and the
+  // prev/next list (cycling through cases that aren't in this run).
+  // Kept as a callback (not effect-local) so a successful save can refresh
+  // the header dots/progress, which previously stayed stale until the user
+  // navigated to another case and back.
+  const loadRunCases = useCallback(async () => {
+    if (!testRunId || !Number.isFinite(runGlobalId)) return;
+    try {
+      const results = await testResultsAPI.getAllPages(runGlobalId);
+      if (!mountedRef.current) return;
+      const cases = new Map(results.map((row) => [row.test_case_id, {
+        id: row.test_case_id,
+        projectSeq: row.test_case?.project_seq ?? null,
+        title: row.test_case?.title || `${t('testCaseLabel')} #${row.test_case_id}`,
+        status: row.status,
+      }]));
+      setAllTestCases([...cases.values()]);
+      setRunCasesLoadError(false);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      console.error('Failed to load the run\'s test cases:', error);
+      setRunCasesLoadError(true);
+    }
+  }, [testRunId, runGlobalId, t]);
 
   // Load users + the test cases in this run (for navigation). Uses a functional
   // default for assignee so it never clobbers a value set elsewhere and doesn't
@@ -442,33 +480,9 @@ export function useTestCaseExecution() {
       }
     };
 
-    // Only fetch the run's cases once the seq -> global id has resolved.
-    // Passing an unresolved NaN drops the test_run_id filter and would pull
-    // every result in the system, corrupting the "X of N" count and the
-    // prev/next list (cycling through cases that aren't in this run).
-    const loadRunCases = async () => {
-      if (!testRunId || !Number.isFinite(runGlobalId)) return;
-      try {
-        const results = await testResultsAPI.getAllPages(runGlobalId);
-        if (cancelled) return;
-        const cases = new Map(results.map((row) => [row.test_case_id, {
-          id: row.test_case_id,
-          projectSeq: row.test_case?.project_seq ?? null,
-          title: row.test_case?.title || `${t('testCaseLabel')} #${row.test_case_id}`,
-          status: row.status,
-        }]));
-        setAllTestCases([...cases.values()]);
-        setRunCasesLoadError(false);
-      } catch (error) {
-        if (cancelled) return;
-        console.error('Failed to load the run\'s test cases:', error);
-        setRunCasesLoadError(true);
-      }
-    };
-
     void Promise.all([loadUsers(), loadRunCases()]);
     return () => { cancelled = true; };
-  }, [testRunId, runGlobalId, currentUser, runCasesAttempt, t]);
+  }, [currentUser, runCasesAttempt, loadRunCases]);
 
   // Load defects for this project / test case.
   useEffect(() => {
@@ -477,8 +491,20 @@ export function useTestCaseExecution() {
       if (!projectId || !testCaseId) return;
       try {
         // Walk past the API's default first page: the picker filters this list
-        // client-side, so a truncated catalogue makes older defects unreachable.
-        const allDefects = await defectsAPI.getAll(parseInt(projectId), 0, 500);
+        // client-side, so a truncated catalogue makes older defects
+        // unreachable. Page in 500s (bounded, deduped by id) instead of
+        // stopping at the first 500.
+        const pageSize = 500;
+        const byId = new Map<number, any>();
+        for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+          const page = await defectsAPI.getAll(parseInt(projectId), pageIndex * pageSize, pageSize);
+          if (!Array.isArray(page) || page.length === 0) break;
+          const previousSize = byId.size;
+          page.forEach((defect: any) => byId.set(defect.id, defect));
+          if (page.length < pageSize) break;
+          if (byId.size === previousSize) break;
+        }
+        const allDefects = Array.from(byId.values());
         if (cancelled) return;
         setAvailableDefects(Array.isArray(allDefects) ? allDefects : []);
         const currentTestCaseId = tcGlobalId;
@@ -720,6 +746,14 @@ export function useTestCaseExecution() {
       });
       return false;
     }
+    // Saving while the dataset failed to load would send iteration_results:
+    // null and wipe the recorded iterations; saving a multistep case whose
+    // steps failed to load would silently drop their outcomes. Refuse both
+    // until the retry affordances have succeeded.
+    if (datasetLoadError || (testCase?.is_multistep && testStepsLoadError)) {
+      toast({ title: t('error'), description: t('failedToLoadData'), variant: 'destructive' });
+      return false;
+    }
 
     const isFailedOrBlocked = status === 'failed' || status === 'blocked';
     if (!isValidHttpUrl(defectLink) || !isValidHttpUrl(customLink)) {
@@ -816,9 +850,12 @@ export function useTestCaseExecution() {
         }
       }
       await refreshHistory();
+      await loadRunCases();
 
       if (stepSaveFailed) {
-        toast({ title: t('error'), description: t('failedToSaveExecution'), variant: 'destructive' });
+        // The result itself is saved; only the per-step outcomes failed, so
+        // say exactly that instead of claiming the whole save failed.
+        toast({ title: t('error'), description: t('failedToSaveSteps'), variant: 'destructive' });
         return false;
       }
       toast({ title: t('executionSaved'), description: t('executionSavedDescription'), variant: 'success' });
@@ -842,7 +879,7 @@ export function useTestCaseExecution() {
     resultDefectLinks.length, computeElapsed, manualTimeAdjustment, totalPausedTime,
     hasIterations, dataset, iterationStatuses, testSteps, stepStatuses,
     executionNotes, assignee, executionLogs, selectedFailureStepNumber, failureStepActual, selectedDefectId, linkType, t, toast, loadResultDefectLinks, refreshHistory,
-    rebaseTimer, setExecutionStart,
+    rebaseTimer, setExecutionStart, datasetLoadError, testCase, testStepsLoadError, loadRunCases,
   ]);
 
   // --- Defect helpers ---
@@ -896,6 +933,12 @@ export function useTestCaseExecution() {
 
   const openDefectDialog = () => {
     if (!requireFailureStepSelection()) return;
+    // A defect snapshot must describe the saved result, not unsaved edits
+    // that a later save (or discard) would contradict.
+    if (isDirty) {
+      toast({ title: t('error'), description: t('saveExecutionBeforeLinkingDefect'), variant: 'destructive' });
+      return;
+    }
     const tcPriority = String(testCase?.priority || '').toLowerCase();
     const severity = ['low', 'medium', 'high', 'critical'].includes(tcPriority) ? tcPriority : 'medium';
     const statusLabel = executionStatus === 'blocked' ? t('blocked') : t('failed');
@@ -915,7 +958,7 @@ export function useTestCaseExecution() {
   const handleLinkExistingDefect = async () => {
     if (!canWrite || !selectedDefectId || isLinkingDefect) return;
     if (!requireFailureStepSelection()) return;
-    if (!testResultId) {
+    if (isDirty || !testResultId) {
       toast({ title: t('error'), description: t('saveExecutionBeforeLinkingDefect'), variant: 'destructive' });
       return;
     }
@@ -1004,6 +1047,10 @@ export function useTestCaseExecution() {
       return;
     }
     if (!requireFailureStepSelection()) return;
+    if (isDirty) {
+      toast({ title: t('error'), description: t('saveExecutionBeforeLinkingDefect'), variant: 'destructive' });
+      return;
+    }
     if (!trimmedTitle) {
       toast({ title: t('validationError'), description: t('defectTitleRequired'), variant: 'destructive' });
       return;
@@ -1172,6 +1219,12 @@ export function useTestCaseExecution() {
       return;
     }
     const newManual = manualTimeAdjustment + addSeconds;
+    // The 24h bound applies to the cumulative adjustment, not just each add:
+    // repeated 24h entries must not inflate a recorded duration without limit.
+    if (newManual > 24 * 3600) {
+      toast({ title: t('invalidInput'), description: t('manualTimeRange'), variant: 'destructive' });
+      return;
+    }
     const newElapsed = computeElapsed() + addSeconds;
     setManualTimeAdjustment(newManual);
     rebaseTimer(newElapsed); // keeps counting if running, stays put if paused
@@ -1184,7 +1237,11 @@ export function useTestCaseExecution() {
   const handleResetTimer = () => setShowResetTimerDialog(true);
 
   const handleConfirmResetTimer = async () => {
-    if (!canWrite || savingRef.current || !testResultId) return;
+    if (!canWrite || savingRef.current) return;
+    if (!testResultId) {
+      toast({ title: t('error'), description: t('failedToResetTimer'), variant: 'destructive' });
+      return;
+    }
     savingRef.current = true;
     setIsSaving(true);
     try {
@@ -1256,6 +1313,19 @@ export function useTestCaseExecution() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [anyDialogOpen, isLoading, loadError, hasIterations, canWrite, handleSaveExecution, handleNextTestCase, handlePreviousTestCase, isRTL]);
 
+  const reloadDataset = useCallback(async () => {
+    if (!datasetId) return;
+    try {
+      const loaded = await datasetsAPI.get(datasetId);
+      setDataset(loaded);
+      setDatasetLoadError(false);
+      savedIterationSnapshotRef.current = serializeIterationMap(loaded.rows.length, iterationStatuses);
+    } catch (datasetError) {
+      console.error('Failed to reload dataset:', datasetError);
+      setDatasetLoadError(true);
+    }
+  }, [datasetId, iterationStatuses]);
+
   const reloadTestSteps = async () => {
     if (!testResultId || !Number.isFinite(tcGlobalId)) return;
     try {
@@ -1298,7 +1368,7 @@ export function useTestCaseExecution() {
     runCasesLoadError, retryRunCases: () => setRunCasesAttempt((a) => a + 1),
     testRun, executionHistory, historyLoadError,
     // iterations
-    dataset, hasIterations, activeRow, activeIteration, setActiveIteration,
+    dataset, datasetLoadError, reloadDataset, hasIterations, activeRow, activeIteration, setActiveIteration,
     iterationStatuses, setIterationStatuses, globalParams,
     resolveGlobals, substitute,
     // per-step outcomes
@@ -1310,7 +1380,7 @@ export function useTestCaseExecution() {
     // history
     historyByRun, historySummary,
     // timer
-    elapsedSeconds, executionStartedAt, executionState, isPaused, manualTimeAdjustment,
+    elapsedSeconds, executionStartedAt, executionState, isPaused, manualTimeAdjustment, timingSaveFailed,
     manualTimeEntry, setManualTimeEntry,
     showManualTimeDialog, setShowManualTimeDialog,
     showResetTimerDialog, setShowResetTimerDialog,
