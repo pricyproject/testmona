@@ -75,6 +75,9 @@ export function Projects() {
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isDeletingProject, setIsDeletingProject] = useState(false);
+  const [isUpdatingProject, setIsUpdatingProject] = useState(false);
+  const [isChangingStatus, setIsChangingStatus] = useState(false);
+  const [isCloningProject, setIsCloningProject] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [isBulkArchiving, setIsBulkArchiving] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
@@ -252,6 +255,15 @@ export function Projects() {
 
   const retryProjectLoad = () => setLoadAttempt((attempt) => attempt + 1);
 
+  // After create/clone/import, reset the view so the new project is actually
+  // visible (newest first) instead of hidden behind an active filter/page.
+  const revealNewestProject = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setSortBy('created-desc');
+    setCurrentPage(1);
+  };
+
   const openCreateProject = (event: React.MouseEvent<HTMLButtonElement>) => {
     createProjectTriggerRef.current = event.currentTarget;
     setIsDialogOpen(true);
@@ -317,11 +329,11 @@ export function Projects() {
           status: 'active',
         }),
         {
-          maxRetries: 3,
+          // Non-idempotent POST: the timeout race in enhancedApiCall does not
+          // abort the request, so retrying after a server-side success would
+          // create a duplicate (or a misleading 409).
+          maxRetries: 0,
           retryDelay: 1000,
-          onRetry: (attempt) => {
-            setRetryCount(attempt);
-          },
         }
       );
       setIsRetrying(false);
@@ -333,6 +345,7 @@ export function Projects() {
         // Select the new project so the switcher, sidebar, and dashboard scope
         // follow it instead of staying on "All projects".
         setSelectedProject(result.data);
+        revealNewestProject();
 
         toast({
           title: t('success'),
@@ -552,7 +565,7 @@ export function Projects() {
   };
 
   const handleUpdateProject = async () => {
-    if (!editingProject) return;
+    if (!editingProject || isUpdatingProject) return;
     if (!isOnline) {
       toast({
         title: t('offlineMode'),
@@ -562,6 +575,7 @@ export function Projects() {
       return;
     }
 
+    setIsUpdatingProject(true);
     setIsRetrying(true);
     const result = await enhancedApiCall(
       () => projectsAPI.update(editingProject.id, {
@@ -577,6 +591,7 @@ export function Projects() {
       }
     );
     setIsRetrying(false);
+    setIsUpdatingProject(false);
 
     if (result.data) {
       const updatedProjects = projects.map(p =>
@@ -788,7 +803,8 @@ export function Projects() {
 
   // Advanced features handlers
   const handleStatusChange = async () => {
-    if (!statusProject) return;
+    if (!statusProject || isChangingStatus) return;
+    if (newStatus === statusProject.status) return;
 
     if (!isOnline) {
       toast({
@@ -799,6 +815,7 @@ export function Projects() {
       return;
     }
 
+    setIsChangingStatus(true);
     setIsRetrying(true);
     const result = await enhancedApiCall(
       () => projectsAPI.update(statusProject.id, { status: newStatus }),
@@ -811,6 +828,7 @@ export function Projects() {
       }
     );
     setIsRetrying(false);
+    setIsChangingStatus(false);
 
     if (result.data) {
       const updatedProject = { ...statusProject, ...result.data, status: newStatus };
@@ -852,7 +870,7 @@ export function Projects() {
   };
 
   const handleCloneProject = async () => {
-    if (!cloneProject || !cloneName.trim()) return;
+    if (!cloneProject || !cloneName.trim() || isCloningProject) return;
 
     if (!isOnline) {
       toast({
@@ -863,6 +881,7 @@ export function Projects() {
       return;
     }
 
+    setIsCloningProject(true);
     setIsRetrying(true);
     const result = await enhancedApiCall(
       () => projectsAPI.clone(cloneProject.id, {
@@ -870,14 +889,13 @@ export function Projects() {
         description: sanitizeInput(cloneDescription),
       }),
       {
-        maxRetries: 3,
+        // Non-idempotent POST (see handleCreateProject): never auto-retry.
+        maxRetries: 0,
         retryDelay: 1000,
-        onRetry: (attempt) => {
-          setRetryCount(attempt);
-        },
       }
     );
     setIsRetrying(false);
+    setIsCloningProject(false);
 
     if (result.data) {
       // Refresh from the server so the clone's test suite/case counts are accurate.
@@ -895,6 +913,10 @@ export function Projects() {
         title: t('success'),
         description: t('projectClonedSuccessfully', { name: cloneName }),
       });
+      revealNewestProject();
+      if (result.data.status === 'archived') {
+        setShowArchivedProjects(true);
+      }
 
       setIsCloneDialogOpen(false);
       setCloneProject(null);
@@ -1076,6 +1098,7 @@ export function Projects() {
       if (refreshResult.data) {
         setProjects(refreshResult.data);
         setStoreProjects(refreshResult.data);
+        revealNewestProject();
         if (projects.length === 0 && refreshResult.data.length > 0) {
           setSelectedProject(refreshResult.data[0]);
         }
@@ -2196,9 +2219,9 @@ export function Projects() {
             <Button
               type="submit"
               onClick={handleUpdateProject}
-              disabled={!editName.trim()}
+              disabled={!editName.trim() || isUpdatingProject}
             >
-              {t('updateProject')}
+              {isUpdatingProject ? t('updating') : t('updateProject')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2248,9 +2271,9 @@ export function Projects() {
             <Button
               type="submit"
               onClick={handleStatusChange}
-              disabled={!newStatus}
+              disabled={!newStatus || newStatus === statusProject?.status || isChangingStatus}
             >
-              {t('changeStatus')}
+              {isChangingStatus ? t('saving') : t('changeStatus')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2306,9 +2329,9 @@ export function Projects() {
             <Button
               type="submit"
               onClick={handleCloneProject}
-              disabled={!cloneName.trim()}
+              disabled={!cloneName.trim() || isCloningProject}
             >
-              {t('cloneProject')}
+              {isCloningProject ? t('saving') : t('cloneProject')}
             </Button>
           </DialogFooter>
         </DialogContent>
