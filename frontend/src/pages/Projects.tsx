@@ -179,6 +179,19 @@ export function Projects() {
     userRole === USER_ROLES.MANAGER ||
     Boolean(permissions?.projects?.[projectId]?.includes('manage_projects'));
 
+  // Clone is gated on the *global* manage_projects permission server-side
+  // (no project_id), unlike edit/delete which are per-project. Mirror that
+  // exactly so owners who can edit a project are not shown a Clone button
+  // that can only 403.
+  const canCloneProject = isAdminUser(user) || userRole === USER_ROLES.MANAGER;
+
+  // Bulk actions act only on projects the user can actually manage;
+  // offering them for the whole selection guaranteed 403 storms for viewers
+  // and hid bulk delete from project owners who may delete singly.
+  const manageableSelectedIds = Array.from(selectedProjects).filter((projectId) =>
+    canManageProjectById(projectId),
+  );
+
   const fetchArchivedProjects = useCallback(async () => {
     setIsArchivedLoading(true);
     setArchivedError(null);
@@ -669,12 +682,12 @@ export function Projects() {
   };
 
   // Type-to-confirm token, digit-localized but tolerant of Latin digits in the input.
-  const bulkDeleteExpected = `DELETE ${n(selectedProjects.size)}`;
+  const bulkDeleteExpected = `DELETE ${n(manageableSelectedIds.length)}`;
   const isBulkDeleteConfirmed = () =>
     toLatinDigits(bulkConfirmationText.trim()) === toLatinDigits(bulkDeleteExpected);
 
   const handleBulkDelete = async () => {
-    if (selectedProjects.size === 0 || isBulkDeleting) return;
+    if (manageableSelectedIds.length === 0 || isBulkDeleting) return;
 
     if (!isOnline) {
       toast({
@@ -696,7 +709,7 @@ export function Projects() {
 
     setIsBulkDeleting(true);
     setIsRetrying(true);
-    const selectedIds = Array.from(selectedProjects);
+    const selectedIds = [...manageableSelectedIds];
     const deleteMethods = selectedIds.map(id => () => projectsAPI.delete(id));
     const bulkResult = await enhancedBulkApiCall(deleteMethods, {
       maxRetries: 3,
@@ -749,7 +762,7 @@ export function Projects() {
   };
 
   const handleBulkArchive = async () => {
-    if (selectedProjects.size === 0 || isBulkArchiving) return;
+    if (manageableSelectedIds.length === 0 || isBulkArchiving) return;
 
     if (!isOnline) {
       toast({
@@ -762,7 +775,7 @@ export function Projects() {
 
     setIsBulkArchiving(true);
     setIsRetrying(true);
-    const selectedIds = Array.from(selectedProjects);
+    const selectedIds = [...manageableSelectedIds];
     const archiveMethods = selectedIds.map(id => () =>
       projectsAPI.update(id, { status: 'archived' })
     );
@@ -1213,7 +1226,7 @@ export function Projects() {
   const paginatedArchivedProjects = archivedProjects.slice((safeArchivedPage - 1) * PAGE_SIZE, safeArchivedPage * PAGE_SIZE);
 
   const selectedProjectNames = [...projects, ...archivedProjects]
-    .filter((project) => selectedProjects.has(project.id))
+    .filter((project) => manageableSelectedIds.includes(project.id))
     .map((project) => project.name);
 
   const totalPages = Math.max(1, Math.ceil(filteredProjects.length / PAGE_SIZE));
@@ -1491,7 +1504,7 @@ export function Projects() {
                   {n(selectedProjects.size)} {t('selectedOf')} {n(filteredProjects.length)}
                 </span>
               </div>
-              {selectedProjects.size > 0 && (
+              {manageableSelectedIds.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     variant="outline"
@@ -1500,9 +1513,8 @@ export function Projects() {
                     disabled={isBackendDown}
                   >
                     <Archive className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
-                    {t('archive')} ({n(selectedProjects.size)})
+                    {t('archive')} ({n(manageableSelectedIds.length)})
                   </Button>
-                  {(isAdminUser(user) || userRole === USER_ROLES.MANAGER) && (
                   <Button
                     variant="destructive"
                     size="sm"
@@ -1510,9 +1522,8 @@ export function Projects() {
                     disabled={isBackendDown}
                   >
                     <Trash2 className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
-                    {t('delete')} ({n(selectedProjects.size)})
+                    {t('delete')} ({n(manageableSelectedIds.length)})
                   </Button>
-                  )}
                 </div>
               )}
             </div>
@@ -1736,6 +1747,7 @@ export function Projects() {
                     {t('created')}: {formatServerDate(project.created_at, language)}
                   </span>
                   <div className="flex shrink-0 items-center gap-1">
+                    {canManageProjectById(project.id) && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -1750,6 +1762,8 @@ export function Projects() {
                     >
                       <Settings className="h-3.5 w-3.5" />
                     </Button>
+                    )}
+                    {canManageProjectById(project.id) && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -1762,11 +1776,13 @@ export function Projects() {
                     >
                       <Edit className="h-3.5 w-3.5" />
                     </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={(e) => {
                         e.stopPropagation();
+                        setSelectedProject(project);
                         navigate(`/projects/${project.id}/members`);
                       }}
                       title={t('manageMembers')}
@@ -1774,6 +1790,7 @@ export function Projects() {
                     >
                       <Users className="h-3.5 w-3.5" />
                     </Button>
+                    {canCloneProject && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -1789,6 +1806,7 @@ export function Projects() {
                     >
                       <Copy className="h-3.5 w-3.5" />
                     </Button>
+                    )}
                     {canManageProjectById(project.id) && (
                     <Button
                       variant="outline"
@@ -2051,6 +2069,7 @@ export function Projects() {
                           </div>
                         </div>
                         <div className="flex justify-end gap-1 border-t border-border pt-3">
+                          {canManageProjectById(project.id) && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -2064,6 +2083,8 @@ export function Projects() {
                           >
                             <Settings className="h-3.5 w-3.5" />
                           </Button>
+                          )}
+                          {canManageProjectById(project.id) && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -2073,6 +2094,35 @@ export function Projects() {
                           >
                             <Edit className="h-3.5 w-3.5" />
                           </Button>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setSelectedProject(project);
+                              navigate(`/projects/${project.id}/members`);
+                            }}
+                            title={t('manageMembers')}
+                            className="h-8 w-8 rounded-lg p-0"
+                          >
+                            <Users className="h-3.5 w-3.5" />
+                          </Button>
+                          {canCloneProject && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setCloneProject(project);
+                              setCloneName(t('nameCopySuffix', { name: project.name }));
+                              setCloneDescription(project.description || '');
+                              setIsCloneDialogOpen(true);
+                            }}
+                            title={t('cloneProject')}
+                            className="h-8 w-8 rounded-lg p-0"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </Button>
+                          )}
                           {canManageProjectById(project.id) && (
                           <Button
                             variant="outline"
@@ -2401,12 +2451,12 @@ export function Projects() {
               {t('bulkDeleteProjects')}
             </AlertDialogTitle>
             <AlertDialogDescription className="sr-only">
-              {t('bulkDeleteWarning', { count: selectedProjects.size })}
+              {t('bulkDeleteWarning', { count: manageableSelectedIds.length })}
             </AlertDialogDescription>
             <div className="space-y-4">
               <div className="text-sm">
                 <p className="font-semibold text-gray-900 dark:text-gray-100 mb-2">
-                  {t('bulkDeleteWarning', { count: selectedProjects.size })}
+                  {t('bulkDeleteWarning', { count: manageableSelectedIds.length })}
                 </p>
                 <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md p-3 mb-3">
                   <p className="font-semibold text-red-800 dark:text-red-200 mb-2">
@@ -2467,7 +2517,7 @@ export function Projects() {
               onClick={handleBulkDelete}
               disabled={!isBulkDeleteConfirmed() || isBulkDeleting}
             >
-              {isBulkDeleting ? t('deleting') : t('deleteCountProjects', { count: selectedProjects.size })}
+              {isBulkDeleting ? t('deleting') : t('deleteCountProjects', { count: manageableSelectedIds.length })}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -2485,12 +2535,12 @@ export function Projects() {
               {t('bulkArchiveProjects')}
             </AlertDialogTitle>
             <AlertDialogDescription className="sr-only">
-              {t('bulkArchiveWarning', { count: selectedProjects.size })}
+              {t('bulkArchiveWarning', { count: manageableSelectedIds.length })}
             </AlertDialogDescription>
             <div className="space-y-4">
               <div className="text-sm">
                 <p className="font-semibold text-gray-900 dark:text-gray-100 mb-2">
-                  {t('bulkArchiveWarning', { count: selectedProjects.size })}
+                  {t('bulkArchiveWarning', { count: manageableSelectedIds.length })}
                 </p>
                 <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md p-3 mb-3">
                   <p className="font-semibold text-yellow-800 dark:text-yellow-200 mb-2">
@@ -2525,7 +2575,7 @@ export function Projects() {
               disabled={isBulkArchiving}
               className="bg-yellow-600 hover:bg-yellow-700 focus:ring-yellow-600"
             >
-              {isBulkArchiving ? t('archiving') : t('archiveCountProjects', { count: selectedProjects.size })}
+              {isBulkArchiving ? t('archiving') : t('archiveCountProjects', { count: manageableSelectedIds.length })}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
