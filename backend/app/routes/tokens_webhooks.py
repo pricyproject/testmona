@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import Depends, HTTPException, Path, Query
+from fastapi import Depends, HTTPException, Path, Query, Request
 from sqlalchemy.orm import Session
 
 from .. import models, rbac, schemas
@@ -20,6 +20,26 @@ logger = logging.getLogger(__name__)
 
 def register_tokens_and_webhooks_routes(app) -> None:
     # ----------------------------- API tokens -----------------------------
+
+    def _require_password_session(request: Request) -> None:
+        """Reject API-token credentials from token management.
+
+        API tokens authenticate as the owning user, so without this guard a
+        leaked token could mint fresh (never-expiring) tokens — surviving
+        revocation of the leaked token itself — or revoke the owner's other
+        tokens. Managing tokens requires the interactive password session.
+        """
+        credential = ""
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            credential = authorization[7:].strip()
+        if not credential:
+            credential = request.cookies.get("access_token", "")
+        if api_token_service.looks_like_api_token(credential):
+            raise HTTPException(
+                status_code=403,
+                detail="API tokens cannot manage API tokens; use a signed-in session",
+            )
 
     @app.get("/api-tokens", response_model=List[schemas.ApiTokenView])
     def list_api_tokens(
@@ -37,9 +57,11 @@ def register_tokens_and_webhooks_routes(app) -> None:
     @app.post("/api-tokens", response_model=schemas.ApiTokenCreated, status_code=201)
     def create_api_token(
         payload: schemas.ApiTokenCreate,
+        request: Request,
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
+        _require_password_session(request)
         name = payload.name.strip()
         if not name:
             raise HTTPException(status_code=400, detail="Token name is required")
@@ -79,10 +101,12 @@ def register_tokens_and_webhooks_routes(app) -> None:
 
     @app.delete("/api-tokens/{token_id}", status_code=204)
     def revoke_api_token(
+        request: Request,
         token_id: int = Path(..., ge=1),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
+        _require_password_session(request)
         token = db.query(models.ApiToken).filter(models.ApiToken.id == token_id).first()
         if token is None or token.user_id != current_user.id:
             raise HTTPException(status_code=404, detail="Token not found")

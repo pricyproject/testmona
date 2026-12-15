@@ -107,6 +107,21 @@ def test_api_token_create_validation(client):
     assert past.status_code == 400, past.text
 
 
+def test_api_token_credential_cannot_manage_tokens(client):
+    created = client.post("/api-tokens", json={"name": "Leakable CI token"})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    headers = {"Authorization": f"Bearer {body['token']}"}
+
+    # A leaked token must not be able to mint persistent replacements or
+    # revoke the owner's other tokens; only a password session may manage.
+    mint = client.post("/api-tokens", json={"name": "Persistence"}, headers=headers)
+    assert mint.status_code == 403, mint.text
+    revoke = client.delete(f"/api-tokens/{body['id']}", headers=headers)
+    assert revoke.status_code == 403, revoke.text
+    assert client.delete(f"/api-tokens/{body['id']}").status_code == 204
+
+
 def test_notifications_datasets_shared_steps_versioning_and_analytics_routes(client):
     notification = client.post("/notifications/", json={
         "user_id": client.get("/users/me").json()["id"],
