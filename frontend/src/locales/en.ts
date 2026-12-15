@@ -1230,6 +1230,7 @@ export const en = {
   exportProjectsAccessDenied: 'Only admin, manager, and tester roles can export projects',
   failedToImportProjects: 'Failed to import projects. Please try again.',
   importTemplateDownloaded: 'Import template downloaded as {format}.',
+  downloadTemplate: 'Download template',
   failedToDownloadTemplate: 'Failed to download template. Please try again.',
   totalSuites: 'Total suites',
   totalCases: 'Total cases',

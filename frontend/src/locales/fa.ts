@@ -1465,6 +1465,7 @@ export const fa = {
     exportProjectsAccessDenied: 'فقط نقش‌های مدیر، مدیرکل و آزمونگر می‌توانند از پروژه‌ها خروجی بگیرند',
     failedToImportProjects: 'ورود پروژه‌ها ناموفق بود. لطفاً دوباره تلاش کنید.',
     importTemplateDownloaded: 'قالب ورود به قالب {format} دانلود شد.',
+    downloadTemplate: 'دانلود قالب',
     failedToDownloadTemplate: 'دانلود قالب ناموفق بود. لطفاً دوباره تلاش کنید.',
     totalSuites: 'کل مجموعه‌ها',
     totalCases: 'کل موارد',

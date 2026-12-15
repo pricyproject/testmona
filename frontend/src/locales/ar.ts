@@ -1434,6 +1434,7 @@ export const ar = {
     exportProjectsAccessDenied: 'فقط أدوار المسؤول والمدير والمختبِر يمكنهم تصدير المشاريع',
     failedToImportProjects: 'فشل استيراد المشاريع. الرجاء المحاولة مرة أخرى.',
     importTemplateDownloaded: 'تم تنزيل قالب الاستيراد بتنسيق {format}.',
+    downloadTemplate: 'تنزيل القالب',
     failedToDownloadTemplate: 'فشل تنزيل القالب. الرجاء المحاولة مرة أخرى.',
     totalSuites: 'إجمالي المجموعات',
     totalCases: 'إجمالي الحالات',

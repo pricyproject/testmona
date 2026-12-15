@@ -95,6 +95,7 @@ export function Projects() {
   const [isCreating, setIsCreating] = useState(false);
   const projectNameInputRef = useRef<HTMLInputElement>(null);
   const archivedProbeDoneRef = useRef(false);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
   const createProjectTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [archivedProjects, setArchivedProjects] = useState<Project[]>([]);
@@ -1016,8 +1017,9 @@ export function Projects() {
       validationErrors.push(t('fileTooLargeDesc', { size: n(file.size / 1024 / 1024, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }));
     }
 
-    // Validate file type
-    if (!file.name.endsWith('.json') && !file.name.endsWith('.csv')) {
+    // Validate file type (case-insensitive: DATA.JSON is a valid pick)
+    const lowerFileName = file.name.toLowerCase();
+    if (!lowerFileName.endsWith('.json') && !lowerFileName.endsWith('.csv')) {
       validationErrors.push(t('invalidFileTypeDesc'));
     }
 
@@ -1038,6 +1040,9 @@ export function Projects() {
         variant: "destructive",
       });
       setImportFile(null);
+      // Reset the uncontrolled input too, otherwise it still displays the
+      // rejected file and re-selecting it fires no onChange.
+      e.target.value = '';
       return;
     }
 
@@ -1067,7 +1072,7 @@ export function Projects() {
         setShowImportPreview(true);
       } else {
         toast({
-          title: t('success'),
+          title: t('validationCompletedWithIssues'),
           description: t('importValidationCompleted', { valid: result.valid_rows, invalid: result.invalid_rows }),
           variant: result.invalid_rows > 0 ? "destructive" : "default",
         });
@@ -2726,6 +2731,7 @@ export function Projects() {
             <div className="space-y-2">
               <Label htmlFor="import-file">{t('selectFile')}</Label>
               <Input
+                ref={importFileInputRef}
                 id="import-file"
                 type="file"
                 accept=".json,.csv"
@@ -2735,6 +2741,16 @@ export function Projects() {
               <p className="text-xs text-muted-foreground dark:text-gray-400">
                 {t('supportedFormats')}
               </p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => handleDownloadTemplate('json')}>
+                  <FileDown className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
+                  {t('downloadTemplate')} (JSON)
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => handleDownloadTemplate('csv')}>
+                  <FileDown className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
+                  {t('downloadTemplate')} (CSV)
+                </Button>
+              </div>
             </div>
 
             {importFile && (
@@ -2753,7 +2769,9 @@ export function Projects() {
                     onClick={() => {
                       setImportFile(null);
                       setValidationResult(null);
+                      if (importFileInputRef.current) importFileInputRef.current.value = '';
                     }}
+                    aria-label={t('clearSearch')}
                   >
                     <X className="h-4 w-4" />
                   </Button>
