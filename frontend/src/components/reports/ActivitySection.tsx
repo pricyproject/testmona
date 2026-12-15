@@ -125,6 +125,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
     // only the last 30 (contradicting the range-scoped KPIs). The x-axis thins
     // its own ticks to stay readable.
     const points = source.map((day) => ({
+      date: day.date,
       label: formatDate(day.date, { month: 'short', day: 'numeric', timeZone: 'UTC' }),
       added: Number(day.added || 0),
       modified: Number(day.modified || 0),
@@ -537,10 +538,14 @@ function ActionGlyph({ action }: { action: string }) {
 }
 
 function ActivityTooltip({ active, payload, label }: any) {
+  const { language } = useTranslation();
+  const { formatDate } = useDateFormat();
   if (!active || !payload?.length) return null;
+  const pointDate = payload[0]?.payload?.date;
+  const heading = pointDate ? formatDate(pointDate, { dateStyle: 'medium', timeZone: 'UTC' }) : label;
   return (
     <div className="min-w-[9rem] rounded-lg border border-gray-200 bg-white/95 px-3 py-2 text-xs shadow-lg dark:border-gray-700 dark:bg-gray-900/95">
-      {label && <p className="mb-1 font-semibold text-gray-700 dark:text-gray-200">{label}</p>}
+      {heading && <p className="mb-1 font-semibold text-gray-700 dark:text-gray-200">{heading}</p>}
       <div className="space-y-1">
         {payload.map((row: any) => (
           <div key={row.dataKey} className="flex items-center justify-between gap-4">
@@ -548,7 +553,7 @@ function ActivityTooltip({ active, payload, label }: any) {
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: row.color || row.fill }} />
               {row.name}
             </span>
-            <span className="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{row.value}</span>
+            <span className="font-semibold tabular-nums text-gray-800 dark:text-gray-100">{formatNumber(Number(row.value ?? 0), language, { maximumFractionDigits: 0 })}</span>
           </div>
         ))}
       </div>

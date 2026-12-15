@@ -13,6 +13,7 @@ import {
 import { ReportsData } from '@/hooks/useReportsData';
 import { normalizeStatus, getStatusIcon } from '@/components/reports/reportsUtils';
 import { buildListUrl } from '@/lib/urlState';
+import { formatNumber } from '@/utils/datetime';
 
 interface TraceabilityCaseLink {
   id: number;
@@ -30,7 +31,8 @@ function caseExecutionPath(projectId: number | null, testCase: TraceabilityCaseL
 }
 
 export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
-  const { t, isRTL } = useTranslation();
+  const { t, isRTL, language } = useTranslation();
+  const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 0 });
   const { formatDate } = useDateFormat();
   const {
     traceabilityData, traceabilityFilters, setTraceabilityFilters, traceabilityPage,
@@ -104,7 +106,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_totalRequirements')}</p>
-                <p className="text-2xl font-bold mt-1">{traceabilityData?.total_requirements || 0}</p>
+                <p className="text-2xl font-bold mt-1">{fmtNum(traceabilityData?.total_requirements || 0)}</p>
               </div>
               <FileCheck className="h-8 w-8 text-blue-600" />
             </div>
@@ -116,7 +118,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_coveredLabel')}</p>
-                <p className="text-2xl font-bold mt-1 text-green-600">{traceabilityData?.covered_requirements || 0}</p>
+                <p className="text-2xl font-bold mt-1 text-green-600">{fmtNum(traceabilityData?.covered_requirements || 0)}</p>
               </div>
               <CheckCircle className="h-8 w-8 text-green-600" />
             </div>
@@ -128,7 +130,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_uncoveredLabel')}</p>
-                <p className="text-2xl font-bold mt-1 text-red-600">{traceabilityData?.uncovered_requirements || 0}</p>
+                <p className="text-2xl font-bold mt-1 text-red-600">{fmtNum(traceabilityData?.uncovered_requirements || 0)}</p>
               </div>
               <AlertCircle className="h-8 w-8 text-red-600" />
             </div>
@@ -141,9 +143,9 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_coveragePercentLabel')}</p>
                 <p className="text-2xl font-bold mt-1">
-                  {traceabilityData?.total_requirements
+                  {fmtNum(traceabilityData?.total_requirements
                     ? Math.round((traceabilityData.covered_requirements / traceabilityData.total_requirements) * 100)
-                    : 0}%
+                    : 0)}%
                 </p>
               </div>
               <TrendingUp className="h-8 w-8 text-blue-600" />
@@ -157,7 +159,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_blockedTests')}</p>
                 <p className="text-2xl font-bold mt-1 text-yellow-600">
-                  {traceabilityData?.blocked_test_cases || 0}
+                  {fmtNum(traceabilityData?.blocked_test_cases || 0)}
                 </p>
               </div>
               <AlertCircle className="h-8 w-8 text-yellow-600" />
@@ -171,7 +173,7 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_openDefectsLabel')}</p>
                 <p className="text-2xl font-bold mt-1 text-red-600">
-                  {traceabilityData?.open_defects_count || 0}
+                  {fmtNum(traceabilityData?.open_defects_count || 0)}
                 </p>
               </div>
               <Bug className="h-8 w-8 text-red-600" />
@@ -184,14 +186,14 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
       <div className="bg-white dark:bg-gray-900 p-4 rounded-lg shadow-xs border dark:border-gray-700">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-4 relative">
-            <Search className={`absolute top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400 ${isRTL ? 'right-3' : 'left-3'}`} />
+            <Search className="absolute start-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
             <Input
               type="search"
               aria-label={t('searchRequirementsOrTestCases')}
               placeholder={t('searchRequirementsOrTestCases')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className={isRTL ? 'pr-10' : 'pl-10'}
+              className="ps-10"
             />
           </div>
           <div className="md:col-span-3">
@@ -255,8 +257,8 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
           <div className="mt-3 flex flex-wrap items-center justify-end gap-2 text-xs text-gray-500">
             {!isLoading && !searchPending && traceabilityData && <span className="me-auto" aria-live="polite">
               {t('reports_showingMatched', {
-                matched: traceabilityData.matched_requirements,
-                total: traceabilityData.total_requirements,
+                matched: fmtNum(traceabilityData.matched_requirements),
+                total: fmtNum(traceabilityData.total_requirements),
               })}
             </span>}
             <button
@@ -328,27 +330,27 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
                   <div className="grid grid-cols-3 gap-3 text-sm md:flex md:items-center md:gap-4">
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatTestCases')}</div>
-                      <div className="font-bold">{item.total_test_cases || 0}</div>
+                      <div className="font-bold">{fmtNum(item.total_test_cases || 0)}</div>
                     </div>
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatPassed')}</div>
-                      <div className="font-bold text-green-600">{item.passed_count || 0}</div>
+                      <div className="font-bold text-green-600">{fmtNum(item.passed_count || 0)}</div>
                     </div>
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatFailed')}</div>
-                      <div className="font-bold text-red-600">{item.failed_count || 0}</div>
+                      <div className="font-bold text-red-600">{fmtNum(item.failed_count || 0)}</div>
                     </div>
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatBlocked')}</div>
-                      <div className="font-bold text-yellow-600">{item.blocked_count ?? 0}</div>
+                      <div className="font-bold text-yellow-600">{fmtNum(item.blocked_count ?? 0)}</div>
                     </div>
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_statusSkipped')}</div>
-                      <div className="font-bold">{item.skipped_count ?? 0}</div>
+                      <div className="font-bold">{fmtNum(item.skipped_count ?? 0)}</div>
                     </div>
                     <div className="text-center">
                       <div className="text-xs text-gray-500 dark:text-gray-400">{t('reports_reqStatNotStarted')}</div>
-                      <div className="font-bold text-gray-600">{item.not_started_count ?? 0}</div>
+                      <div className="font-bold text-gray-600">{fmtNum(item.not_started_count ?? 0)}</div>
                     </div>
                   </div>
                 </div>
@@ -519,10 +521,10 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
               <span className="text-gray-600 dark:text-gray-400">
                 {t('reports_paginationShowing')}{' '}
                 <strong>
-                  {traceabilityPage * TRACEABILITY_PAGE_SIZE + 1}–
-                  {Math.min((traceabilityPage + 1) * TRACEABILITY_PAGE_SIZE, traceabilityData.matched_requirements)}
+                  {fmtNum(traceabilityPage * TRACEABILITY_PAGE_SIZE + 1)}–
+                  {fmtNum(Math.min((traceabilityPage + 1) * TRACEABILITY_PAGE_SIZE, traceabilityData.matched_requirements))}
                 </strong>{' '}
-                {t('reports_paginationOf')} <strong>{traceabilityData.matched_requirements}</strong>
+                {t('reports_paginationOf')} <strong>{fmtNum(traceabilityData.matched_requirements)}</strong>
               </span>
               <div className="flex gap-2">
                 <Button
