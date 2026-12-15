@@ -1683,9 +1683,12 @@ def register_analytics_dashboard_routes(app):
         current_user: schemas.User = Depends(get_current_active_user)
     ):
         report = get_shareable_report(db, report_id)
-        _validate_report_not_expired(report)
+        if not report:
+            raise HTTPException(status_code=404, detail="Shareable report not found")
+        # Permission first, so unauthorized users cannot probe existence/expiry.
         if not rbac.has_permission(current_user, "read", report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _validate_report_not_expired(report)
         return _shareable_report_payload(db, report, include_token=_may_receive_share_token(current_user, report))
 
     @app.get(
@@ -1700,9 +1703,11 @@ def register_analytics_dashboard_routes(app):
         current_user: schemas.User = Depends(get_current_active_user)
     ):
         report = get_shareable_report(db, report_id)
-        _validate_report_not_expired(report)
+        if not report:
+            raise HTTPException(status_code=404, detail="Shareable report not found")
         if not rbac.has_permission(current_user, "read", report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _validate_report_not_expired(report)
 
         export_formats = (report.report_content or {}).get("export_formats")
         if export_formats and format not in export_formats:
@@ -1754,15 +1759,60 @@ def register_analytics_dashboard_routes(app):
         allowed_fields = {"title", "access_level", "shared_with", "expires_at", "is_active"}
         report_data = {key: value for key, value in report.items() if key in allowed_fields}
         if "title" in report_data:
-            title = str(report_data["title"]).strip()
+            title = str(report_data["title"] or "").strip()
             if not title:
                 raise HTTPException(status_code=400, detail="Report title is required")
+            if len(title) > 200:
+                raise HTTPException(status_code=400, detail="Report title cannot exceed 200 characters")
             report_data["title"] = title
+            now = datetime.now()
+            duplicate = db.query(models.ShareableReport.id).filter(
+                models.ShareableReport.project_id == db_report.project_id,
+                models.ShareableReport.id != report_id,
+                models.ShareableReport.is_active == True,
+                func.lower(models.ShareableReport.title) == func.lower(title),
+                or_(models.ShareableReport.expires_at.is_(None), models.ShareableReport.expires_at > now),
+            ).first()
+            if duplicate:
+                raise HTTPException(status_code=409, detail="An active shareable report with this title already exists")
         if "access_level" in report_data:
-            level = str(report_data["access_level"]).strip().lower()
+            level = str(report_data["access_level"] or "").strip().lower()
             if level not in {"public", "restricted", "read-only"}:
                 raise HTTPException(status_code=400, detail="Invalid access level")
             report_data["access_level"] = level
+        if "shared_with" in report_data:
+            raw_recipients = report_data["shared_with"] or []
+            if not isinstance(raw_recipients, list):
+                raise HTTPException(status_code=400, detail="shared_with must be a list")
+            recipients = []
+            for item in raw_recipients:
+                if isinstance(item, int) and not isinstance(item, bool):
+                    if item <= 0:
+                        raise HTTPException(status_code=400, detail="Recipient user IDs must be positive")
+                    recipients.append(item)
+                    continue
+                value = str(item).strip()
+                if not value or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", value):
+                    raise HTTPException(status_code=400, detail=f"Invalid recipient email: {value}")
+                recipients.append(value.lower())
+            report_data["shared_with"] = list(dict.fromkeys(recipients))
+        effective_level = _normalized_access_level(report_data.get("access_level") or db_report.access_level)
+        effective_recipients = report_data.get("shared_with", db_report.shared_with or [])
+        if effective_level == "restricted" and not effective_recipients:
+            raise HTTPException(status_code=400, detail="Restricted reports require at least one recipient")
+        if "expires_at" in report_data and report_data["expires_at"] is not None:
+            expires_at = report_data["expires_at"]
+            if isinstance(expires_at, str):
+                try:
+                    expires_at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+                except ValueError:
+                    raise HTTPException(status_code=400, detail="expires_at must be a valid ISO 8601 datetime")
+                report_data["expires_at"] = expires_at
+            if not isinstance(expires_at, datetime):
+                raise HTTPException(status_code=400, detail="expires_at must be a valid ISO 8601 datetime")
+            now = datetime.now(expires_at.tzinfo)
+            if expires_at <= now:
+                raise HTTPException(status_code=400, detail="expires_at must be in the future")
         db_report = update_shareable_report(db, report_id=report_id, report_data=report_data)
         
         # Create audit trail
@@ -1792,9 +1842,11 @@ def register_analytics_dashboard_routes(app):
         current_user: schemas.User = Depends(get_current_active_user)
     ):
         db_report = get_shareable_report(db, report_id)
-        _validate_report_not_expired(db_report)
+        if not db_report:
+            raise HTTPException(status_code=404, detail="Shareable report not found")
         if not rbac.has_permission(current_user, "write", db_report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _validate_report_not_expired(db_report)
         existing_content = db_report.report_content or {}
         period = existing_content.get("period") or {}
         report_content = _build_shareable_report_content(
