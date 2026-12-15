@@ -1,10 +1,10 @@
 """Advanced Search — run TQL queries across entities (defects, requirements,
-test cases) within a project and get back a uniform results envelope.
+test cases, test plans, test executions, docs) within a project and get back
+a uniform results envelope.
 
-This is the cross-entity home for TQL. The defects list endpoint also accepts a
-raw ``?tql=`` for API callers, but the full UI (catalog, pagination, export,
-share) lives here. See :mod:`app.services.tql` for the language, registries, and
-entity dispatch.
+This is the cross-entity home for TQL: catalog, pagination, export, and
+saved searches live here. See :mod:`app.services.tql` for the language,
+registries, and entity dispatch.
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ def register_advanced_search_routes(app) -> None:
              dependencies=[Depends(require_project_feature("advanced_search"))])
     def run_advanced_search(
         project_id: int,
-        entity: str = Query(..., description="Entity to search: defects | requirements | test_cases"),
+        entity: str = Query(..., description="Entity to search: defects | requirements | test_cases | test_plans | test_executions | docs"),
         tql: Optional[str] = Query(
             None,
             max_length=2000,
