@@ -80,17 +80,22 @@ def _assert_definition_unique(
     slug: Optional[str],
     exclude_id: Optional[int] = None,
 ) -> None:
-    """Reject a duplicate field name or slug inside the same project."""
+    """Reject a duplicate field name or slug inside the same project.
+
+    Comparisons run in SQL (func.lower on trimmed values is approximated by
+    lower() alone; names/slugs are stored trimmed by the schema validators),
+    so a write does not load every definition in the project.
+    """
+    from sqlalchemy import func as _func
+    lowered_name = (name or "").strip().lower()
+    lowered_slug = (slug or "").strip().lower()
     query = db.query(CustomFieldDefinition).filter(CustomFieldDefinition.project_id == project_id)
     if exclude_id is not None:
         query = query.filter(CustomFieldDefinition.id != exclude_id)
-    lowered_name = (name or "").strip().lower()
-    lowered_slug = (slug or "").strip().lower()
-    for other in query.all():
-        if lowered_name and other.name.strip().lower() == lowered_name:
-            raise ValueError(f"A custom field named '{name}' already exists in this project")
-        if lowered_slug and (other.slug or "").strip().lower() == lowered_slug:
-            raise ValueError(f"A custom field with slug '{slug}' already exists in this project")
+    if lowered_name and query.filter(_func.lower(CustomFieldDefinition.name) == lowered_name).first():
+        raise ValueError(f"A custom field named '{name}' already exists in this project")
+    if lowered_slug and query.filter(_func.lower(CustomFieldDefinition.slug) == lowered_slug).first():
+        raise ValueError(f"A custom field with slug '{slug}' already exists in this project")
 
 
 def create_custom_field_definition(db: Session, field: CustomFieldDefinitionCreate, user_id: Optional[int] = None):
@@ -231,7 +236,7 @@ def update_custom_field_definition(db: Session, field_id: int, field: CustomFiel
             from ..services.audit_service import get_audit_service
             from ..schemas_audit import AuditTrailCreate
             audit_service = get_audit_service(db)
-            changes = ', '.join([f"{k}={v}" for k, v in update_data.items()])
+            changes = ', '.join(sorted(update_data.keys()))
             audit_data = AuditTrailCreate(
                 user_id=user_id,
                 action="update",
@@ -398,7 +403,7 @@ def _assert_existing_values_valid(
     for value in db.query(CustomFieldValue).filter(
         CustomFieldValue.field_definition_id == field_definition.id
     ):
-        if not field_definition_applies_to(field_definition, value.entity_type):
+        if value.entity_type is not None and not field_definition_applies_to(field_definition, value.entity_type):
             continue
         if validate_custom_field_value(value.value, candidate):
             invalid += 1
@@ -814,7 +819,7 @@ def update_custom_field_value(db: Session, value_id: int, value: CustomFieldValu
         from ..services.audit_service import get_audit_service
         from ..schemas_audit import AuditTrailCreate
         audit_service = get_audit_service(db)
-        changes = ', '.join([f"{k}={v}" for k, v in value_data.items()])
+        changes = ', '.join(sorted(value_data.keys()))
         owner_summary = _format_custom_field_value_owner(db_value)
         owner_entity_type, owner_entity_id = _value_owner_audit_target(db_value)
         audit_data = AuditTrailCreate(

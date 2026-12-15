@@ -790,15 +790,20 @@ def export_test_cases(
 
     custom_field_headers: Dict[int, str] = {}
     used_headers = set(TEST_CASE_CSV_FIELDS)
+    used_headers_lower = {h.lower() for h in used_headers}
     for custom_field in project_custom_fields:
         if custom_field.id in external_key_field_ids:
             continue
         header = sanitize_csv_field(custom_field.name.strip() if custom_field.name else '') or custom_field.slug or f"custom_field_{custom_field.id}"
-        if header in used_headers:
+        # Collision checks are case-insensitive: import normalizes headers
+        # to lowercase, so a field named "Status" would otherwise produce
+        # a second status column that fails re-import.
+        if header.lower() in used_headers_lower:
             header = custom_field.slug or f"{header}_{custom_field.id}"
-        while header in used_headers:
+        while header.lower() in used_headers_lower:
             header = f"{header}_{custom_field.id}"
         used_headers.add(header)
+        used_headers_lower.add(header.lower())
         custom_field_headers[custom_field.id] = header
 
     fieldnames = TEST_CASE_CSV_FIELDS + list(custom_field_headers.values())

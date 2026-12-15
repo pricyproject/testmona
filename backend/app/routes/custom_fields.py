@@ -486,6 +486,8 @@ def register_custom_fields_routes(app):
     def read_custom_field_values(
         test_case_id: int = None,
         field_definition_id: int = None,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(1000, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -506,7 +508,21 @@ def register_custom_fields_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, project_id)
 
-        return crud.get_custom_field_values(db, test_case_id=test_case_id, field_definition_id=field_definition_id)
+        values = crud.get_custom_field_values(db, test_case_id=test_case_id, field_definition_id=field_definition_id)
+        if test_case_id is None and field_definition_id is not None:
+            # Values of soft-deleted test cases are invisible elsewhere;
+            # don't leak them through the by-definition listing either.
+            case_ids = {v.test_case_id for v in values if v.test_case_id is not None}
+            if case_ids:
+                deleted_ids = {
+                    row[0] for row in db.query(models.TestCase.id).filter(
+                        models.TestCase.id.in_(case_ids),
+                        models.TestCase.is_deleted.is_(True),
+                    ).all()
+                }
+                if deleted_ids:
+                    values = [v for v in values if v.test_case_id not in deleted_ids]
+        return values[skip : skip + limit]
 
     @app.get("/custom-field-values/{value_id}", response_model=schemas.CustomFieldValue)
     def read_custom_field_value(
