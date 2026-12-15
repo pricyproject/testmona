@@ -48,7 +48,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
   const fmtMetric = (value: unknown) => {
     const num = typeof value === 'number' ? value : Number(value ?? 0);
     return Number.isFinite(num)
-      ? formatNumber(num, language, { minimumFractionDigits: 0, maximumFractionDigits: 1 })
+      ? formatNumber(num, language, { minimumFractionDigits: 0, maximumFractionDigits: 2 })
       : String(value ?? 0);
   };
   const { formatDate, formatDateTime } = useDateFormat();
@@ -60,6 +60,11 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
     setDashboardWidgets, selectedProject, layoutLoading, layoutSaving, canWrite, handleCancelEditMode,
   } = ctx;
   const isLoading = ctx.sectionLoading('overview');
+  const releaseDeadline = dashboardAnalytics?.upcoming_items?.milestone?.target_date
+    ? formatDate(dashboardAnalytics.upcoming_items.milestone.target_date, { dateStyle: 'medium', timeZone: 'UTC' })
+    : (dashboardAnalytics?.upcoming_items?.release_deadline && dashboardAnalytics.upcoming_items.release_deadline !== 'N/A'
+        ? dashboardAnalytics.upcoming_items.release_deadline
+        : t('notAvailable'));
 
   // Series the user has switched off from the legend.
   const [hiddenSeries, setHiddenSeries] = useState<Record<string, boolean>>({});
@@ -451,6 +456,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
   return (
     <div className="space-y-6">
+      <h2 className="sr-only">{t('reportsSectionOverview')}</h2>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-4 flex-wrap">
           <Select value={timeRange} onValueChange={setTimeRange} disabled={isLoading}>
@@ -488,7 +494,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
       {isLoading && (
         <div className="flex items-center justify-center py-8">
           <Loader2 className="h-8 w-8 animate-spin text-blue-600 me-2" />
-          <span className="text-gray-600">{t('reports_loadingAnalyticsData')}</span>
+          <span className="text-gray-600 dark:text-gray-400">{t('reports_loadingAnalyticsData')}</span>
         </div>
       )}
 
@@ -516,7 +522,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
       {renderQualityTrendChart()}
 
-      {!isLoading && dashboardAnalytics && <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      {dashboardAnalytics && <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -588,9 +594,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_releaseDeadline')}</span>
-                <Badge variant={dashboardAnalytics?.upcoming_items?.milestone?.target_date || (dashboardAnalytics?.upcoming_items?.release_deadline && dashboardAnalytics.upcoming_items.release_deadline !== 'N/A') ? 'secondary' : 'outline'}>{dashboardAnalytics?.upcoming_items?.milestone?.target_date
-                  ? formatDate(dashboardAnalytics.upcoming_items.milestone.target_date, { dateStyle: 'medium', timeZone: 'UTC' })
-                  : (dashboardAnalytics?.upcoming_items?.release_deadline ?? t('notAvailable'))}</Badge>
+                <Badge variant={dashboardAnalytics?.upcoming_items?.milestone?.target_date || (dashboardAnalytics?.upcoming_items?.release_deadline && dashboardAnalytics.upcoming_items.release_deadline !== 'N/A') ? 'secondary' : 'outline'}>{releaseDeadline}</Badge>
               </div>
             </div>
           </CardContent>
@@ -626,16 +630,18 @@ function SortableWidget({ widget, label, children }: { widget: DashboardWidgetDe
 // Custom tooltip: theme-aware, locale-aware, and shows one row per *visible*
 // series with the correct unit. Recharts injects `active`/`payload`.
 function TrendTooltip({ active, payload, hidden }: any) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { formatDate } = useDateFormat();
   if (!active || !payload?.length) return null;
   const point = payload[0]?.payload || {};
+  const fmtRate = (v: unknown) => (v == null ? '—' : `${formatNumber(Number(v), language, { maximumFractionDigits: 1 })}%`);
+  const fmtCount = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 0 });
   const rows = [
-    { key: 'passRate', label: t('reports_trendPassRate'), value: point.passRate == null ? '—' : `${point.passRate}%` },
-    { key: 'failureRate', label: t('reports_trendFailureRate'), value: point.failureRate == null ? '—' : `${point.failureRate}%` },
-    { key: 'executed', label: t('reports_trendExecutedLabel'), value: point.executed ?? 0 },
-    { key: 'testCasesAdded', label: t('reports_trendAddedLabel'), value: point.testCasesAdded ?? 0 },
-    { key: 'defects', label: t('reports_trendDefectsLabel'), value: point.defects ?? 0 },
+    { key: 'passRate', label: t('reports_trendPassRate'), value: fmtRate(point.passRate) },
+    { key: 'failureRate', label: t('reports_trendFailureRate'), value: fmtRate(point.failureRate) },
+    { key: 'executed', label: t('reports_trendExecutedLabel'), value: fmtCount(point.executed) },
+    { key: 'testCasesAdded', label: t('reports_trendAddedLabel'), value: fmtCount(point.testCasesAdded) },
+    { key: 'defects', label: t('reports_trendDefectsLabel'), value: fmtCount(point.defects) },
   ].filter((row) => !hidden?.[row.key]);
 
   return (
