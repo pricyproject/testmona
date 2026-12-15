@@ -341,3 +341,27 @@ def test_tag_membership_is_exact_token_matching():
     # Empty token == IS EMPTY (blank), not dangling-comma rows.
     assert keys('tags = ""') == ["DEF-4"]
     assert keys('tags IN ("ab", "a b")') == ["DEF-1", "DEF-2"]
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_testcase_keyword_fields_cover_stored_values_and_case():
+    from app import models
+
+    db = _fresh_db()
+    db.add(models.User(id=1, username="u", email="u@x.com", hashed_password="x", full_name="U"))
+    db.add(models.Project(id=1, name="P1", owner_id=1))
+    db.add(models.TestSuite(id=1, name="S1", project_id=1))
+    db.add(models.TestCase(id=1, title="legacy", test_suite_id=1, project_id=1,
+                           status="Active", priority="HIGH", test_type="Regression"))
+    db.add(models.TestCase(id=2, title="review", test_suite_id=1, project_id=1,
+                           status="pending_review", priority="low", test_type="smoke"))
+    db.commit()
+
+    def keys(tql):
+        return sorted(r["key"] for r in execute_search(db, "test_cases", 1, tql, CTX)["results"])
+
+    assert len(keys("status = active")) == 1
+    assert len(keys("priority = high")) == 1
+    assert keys("type = regression") == keys("status = active")
+    assert len(keys("type = smoke")) == 1
+    assert len(keys("status = pending_review")) == 1

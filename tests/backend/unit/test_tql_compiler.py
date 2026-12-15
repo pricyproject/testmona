@@ -289,7 +289,10 @@ def test_requirement_registry_enum_uses_name():
 def test_testcase_registry_keyword_field_stores_lowercase():
     from app.services.tql import TESTCASE_REGISTRY
     node = nodes.Comparison("status", "eq", nodes.BarewordVal("ACTIVE"))
-    assert _sql(_compile_node(node, TESTCASE_REGISTRY, CTX)) == "test_cases.status = 'active'"
+    sql = _sql(_compile_node(node, TESTCASE_REGISTRY, CTX))
+    # Stored side is normalized too, so legacy 'Active' rows match 'active'.
+    assert "lower(trim(test_cases.status))" in sql
+    assert sql.endswith("= 'active'")
 
 
 def test_testcase_invalid_keyword_raises():

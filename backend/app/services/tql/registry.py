@@ -327,15 +327,29 @@ def _build_doc_registry() -> Dict[str, FieldSpec]:
 
 
 def _build_testcase_registry() -> Dict[str, FieldSpec]:
+    from sqlalchemy import String as SAString
+    from sqlalchemy import cast, func
+
     from ...models import TestCase
 
     # status / priority / test_type are plain String columns holding lowercase
-    # tokens, so they use keyword fields rather than enum fields.
+    # tokens, so they use keyword fields rather than enum fields. The stored
+    # side is normalized (lower/trim, cast back to String for the textual
+    # EMPTY checks) so legacy rows holding 'Active' still match `active`,
+    # mirroring the TestResult status normalization. Choices must cover every
+    # value the rest of the app can store: VALID_TEST_TYPES for type, and
+    # 'pending_review' (counted by analytics) alongside the UI statuses.
+    def keyword_column(column):
+        return cast(func.lower(func.trim(column)), SAString)
+
     return {
         "id": int_field(TestCase.project_seq),
-        "status": keyword_field(TestCase.status, ("active", "inactive", "archived", "draft")),
-        "priority": keyword_field(TestCase.priority, ("low", "medium", "high", "critical")),
-        "type": keyword_field(TestCase.test_type, ("manual", "automated", "exploratory")),
+        "status": keyword_field(keyword_column(TestCase.status),
+                                ("active", "inactive", "archived", "draft", "pending_review")),
+        "priority": keyword_field(keyword_column(TestCase.priority), ("low", "medium", "high", "critical")),
+        "type": keyword_field(keyword_column(TestCase.test_type),
+                              ("manual", "automated", "smoke", "regression", "integration",
+                               "security", "performance", "usability", "compatibility", "exploratory")),
         "creator": user_field(TestCase.created_by),
         "summary": text_field(TestCase.title),
         "title": text_field(TestCase.title),
