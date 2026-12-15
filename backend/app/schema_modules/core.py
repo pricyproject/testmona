@@ -55,11 +55,15 @@ class ProjectBase(BaseModel):
     @model_validator(mode='before')
     @classmethod
     def sanitize_html(cls, data):
-        """Sanitize HTML in string fields to prevent XSS attacks"""
+        """Sanitize HTML in string fields to prevent XSS attacks.
+
+        Unescape first so re-saving an already-stored value is idempotent
+        (plain ``html.escape`` double-escapes ``&`` to ``&amp;amp;`` on every
+        edit)."""
         if isinstance(data, dict):
             for key, value in data.items():
                 if isinstance(value, str) and key not in ['status']:
-                    data[key] = html.escape(value)
+                    data[key] = html.escape(html.unescape(value))
         return data
 
 
@@ -85,14 +89,23 @@ class ProjectUpdate(BaseModel):
             raise ValueError('Project name cannot exceed 100 characters')
         return v
 
+    @field_validator('description')
+    @classmethod
+    def validate_description(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and len(v) > 1000:
+            raise ValueError('Project description cannot exceed 1000 characters')
+        return v
+
     @model_validator(mode='before')
     @classmethod
     def sanitize_html(cls, data):
-        """Sanitize HTML in string fields to prevent XSS attacks"""
+        """Sanitize HTML in string fields to prevent XSS attacks.
+
+        Unescape first so re-saving an already-stored value is idempotent."""
         if isinstance(data, dict):
             for key, value in data.items():
                 if isinstance(value, str) and key not in ['status']:
-                    data[key] = html.escape(value)
+                    data[key] = html.escape(html.unescape(value))
         return data
 
 
@@ -102,14 +115,35 @@ class ProjectClone(BaseModel):
     description: Optional[str] = None
     owner_id: Optional[int] = None
 
+    @field_validator('name')
+    @classmethod
+    def validate_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if not v:
+            raise ValueError('Project name cannot be empty')
+        if len(v) > 100:
+            raise ValueError('Project name cannot exceed 100 characters')
+        return v
+
+    @field_validator('description')
+    @classmethod
+    def validate_description(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and len(v) > 1000:
+            raise ValueError('Project description cannot exceed 1000 characters')
+        return v
+
     @model_validator(mode='before')
     @classmethod
     def sanitize_html(cls, data):
-        """Sanitize HTML in string fields to prevent XSS attacks"""
+        """Sanitize HTML in string fields to prevent XSS attacks.
+
+        Unescape first so re-saving an already-stored value is idempotent."""
         if isinstance(data, dict):
             for key, value in data.items():
                 if isinstance(value, str):
-                    data[key] = html.escape(value)
+                    data[key] = html.escape(html.unescape(value))
         return data
 
 
