@@ -1440,7 +1440,13 @@ export function Projects() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => setIsExportDialogOpen(true)}
+                      onClick={() => {
+                        // Start from the list's active status filter instead of
+                        // silently exporting every project; the dialog's own
+                        // status select can still widen it to all/archived.
+                        setExportStatusFilter(statusFilter);
+                        setIsExportDialogOpen(true);
+                      }}
                       disabled={!isOnline || isBackendDown}
                       className="border-border bg-background/80 text-foreground hover:bg-accent hover:text-accent-foreground"
                     >
