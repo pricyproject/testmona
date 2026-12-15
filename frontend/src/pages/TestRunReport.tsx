@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { 
   ArrowLeft, Download, CheckCircle, XCircle, AlertTriangle,
-  Clock, FileText, Ban
+  Clock, FileText, Ban, RefreshCw
 } from 'lucide-react';
 import { customFieldsAPI, projectsAPI, testRunsAPI, testResultsAPI } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
@@ -68,6 +68,10 @@ function RunReportPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [auxLoadFailed, setAuxLoadFailed] = useState(false);
   const [customFieldsLoadFailed, setCustomFieldsLoadFailed] = useState(false);
+  const [resultsLoadFailed, setResultsLoadFailed] = useState(false);
+  // Captured once so the printed "generated at" stamp does not drift between
+  // re-renders while the user is printing.
+  const [generatedAt] = useState(() => new Date());
 
   useEffect(() => {
     setLoading(true);
@@ -90,13 +94,18 @@ function RunReportPage() {
         }
         let auxFailed = false;
         let customFieldsFailed = false;
+        let resultsFailed = false;
         const [resultsData, customFieldsData, projectData] = await Promise.all([
-          testResultsAPI.getAllPages(runGlobalId, undefined, { signal: controller.signal }),
+          // A results failure degrades to an honest banner + retry instead of
+          // hiding an otherwise-loaded run behind the fatal error screen.
+          testResultsAPI.getAllPages(runGlobalId, undefined, { signal: controller.signal })
+            .catch(() => { resultsFailed = true; return []; }),
           customFieldsAPI.getDefinitions(numericProjectId, 'test_case', controller.signal).catch(() => { customFieldsFailed = true; return []; }),
           projectsAPI.getById(numericProjectId).catch(() => { auxFailed = true; return null; }),
         ]);
         setAuxLoadFailed(auxFailed);
         setCustomFieldsLoadFailed(customFieldsFailed);
+        setResultsLoadFailed(resultsFailed);
         if (controller.signal.aborted) return;
         setTestRun(runData);
         setProject(projectData);
@@ -232,6 +241,20 @@ function RunReportPage() {
     return 'secondary';
   };
 
+  // Blocked and skipped share the outline variant; tint blocked amber so the
+  // two are distinguishable at a glance (print forces both to plain B/W).
+  const getStatusBadgeClassName = (status?: string): string =>
+    normalizeResultStatus(status) === 'block'
+      ? 'border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-800 dark:bg-amber-900/30 dark:text-amber-300 print:border print:border-gray-400 print:bg-white print:text-black'
+      : 'print:border print:border-gray-400 print:bg-white print:text-black';
+
+  const formatPriorityLabel = (priority?: string | null): string => {
+    const key = String(priority || '').toLowerCase();
+    return ['low', 'medium', 'high', 'critical', 'urgent'].includes(key)
+      ? t(key)
+      : (priority || t('notAvailableShort'));
+  };
+
   const statusCounts = testResults.reduce<Record<NormalizedResultStatus, number>>((acc, result) => {
     const status = normalizeResultStatus(result.status);
     acc[status] = (acc[status] || 0) + 1;
@@ -335,6 +358,17 @@ function RunReportPage() {
         executedAt: result.executed_at ?? null,
         executionTimeSeconds: result.execution_time ?? null,
         customFields: getResultCustomFieldMap(result),
+        blockerReason: result.blocker_reason ?? null,
+        logs: result.logs ?? null,
+        retestNeeded: Boolean(result.retest_needed),
+        executionState: result.execution_state ?? null,
+        defectLinks: (result.defect_links ?? []).map((link: any) => ({
+          id: link.id,
+          defectId: link.defect?.defect_id ?? link.defect_id,
+          title: link.defect?.title ?? null,
+          status: link.defect?.status ?? null,
+          linkType: link.link_type ?? null,
+        })),
         comments: result.comments ?? null,
         // Failure/stack details live here, not in comments (CI imports put a
         // generic "Imported from CI (failure)" in comments) — omitting this
@@ -347,7 +381,7 @@ function RunReportPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `test-run-${testRun.id}-report.json`;
+    a.download = `test-run-${testRun.project_seq ?? testRun.id}-report.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -361,7 +395,7 @@ function RunReportPage() {
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
-        <div className="text-gray-600">{t('loadingReport')}</div>
+        <div className="text-muted-foreground">{t('loadingReport')}</div>
       </div>
     );
   }
@@ -383,7 +417,7 @@ function RunReportPage() {
   }
 
   return (
-    <div className="space-y-4 bg-gray-50 p-6 print:bg-white print:p-0 print:text-black" dir={isRTL ? 'rtl' : 'ltr'}>
+    <div className="space-y-4 bg-slate-50 p-6 dark:bg-slate-950 print:bg-white print:p-0 print:text-black" dir={isRTL ? 'rtl' : 'ltr'}>
       {/* Header */}
       <div className="flex items-center justify-between print:hidden">
         <div className="flex items-center gap-4">
@@ -397,10 +431,14 @@ function RunReportPage() {
           </Button>
           <div>
             <h1 className="text-2xl font-bold">{t('testRunReport')}</h1>
-            <p className="text-sm text-gray-600">{testRun?.name}</p>
+            <p className="text-sm text-muted-foreground">{testRun?.name}</p>
           </div>
         </div>
         <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => setLoadAttempt((attempt) => attempt + 1)} title={t('refresh')}>
+            <RefreshCw className="h-4 w-4 me-2" />
+            {t('refresh')}
+          </Button>
           <Button variant="outline" size="sm" onClick={handleDownloadJSON}>
             <Download className="h-4 w-4 me-2" />
             {t('downloadJsonReport')}
@@ -419,8 +457,8 @@ function RunReportPage() {
             <h1 className="text-3xl font-bold mb-2">{t('testRunReport')}</h1>
             <p className="text-lg text-gray-700">{testRun?.name}</p>
           </div>
-          <div className="text-sm text-gray-600 print:min-w-56">
-            <p>{t('generatedAt')}: {formatDateTime(new Date())}</p>
+          <div className="text-sm text-muted-foreground print:min-w-56">
+            <p>{t('generatedAt')}: {formatDateTime(generatedAt)}</p>
             <p>{t('projectNameLabel')}: {project?.name || t('notAvailableShort')}</p>
             <p>{t('projectIdLabel')}: {project?.id || projectId || t('notAvailableShort')}</p>
             <p>{t('runId')}: {testRun?.id || t('notAvailableShort')}</p>
@@ -439,12 +477,18 @@ function RunReportPage() {
           {t('failedToLoadCustomFields')}
         </div>
       )}
+      {resultsLoadFailed && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 print:hidden">
+          <span>{t('failedToLoadData')}</span>
+          <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>{t('retry')}</Button>
+        </div>
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-6 gap-4 print:grid-cols-3 print:gap-2">
         <Card className="print:break-inside-avoid print:rounded print:border-gray-300 print:shadow-none">
           <CardHeader className="pb-2 print:p-3 print:pb-1">
-            <CardTitle className="text-sm font-medium text-gray-600 print:text-xs print:text-gray-700">{t('totalTests')}</CardTitle>
+            <CardTitle className="text-sm font-medium text-muted-foreground print:text-xs print:text-gray-700">{t('totalTests')}</CardTitle>
           </CardHeader>
           <CardContent className="print:p-3 print:pt-0">
             <div className="text-2xl font-bold print:text-xl">{totalTests}</div>
@@ -453,16 +497,16 @@ function RunReportPage() {
 
         <Card className="print:break-inside-avoid print:rounded print:border-gray-300 print:shadow-none">
           <CardHeader className="pb-2 print:p-3 print:pb-1">
-            <CardTitle className="text-sm font-medium text-gray-600 print:text-xs print:text-gray-700">{t('passRate')}</CardTitle>
+            <CardTitle className="text-sm font-medium text-muted-foreground print:text-xs print:text-gray-700">{t('passRate')}</CardTitle>
           </CardHeader>
           <CardContent className="print:p-3 print:pt-0">
-            <div className="text-2xl font-bold text-green-600 print:text-xl print:text-black">{passRate}%</div>
+            <div className="text-2xl font-bold text-green-600 print:text-xl print:text-black">{executedTests > 0 ? `${passRate}%` : t('notAvailableShort')}</div>
           </CardContent>
         </Card>
 
         <Card className="print:break-inside-avoid print:rounded print:border-gray-300 print:shadow-none">
           <CardHeader className="pb-2 print:p-3 print:pb-1">
-            <CardTitle className="text-sm font-medium text-gray-600 print:text-xs print:text-gray-700">{t('passed')}</CardTitle>
+            <CardTitle className="text-sm font-medium text-muted-foreground print:text-xs print:text-gray-700">{t('passed')}</CardTitle>
           </CardHeader>
           <CardContent className="print:p-3 print:pt-0">
             <div className="flex items-center gap-2">
@@ -474,7 +518,7 @@ function RunReportPage() {
 
         <Card className="print:break-inside-avoid print:rounded print:border-gray-300 print:shadow-none">
           <CardHeader className="pb-2 print:p-3 print:pb-1">
-            <CardTitle className="text-sm font-medium text-gray-600 print:text-xs print:text-gray-700">{t('failed')}</CardTitle>
+            <CardTitle className="text-sm font-medium text-muted-foreground print:text-xs print:text-gray-700">{t('failed')}</CardTitle>
           </CardHeader>
           <CardContent className="print:p-3 print:pt-0">
             <div className="flex items-center gap-2">
@@ -486,7 +530,7 @@ function RunReportPage() {
 
         <Card className="print:break-inside-avoid print:rounded print:border-gray-300 print:shadow-none">
           <CardHeader className="pb-2 print:p-3 print:pb-1">
-            <CardTitle className="text-sm font-medium text-gray-600 print:text-xs print:text-gray-700">{t('totalExecutionTime')}</CardTitle>
+            <CardTitle className="text-sm font-medium text-muted-foreground print:text-xs print:text-gray-700">{t('totalExecutionTime')}</CardTitle>
           </CardHeader>
           <CardContent className="print:p-3 print:pt-0">
             <div className="text-2xl font-bold print:text-xl">{formatDurationSeconds(totalExecutionSeconds, t)}</div>
@@ -495,7 +539,7 @@ function RunReportPage() {
 
         <Card className="print:break-inside-avoid print:rounded print:border-gray-300 print:shadow-none">
           <CardHeader className="pb-2 print:p-3 print:pb-1">
-            <CardTitle className="text-sm font-medium text-gray-600 print:text-xs print:text-gray-700">{t('averageCaseTime')}</CardTitle>
+            <CardTitle className="text-sm font-medium text-muted-foreground print:text-xs print:text-gray-700">{t('averageCaseTime')}</CardTitle>
           </CardHeader>
           <CardContent className="print:p-3 print:pt-0">
             <div className="text-2xl font-bold print:text-xl">{executedResultsCount > 0 ? formatDurationSeconds(averageExecutionSeconds, t) : t('notAvailableShort')}</div>
@@ -511,19 +555,19 @@ function RunReportPage() {
         <CardContent className="print:p-3 print:pt-0">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
             <div>
-              <p className="text-gray-600 text-xs">{t('statusLabel')}</p>
+              <p className="text-muted-foreground text-xs">{t('statusLabel')}</p>
               <Badge className="mt-1 print:border print:border-gray-400 print:bg-white print:text-black">{testRun?.status ? getRunStatusLabel(testRun.status) : t('notAvailableShort')}</Badge>
             </div>
             <div>
-              <p className="text-gray-600 text-xs">{t('created')}</p>
+              <p className="text-muted-foreground text-xs">{t('created')}</p>
               <p className="font-medium">{testRun?.created_at ? formatDateTime(testRun.created_at) : t('notAvailableShort')}</p>
             </div>
             <div>
-              <p className="text-gray-600 text-xs">{t('started')}</p>
+              <p className="text-muted-foreground text-xs">{t('started')}</p>
               <p className="font-medium">{testRun?.started_at ? formatDateTime(testRun.started_at) : t('notAvailableShort')}</p>
             </div>
             <div>
-              <p className="text-gray-600 text-xs">{t('completedLabel')}</p>
+              <p className="text-muted-foreground text-xs">{t('completedLabel')}</p>
               <p className="font-medium">{testRun?.completed_at ? formatDateTime(testRun.completed_at) : t('inProgress')}</p>
             </div>
           </div>
@@ -587,7 +631,7 @@ function RunReportPage() {
 
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Clock className="h-4 w-4 text-gray-600 print:hidden" />
+                <Clock className="h-4 w-4 text-muted-foreground print:hidden" />
                 <span className="text-sm">{t('skipped')}</span>
               </div>
               <div className="flex items-center gap-3">
@@ -656,7 +700,7 @@ function RunReportPage() {
         <CardContent className="print:p-0">
           <div className="overflow-x-auto print:overflow-visible">
             <table className="w-full text-sm print:text-[10px] print:leading-tight">
-              <thead className="bg-gray-50 text-xs print:bg-gray-100 print:text-[10px] print:table-header-group">
+              <thead className="bg-slate-50 text-xs dark:bg-slate-900 print:bg-gray-100 print:text-[10px] print:table-header-group">
                 <tr>
                   <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('testCaseLabel')}</th>
                   <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('statusLabel')}</th>
@@ -672,36 +716,47 @@ function RunReportPage() {
               </thead>
               <tbody className="divide-y">
                 {testResults.length === 0 && (
-                  <tr><td colSpan={10} className="px-4 py-8 text-center text-gray-500">{t('noMatchingTestResults')}</td></tr>
+                  <tr><td colSpan={10} className="px-4 py-8 text-center text-muted-foreground">{resultsLoadFailed ? t('failedToLoadData') : t('runHasNoTestCases')}</td></tr>
                 )}
-                {testResults.map((result) => (
-                  <tr key={result.id} className="hover:bg-gray-50 print:break-inside-avoid print:hover:bg-white">
+                {testResults.map((result) => {
+                  const resultCustomFields = getResultCustomFields(result);
+                  return (
+                  <tr key={result.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 print:break-inside-avoid print:hover:bg-white">
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">
                       <div>
-                        <p className="font-medium">{result.test_case?.title || t('unknownTestCase')}</p>
-                        <p className="text-xs text-gray-500">{testCaseScopedKey(result.test_case ?? { id: result.test_case_id }, testRun.project_id)}</p>
+                        {result.test_case?.project_seq != null && projectId && testRunId ? (
+                          <Link
+                            to={`/projects/${projectId}/test-runs/${testRunId}/test-cases/${result.test_case.project_seq}`}
+                            className="font-medium text-blue-700 hover:underline dark:text-blue-400 print:text-black print:no-underline"
+                          >
+                            {result.test_case?.title || t('unknownTestCase')}
+                          </Link>
+                        ) : (
+                          <p className="font-medium">{result.test_case?.title || t('unknownTestCase')}</p>
+                        )}
+                        <p className="text-xs text-muted-foreground">{testCaseScopedKey(result.test_case ?? { id: result.test_case_id }, testRun.project_id)}</p>
                       </div>
                     </td>
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">
-                      <Badge 
+                      <Badge
                         variant={getStatusBadgeVariant(result.status)}
-                        className="text-xs print:border print:border-gray-400 print:bg-white print:text-black"
+                        className={`text-xs ${getStatusBadgeClassName(result.status)}`}
                       >
                         {getStatusLabel(result.status)}
                       </Badge>
                     </td>
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">
                       <Badge variant="outline" className="text-xs print:border-gray-400">
-                        {result.test_case?.priority || t('notAvailableShort')}
+                        {formatPriorityLabel(result.test_case?.priority)}
                       </Badge>
                     </td>
                     <td className="px-4 py-2 text-xs print:px-2 print:py-1 print:align-top">
-                      {getResultCustomFields(result).length > 0 ? (
+                      {resultCustomFields.length > 0 ? (
                         <div className="space-y-1">
-                          {getResultCustomFields(result).map((field) => (
-                            <div key={`${result.id}-${field.id}`} className={`rounded px-2 py-1 ${field.isMissingRequired ? 'bg-destructive/10' : 'bg-gray-50'}`}>
-                              <span className="font-medium text-gray-700">{field.name}: </span>
-                              <span className={field.isMissingRequired ? 'font-medium text-destructive' : 'text-gray-600'}>
+                          {resultCustomFields.map((field) => (
+                            <div key={`${result.id}-${field.id}`} className={`rounded px-2 py-1 ${field.isMissingRequired ? 'bg-destructive/10' : 'bg-muted'}`}>
+                              <span className="font-medium text-foreground">{field.name}: </span>
+                              <span className={field.isMissingRequired ? 'font-medium text-destructive' : 'text-muted-foreground'}>
                                 {field.value}{field.isRequired ? ' *' : ''}
                               </span>
                             </div>
@@ -726,7 +781,8 @@ function RunReportPage() {
                       ) : '-'}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
