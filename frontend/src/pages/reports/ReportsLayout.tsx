@@ -114,7 +114,7 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
             <Share2 className="h-4 w-4 me-2" />
             {t('reports_shareExportTitle')}
           </Button>
-          <Button onClick={handleGenerateAnalytics} disabled={isLoading}>
+          <Button onClick={handleGenerateAnalytics} disabled={isLoading} aria-busy={isLoading}>
             {isLoading ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <BarChart3 className="h-4 w-4 me-2" />}
             {t('reportsGenerateAnalytics')}
           </Button>
@@ -128,7 +128,7 @@ function ProjectReports({ projectId }: { projectId: string | undefined }) {
             <span>{t('reportsScopedToEntity', { name: scopedEntity.name })}</span>
           </div>
           <Button size="sm" variant="outline" onClick={() => navigate(scopedEntity.href)} className="shrink-0 gap-1">
-            {t('viewScopedReport')}
+            {t('viewScopedReport', { name: scopedEntity.name })}
             <ArrowUpRight className="h-3.5 w-3.5" />
           </Button>
         </div>
