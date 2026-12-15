@@ -451,7 +451,7 @@ def _resolve_custom_field_owner(db: Session, value):
 
     if value.test_case_id is not None:
         owner = db.query(TestCase).filter(TestCase.id == value.test_case_id).first()
-        if not owner:
+        if not owner or getattr(owner, "is_deleted", False):
             raise ValueError(f"Test case {value.test_case_id} not found")
         suite = db.query(TestSuite).filter(TestSuite.id == owner.test_suite_id).first()
         return "test_case", (suite.project_id if suite else None)

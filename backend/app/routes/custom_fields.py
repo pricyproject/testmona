@@ -16,6 +16,13 @@ from ..auth import get_current_active_user
 _ENTITY_TYPES = ("test_case", "test_run", "defect", "requirement")
 
 
+def _raise_value_error(exc: ValueError):
+    """Map CRUD ValueErrors to HTTP: uniqueness conflicts are 409, the rest 400."""
+    message = str(exc)
+    status_code = 409 if "already exists" in message or "already has a value" in message else 400
+    raise HTTPException(status_code=status_code, detail=message)
+
+
 def _ensure_feature_enabled(db: Session, project_id: Optional[int]) -> None:
     """403 when the project's plan excludes custom fields.
 
@@ -107,12 +114,23 @@ def register_custom_fields_routes(app):
 
         if entity_type is not None:
             # Filtered in Python (NULL entity_types means legacy test-case-only),
-            # so the page has to be cut after filtering or pages come back short.
-            rows = [
-                row
-                for row in crud.get_custom_field_definitions(db, project_id=project_id)
-                if crud.field_definition_applies_to(row, entity_type)
-            ]
+            # so page through ALL definitions first, then filter, then slice.
+            # (The CRUD default limit of 100 previously made definitions past
+            # the first 100 invisible to filtered queries.)
+            rows = []
+            chunk_skip = 0
+            while True:
+                chunk = crud.get_custom_field_definitions(
+                    db, project_id=project_id, skip=chunk_skip, limit=500
+                )
+                if not chunk:
+                    break
+                rows.extend(
+                    row for row in chunk if crud.field_definition_applies_to(row, entity_type)
+                )
+                if len(chunk) < 500:
+                    break
+                chunk_skip += len(chunk)
             return rows[skip : skip + limit]
         return crud.get_custom_field_definitions(db, project_id=project_id, skip=skip, limit=limit)
 
@@ -131,7 +149,7 @@ def register_custom_fields_routes(app):
         try:
             return crud.create_custom_field_definition(db=db, field=field, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.get("/custom-fields/definitions/{field_id}", response_model=schemas.CustomFieldDefinition)
     def get_custom_fields_definition(
@@ -171,7 +189,7 @@ def register_custom_fields_routes(app):
         try:
             return crud.update_custom_field_definition(db, field_id=field_id, field=field, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.delete("/custom-fields/definitions/{field_id}", response_model=schemas.MessageResponse)
     def delete_custom_fields_definition(
@@ -201,10 +219,12 @@ def register_custom_fields_routes(app):
     ):
         """Get test case with custom fields"""
         test_case = crud.get_test_case(db, test_case_id=test_case_id)
-        if test_case is None:
+        if test_case is None or getattr(test_case, "is_deleted", False):
             raise HTTPException(status_code=404, detail="Test case not found")
 
         test_suite = crud.get_test_suite(db, test_suite_id=test_case.test_suite_id)
+        if test_suite is None:
+            raise HTTPException(status_code=404, detail="Test case not found")
         if not rbac.has_permission(current_user, "read", test_suite.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, test_suite.project_id)
@@ -222,6 +242,8 @@ def register_custom_fields_routes(app):
     def list_entity_custom_field_values(
         entity_type: str,
         entity_id: int,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(1000, ge=1, le=1000),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
@@ -234,7 +256,8 @@ def register_custom_fields_routes(app):
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, project_id)
-        return crud.get_custom_field_values(db, entity_type=entity_type, entity_id=entity_id)
+        values = crud.get_custom_field_values(db, entity_type=entity_type, entity_id=entity_id)
+        return values[skip : skip + limit]
 
     @app.post(
         "/custom-fields/entities/{entity_type}/{entity_id}/values",
@@ -262,7 +285,7 @@ def register_custom_fields_routes(app):
         try:
             return crud.create_custom_field_value(db=db, value=payload, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.put(
         "/custom-fields/entities/{entity_type}/{entity_id}/values/{value_id}",
@@ -290,13 +313,12 @@ def register_custom_fields_routes(app):
             raise HTTPException(status_code=404, detail=f"{entity_type} not found")
         if not rbac.has_permission(current_user, "write", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-            raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, project_id)
 
         try:
             return crud.update_custom_field_value(db, value_id=value_id, value=payload, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.delete("/custom-fields/entities/{entity_type}/{entity_id}/values/{value_id}", status_code=204)
     def delete_entity_custom_field_value(
@@ -324,7 +346,7 @@ def register_custom_fields_routes(app):
         try:
             crud.delete_custom_field_value(db, value_id=value_id, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
         return
 
     # Custom Field Definition Endpoints (original path)
@@ -341,7 +363,7 @@ def register_custom_fields_routes(app):
         try:
             return crud.create_custom_field_definition(db=db, field=field, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.get("/custom-field-definitions")
     def read_custom_field_definitions_original(
@@ -351,14 +373,12 @@ def register_custom_fields_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
-        if project_id is not None and not rbac.has_permission(current_user, "read", project_id, db):
-            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if not project_id:
+            raise HTTPException(status_code=400, detail="project_id is required")
+        if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, project_id)
-        
-        if not project_id:
-            return []
-        
+
         return crud.get_custom_field_definitions(db, project_id=project_id, skip=skip, limit=limit)
 
     @app.get("/custom-field-definitions/{field_id}", response_model=schemas.CustomFieldDefinition)
@@ -390,13 +410,12 @@ def register_custom_fields_routes(app):
         
         if not rbac.has_permission(current_user, "write", db_field.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-            raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, db_field.project_id)
 
         try:
             return crud.update_custom_field_definition(db, field_id=field_id, field=field, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.delete("/custom-field-definitions/{field_id}", response_model=schemas.MessageResponse)
     def delete_custom_field_definition_original(
@@ -409,7 +428,6 @@ def register_custom_fields_routes(app):
             raise HTTPException(status_code=404, detail="Custom field definition not found")
         
         if not rbac.has_permission(current_user, "manage_projects", db_field.project_id, db):
-            raise HTTPException(status_code=403, detail="Insufficient permissions")
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, db_field.project_id)
         
@@ -427,7 +445,6 @@ def register_custom_fields_routes(app):
             raise HTTPException(status_code=404, detail="Custom field definition not found")
         
         if not rbac.has_permission(current_user, "read", field.project_id, db):
-            raise HTTPException(status_code=403, detail="Insufficient permissions")
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         _ensure_feature_enabled(db, field.project_id)
         
@@ -463,7 +480,7 @@ def register_custom_fields_routes(app):
         try:
             return crud.create_custom_field_value(db=db, value=value, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.get("/custom-field-values/", response_model=List[schemas.CustomFieldValue])
     def read_custom_field_values(
@@ -537,7 +554,7 @@ def register_custom_fields_routes(app):
         try:
             return crud.update_custom_field_value(db, value_id=value_id, value=value, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
 
     @app.delete("/custom-field-values/{value_id}", response_model=schemas.MessageResponse)
     def delete_custom_field_value(
@@ -562,5 +579,5 @@ def register_custom_fields_routes(app):
         try:
             crud.delete_custom_field_value(db, value_id=value_id, user_id=current_user.id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            _raise_value_error(exc)
         return {"message": "Custom field value deleted successfully"}
