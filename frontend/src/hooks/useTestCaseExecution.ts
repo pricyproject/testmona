@@ -355,6 +355,7 @@ export function useTestCaseExecution() {
         setCustomLink(snapshot.customLink);
         setBlockerReason(snapshot.blockerReason);
         setAssignee(snapshot.assignee);
+        setLinkType(snapshot.linkType);
         savedSnapshotRef.current = snapshotOf(snapshot);
         setTestResultId(result.id);
         setResultDefectLinks(result.defect_links ?? []);
@@ -588,16 +589,19 @@ export function useTestCaseExecution() {
     loadExecutionSettings();
   }, [projectId]);
 
-  // Default the defect link type to match the execution status.
+  // Default the defect link type when flipping directly between failed and
+  // blocked. Arriving from passed/skipped/pending must not override a manual
+  // link-type choice, and failure context is intentionally retained when
+  // toggling away from failed/blocked: those fields are only persisted for
+  // failed/blocked saves, and wiping them on a stray status click destroyed
+  // typed text with no undo.
+  const prevExecutionStatusRef = useRef(executionStatus);
   useEffect(() => {
-    if (executionStatus === 'blocked') {
-      setLinkType('blocked_by');
-    } else if (executionStatus === 'failed') {
-      setLinkType('found');
-    } else {
-      setSelectedFailureStepNumber('');
-      setFailureStepActual('');
-    }
+    const prev = prevExecutionStatusRef.current;
+    prevExecutionStatusRef.current = executionStatus;
+    if (prev === executionStatus) return;
+    if (prev === 'blocked' && executionStatus === 'failed') setLinkType('found');
+    else if (prev === 'failed' && executionStatus === 'blocked') setLinkType('blocked_by');
   }, [executionStatus]);
 
   // --- Navigation derived state ---
@@ -1305,7 +1309,10 @@ export function useTestCaseExecution() {
         const k = e.key.toLowerCase();
         if (k === 'p' || k === 'f' || k === 'b' || k === 's') {
           e.preventDefault();
-          setExecutionStatus(k === 'p' ? 'passed' : k === 'f' ? 'failed' : k === 'b' ? 'blocked' : 'skipped');
+          const targetStatus = k === 'p' ? 'passed' : k === 'f' ? 'failed' : k === 'b' ? 'blocked' : 'skipped';
+          // Pressing the active outcome's shortcut again clears it, matching
+          // the segmented control's toggle behaviour.
+          setExecutionStatus((prev) => (prev === targetStatus ? 'pending' : targetStatus));
         }
       }
     };

@@ -43,7 +43,7 @@ export function StatusSelector({ compact = false }: { compact?: boolean }) {
             key={choice.value}
             type="button"
             disabled={!canWrite}
-            onClick={() => setExecutionStatus(choice.value)}
+            onClick={() => setExecutionStatus(isActive ? 'pending' : choice.value)}
             aria-pressed={isActive}
             title={`${t(choice.labelKey)} (${SHORTCUT[choice.value]})`}
             className={`group flex items-center justify-center gap-2 rounded-lg border font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
