@@ -364,6 +364,44 @@ class TestCase(TestCaseBase):
         from_attributes = True
 
 
+class TestCaseKeyResolveRequest(BaseModel):
+    """CI preflight: resolve short keys / automation keys to test cases.
+
+    Each key is a short key (``TC-007`` or project-scoped ``P<project>-TC-007``),
+    an automation (``external_key`` custom-field) value, or a reference token.
+    """
+
+    keys: List[str] = Field(min_length=1, max_length=1000)
+
+
+class TestCaseKeyResolveResult(BaseModel):
+    """Outcome for one input key; ``status`` is resolved/missing/ambiguous/invalid/deleted."""
+
+    key: str
+    status: str
+    reason: Optional[str] = None
+    matched_by: Optional[str] = None  # tc_key | automation_key | reference
+    test_case_id: Optional[int] = None  # global id, as the run-creation API expects
+    project_seq: Optional[int] = None
+    test_case_key: Optional[str] = None  # canonical scoped key, e.g. P2-TC-007
+    title: Optional[str] = None
+    test_case_status: Optional[str] = None
+
+
+class TestCaseKeyResolveResponse(BaseModel):
+    project_id: int
+    total: int
+    resolved: int
+    missing: int
+    ambiguous: int
+    invalid: int
+    deleted: int
+    archived: int  # subset of resolved whose status is not active
+    resolved_test_case_ids: List[int] = []  # de-duplicated, ready for POST /test-runs
+    active_test_case_ids: List[int] = []
+    results: List[TestCaseKeyResolveResult] = []
+
+
 # Test Case Step Schemas
 class TestCaseStepBase(BaseModel):
     step_number: int

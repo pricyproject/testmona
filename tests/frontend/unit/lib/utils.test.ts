@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cn, entitySeq, entityKey } from '@/lib/utils';
+import { cn, entitySeq, entityKey, testCaseScopedKey, testCaseAutomationToken } from '@/lib/utils';
 
 describe('cn (class name merger)', () => {
   it('merges class names', () => {
@@ -76,5 +76,24 @@ describe('entityKey', () => {
 
   it('does not truncate keys longer than pad width', () => {
     expect(entityKey('TC', { project_seq: 10000, id: 1 }, 3)).toBe('TC-10000');
+  });
+});
+
+describe('testCaseScopedKey / testCaseAutomationToken', () => {
+  it('builds the scoped form when the project id is known', () => {
+    expect(testCaseScopedKey({ project_seq: 7, id: 100 }, 2)).toBe('P2-TC-007');
+    expect(testCaseAutomationToken({ project_seq: 7, id: 100 }, 2)).toBe('[P2-TC-007]');
+  });
+
+  it('falls back to the bare key without a project id', () => {
+    expect(testCaseScopedKey({ project_seq: 7, id: 100 })).toBe('TC-007');
+    expect(testCaseScopedKey({ project_seq: 7, id: 100 }, null)).toBe('TC-007');
+    expect(testCaseAutomationToken({ project_seq: 7, id: 100 })).toBe('[TC-007]');
+  });
+
+  it('uses the global id, unscoped, for legacy rows with no sequence', () => {
+    // Scoping a global id would be read back as a sequence by the importer.
+    expect(testCaseAutomationToken({ project_seq: null, id: 42 }, 2)).toBe('[TC-042]');
+    expect(testCaseAutomationToken(null)).toBe('[TC]');
   });
 });

@@ -215,12 +215,22 @@ export const testRunsAPI = {
   importResults: async (
     id: number,
     file: File,
-    options: { format?: 'junit' | 'ctrf'; autoCreate?: boolean } = {},
+    options: {
+      format?: 'junit' | 'ctrf';
+      autoCreate?: boolean;
+      /** Roll back and fail (422 with the summary in the error detail) on any unmatched/skipped record. */
+      strict?: boolean;
+      buildId?: string;
+      commitSha?: string;
+    } = {},
   ) => {
     const formData = new FormData();
     formData.append('file', file);
     if (options.format) formData.append('format', options.format);
     if (options.autoCreate) formData.append('auto_create', 'true');
+    if (options.strict) formData.append('strict', 'true');
+    if (options.buildId?.trim()) formData.append('build_id', options.buildId.trim());
+    if (options.commitSha?.trim()) formData.append('commit_sha', options.commitSha.trim());
     const response = await api.post(`/test-runs/${id}/import-results`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });

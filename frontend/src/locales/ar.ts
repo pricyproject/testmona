@@ -1613,7 +1613,12 @@ export const ar = {
 
     // CI Result Import
     importCIResults: 'استيراد نتائج CI',
-    importCIResultsDescription: 'حمّل تقرير JUnit XML أو CTRF JSON. سيتم مطابقة كل نتيجة بحالة اختبار في هذا المشروع عبر معرّف صريح (properties / extra)، أو رمز [TC-N] في الاسم، أو حقل reference، أو تطابق العنوان الدقيق.',
+    importCIResultsDescription: 'حمّل تقرير JUnit XML أو CTRF JSON. سيتم مطابقة كل نتيجة بحالة اختبار في هذا المشروع بالترتيب عبر: خاصية automation_key/external_key، أو خاصية tc_key (المفتاح المختصر TC-007 — وليس معرّف tc_id العام القديم)، أو رمز [TC-N] في الاسم (اختياريًا محدد النطاق مثل [P2-TC-007])، أو حقل reference، أو تطابق العنوان الدقيق.',
+    copyAutomationKey: 'نسخ مفتاح الأتمتة',
+    automationKeyCopied: 'تم نسخ رمز الأتمتة {token} — ضمّنه في اسم الاختبار الآلي.',
+    failedToCopyAutomationKey: 'فشل نسخ مفتاح الأتمتة',
+    importStrictLabel: 'الوضع الصارم',
+    importStrictDescription: 'يفشل ولا يكتب شيئًا عندما يكون أي سجل غير مطابق أو متخطًى.',
     importCIResultsHint: 'JUnit XML (pytest, Jest, Surefire، ...) أو CTRF JSON.',
     testCaseId: 'معرّف حالة الاختبار',
     exportCompleted: 'اكتمل التصدير',

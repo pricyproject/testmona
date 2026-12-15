@@ -2,7 +2,7 @@ import { CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowUp, Edit, GripVertical, History, MoreHorizontal, Play, Trash2 } from 'lucide-react';
+import { ArrowUp, ClipboardCopy, Edit, GripVertical, History, MoreHorizontal, Play, Trash2 } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { TagBadge } from '@/components/TestCases/TagBadge';
@@ -18,7 +18,9 @@ import {
 import { TableCell, TableRow } from '@/components/ui/table';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
-import { entityKey } from '@/lib/utils';
+import { useToast } from '@/hooks/use-toast';
+import { copyToClipboard } from '@/utils/clipboard';
+import { entityKey, testCaseAutomationToken } from '@/lib/utils';
 import { TestCase } from '@/types';
 
 type BadgeStyle = string | Record<string, any>;
@@ -39,6 +41,8 @@ interface SortableTestCaseRowProps {
   getPriorityBadge: (priority: string) => BadgeStyle;
   onTagClick?: (tagName: string) => void;
   isRTL: boolean;
+  /** Current project, when known, so the copied token is the scoped form. */
+  projectId?: number | null;
 }
 
 const resolveBadgeClass = (badge: BadgeStyle): string => (typeof badge === 'string' ? badge : '');
@@ -62,10 +66,12 @@ export function SortableTestCaseRow({
   getPriorityBadge,
   onTagClick,
   isRTL,
+  projectId,
 }: SortableTestCaseRowProps) {
   const navigate = useNavigate();
   const { t } = useTranslation();
   const { formatDate } = useDateFormat();
+  const { toast } = useToast();
   const {
     attributes,
     listeners,
@@ -81,6 +87,15 @@ export function SortableTestCaseRow({
     transition,
   };
   const isSelected = selectedTestCases.includes(testCase.id);
+  const automationToken = testCaseAutomationToken(testCase, projectId);
+  const handleCopyAutomationToken = async () => {
+    const copied = await copyToClipboard(automationToken);
+    toast(
+      copied
+        ? { title: t('copied'), description: t('automationKeyCopied', { token: automationToken }) }
+        : { title: t('error'), description: t('failedToCopyAutomationKey'), variant: 'destructive' as const },
+    );
+  };
   const testCaseTags = testCase.tags || [];
   const typeBadge = getTypeBadge(testCase.test_type);
   const priorityBadge = getPriorityBadge(testCase.priority);
@@ -157,10 +172,11 @@ export function SortableTestCaseRow({
       <TableCell className="text-xs text-gray-500 py-2">{formatDate(testCase.created_at)}</TableCell>
       <TableCell className="py-2">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild disabled={!onEdit && !onMove && !onExecute && !onViewHistory && !onDelete}>
+          <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" aria-label={t('actions')}><MoreHorizontal className="h-4 w-4" /></Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => void handleCopyAutomationToken()}><ClipboardCopy className="me-2 h-4 w-4" /> {t('copyAutomationKey')}</DropdownMenuItem>
             {onEdit && <DropdownMenuItem onClick={() => onEdit(testCase)}><Edit className="me-2 h-4 w-4" /> {t('edit')}</DropdownMenuItem>}
             {onMove && <DropdownMenuItem onClick={() => onMove(testCase)}><ArrowUp className="me-2 h-4 w-4" /> {t('move')}</DropdownMenuItem>}
             {onExecute && <DropdownMenuItem onClick={() => onExecute(testCase)}><Play className="me-2 h-4 w-4" /> {t('execute')}</DropdownMenuItem>}

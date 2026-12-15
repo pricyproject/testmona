@@ -28,3 +28,29 @@ export function entityKey(prefix: string, item: SeqLike, pad = 3): string {
   const seq = entitySeq(item);
   return seq == null ? prefix : `${prefix}-${String(seq).padStart(pad, "0")}`;
 }
+
+/**
+ * Canonical automation short key for a test case.
+ *
+ * With a project id this is the scoped form `P2-TC-007` (same shape defect
+ * keys already use), which stays unambiguous when one automation repo feeds
+ * several TMS projects. Without one it is the bare `TC-007`, which the CI
+ * matcher scopes to the run's project. Rows that predate per-project
+ * numbering fall back to the global id either way (see `entitySeq`).
+ */
+export function testCaseScopedKey(item: SeqLike, projectId?: number | null): string {
+  const key = entityKey('TC', item);
+  // Only genuine sequences get the scope prefix: for legacy rows the number
+  // is the global id, and `P2-TC-42` would be read back as sequence 42 —
+  // possibly another case entirely. Mirrors the backend canonical key.
+  return projectId && item?.project_seq != null ? `P${projectId}-${key}` : key;
+}
+
+/**
+ * Token to embed in an automated test's name, e.g. `[TC-007]` / `[P2-TC-007]`.
+ * The CI importer matches this token (and the `tc_key` property form)
+ * against the case's per-project sequence.
+ */
+export function testCaseAutomationToken(item: SeqLike, projectId?: number | null): string {
+  return `[${testCaseScopedKey(item, projectId)}]`;
+}

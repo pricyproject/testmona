@@ -1415,7 +1415,12 @@ export const en = {
 
   // CI Result Import
   importCIResults: 'Import CI Results',
-  importCIResultsDescription: 'Upload a JUnit XML or CTRF JSON report. Each test record will be matched to a test case in this project by explicit ID (properties / extra), [TC-N] token in the name, the reference field, or an exact title.',
+  importCIResultsDescription: 'Upload a JUnit XML or CTRF JSON report. Each record matches a case in this project by, in order: the automation_key/external_key property, the tc_key property (TC-007 short key — not the legacy tc_id global id), a [TC-N] token (optionally scoped like [P2-TC-007]) in the name, the reference field, or an exact title.',
+  copyAutomationKey: 'Copy automation key',
+  automationKeyCopied: 'Automation token {token} copied — embed it in the automated test name.',
+  failedToCopyAutomationKey: 'Failed to copy automation key',
+  importStrictLabel: 'Strict mode',
+  importStrictDescription: 'Fail and write nothing when any record is unmatched or skipped.',
   importCIResultsHint: 'JUnit XML (pytest, Jest, Surefire, …) or CTRF JSON.',
   testCaseId: 'Test Case ID',
   exportCompleted: 'Export completed',

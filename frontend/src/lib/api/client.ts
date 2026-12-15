@@ -60,6 +60,10 @@ export const getApiErrorMessage = (error: unknown, fallback: string): string => 
         .filter(Boolean)
         .join(", ") || fallback;
     }
+    if (detail && typeof detail === "object" && typeof detail.message === "string") {
+      // Structured errors (e.g. strict CI import) carry { message, summary }.
+      return detail.message;
+    }
     const message = error.response?.data?.message;
     if (typeof message === "string") {
       return message;

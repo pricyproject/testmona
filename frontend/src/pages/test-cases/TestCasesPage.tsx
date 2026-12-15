@@ -3677,6 +3677,7 @@ export function TestCases() {
                           getPriorityBadge={getPriorityBadge}
                           onTagClick={handleTagFilter}
                           isRTL={isRTL}
+                          projectId={currentProjectId}
                         />
                       ))}
                       {!tableLoading && testCasesQuery.isError && (

@@ -1644,7 +1644,12 @@ export const fa = {
 
     // CI Result Import
     importCIResults: 'وارد کردن نتایج CI',
-    importCIResultsDescription: 'یک گزارش JUnit XML یا CTRF JSON بارگذاری کنید. هر رکورد بر اساس شناسه صریح (properties / extra)، توکن [TC-N] در نام، فیلد reference، یا تطابق دقیق عنوان به یک مورد آزمون در پروژه نگاشت می‌شود.',
+    importCIResultsDescription: 'یک گزارش JUnit XML یا CTRF JSON بارگذاری کنید. هر رکورد به ترتیب بر اساس این موارد با یک مورد آزمون در این پروژه مطابقت داده می‌شود: ویژگی automation_key/external_key، ویژگی tc_key (کلید کوتاه TC-007 — نه شناسه سراسری قدیمی tc_id)، توکن [TC-N] در نام (با محدوده اختیاری مانند [P2-TC-007])، فیلد reference، یا تطابق دقیق عنوان.',
+    copyAutomationKey: 'کپی کلید خودکارسازی',
+    automationKeyCopied: 'توکن خودکارسازی {token} کپی شد — آن را در نام آزمون خودکار قرار دهید.',
+    failedToCopyAutomationKey: 'کپی کلید خودکارسازی ناموفق بود',
+    importStrictLabel: 'حالت سخت‌گیرانه',
+    importStrictDescription: 'اگر رکوردی مطابقت نداشته باشد یا رد شود، ناموفق شده و چیزی نوشته نمی‌شود.',
     importCIResultsHint: 'JUnit XML (pytest, Jest, Surefire و ...) یا CTRF JSON.',
     testCaseId: 'شناسه مورد آزمون',
     exportCompleted: 'خروجی‌گیری انجام شد',

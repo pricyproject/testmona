@@ -22,9 +22,12 @@ migration is the backstop against the rare concurrent-insert race.
 """
 from __future__ import annotations
 
+import logging
 import re
 
 from sqlalchemy import event, func, select
+
+logger = logging.getLogger(__name__)
 
 
 def _max_seq_for_project(connection, table, project_id) -> int:
@@ -368,7 +371,18 @@ def _test_case_before_update(_mapper, connection, target):
     )
     target.project_id = new_project_id
     if new_project_id is not None and new_project_id != old_project_id:
+        old_seq = getattr(target, "project_seq", None)
         target.project_seq = _allocate_seq(connection, target, new_project_id)
+        # The short key is embedded in automation code ([TC-007] test names,
+        # tc_key properties): reallocating it here breaks that link silently
+        # unless the move is loud. The old key now resolves in the OLD
+        # project to a different (or no) case, so warn with both keys.
+        logger.warning(
+            "TestCase id=%s moved from project %s to project %s: short key TC-%s "
+            "reallocated to TC-%s — automation referencing the old key must be updated",
+            getattr(target, "id", None), old_project_id, new_project_id,
+            old_seq, target.project_seq,
+        )
     elif new_project_id is None and old_project_id is not None:
         target.project_seq = None
 

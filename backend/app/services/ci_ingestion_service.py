@@ -5,11 +5,22 @@ a TestCase in the target Test Run's project, and writes/updates TestResult
 rows accordingly. Returns a summary the caller can show to the user.
 
 Matching precedence per CI result:
-  1. Explicit case id from a `tc_id` / `test_case_id` property (JUnit
-     ``<properties>`` or CTRF ``extra``).
-  2. ``[TC-{id}]`` token anywhere in the name or classname.
-  3. Reference field equality (case-insensitive) against ``TestCase.reference``.
-  4. Title exact match against ``TestCase.title``.
+  1. Explicit automation key from a ``automation_key`` / ``external_key``
+     property (JUnit ``<properties>`` or CTRF ``extra``), matched against the
+     project's ``external_key`` custom field on test cases. Authoritative:
+     a present-but-unmatched key never falls back to title/reference.
+  2. Explicit short key from a ``tc_key`` / ``tms_key`` property. ``tc_key``
+     is the per-project sequence (``TC-007`` or scoped ``P<project>-TC-007``),
+     NOT the global database id — that remains the legacy ``tc_id`` property
+     (step 4). Authoritative like step 1.
+  3. ``[TC-{seq}]`` token anywhere in the name or classname (optionally
+     project-scoped as ``P<project>-TC-{seq}``; a token scoped to another
+     project is an authoritative no-match, never a title fallback).
+  4. Legacy explicit case id from a ``tc_id`` / ``test_case_id`` property
+     (global DB id). Falls through to the fuzzy steps when the id belongs to
+     another project, preserving pre-existing emitter behavior.
+  5. Reference field equality (case-insensitive) against ``TestCase.reference``.
+  6. Title exact match against ``TestCase.title``.
 
 Cases already attached to the run (have a TestResult row) win ties; otherwise
 matching is scoped to the run's project.
@@ -74,8 +85,78 @@ _MAX_ACTUAL_RESULT_CHARS = 8000
 # included so ``(AUTH-123)`` / ``[AUTH-123]`` match reference ``AUTH-123``.
 _TOKEN_SPLIT_RE = re.compile(r"[\s,;|.:()\[\]{}]+")
 
-_TC_TOKEN_RE = re.compile(r"\[?TC[-_]?(\d+)\]?", re.IGNORECASE)
+# Short-key token: optional project scope prefix (``P<project_id>-``, the same
+# shape defects use: ``P2-DEF-007``), then ``TC`` + the per-project sequence.
+# In ``PAY-TC-7`` the prefix captured is ``PAY`` (rejected for any project
+# whose scoped prefix is not ``PAY``); in a bare ``TC-7`` there is no prefix.
+_TC_TOKEN_RE = re.compile(r"\[?(?:(?P<prefix>[A-Za-z][A-Za-z0-9]*)-)?TC[-_]?(?P<seq>\d+)\]?", re.IGNORECASE)
+_TC_KEY_FULL_RE = re.compile(r"\[?(?:(?P<prefix>[A-Za-z][A-Za-z0-9]*)-)?TC[-_]?(?P<seq>\d+)\]?", re.IGNORECASE)
+# JUnit/CTRF property names, by semantics. The three groups are deliberately
+# distinct: ``tc_id`` is the legacy GLOBAL database id, ``tc_key`` is the
+# per-project short key above, and ``automation_key``/``external_key`` is the
+# machine-stable locator stored in the ``external_key`` custom field.
 _PROPERTY_KEYS = {"tc_id", "tcid", "test_case_id", "testcase_id", "case_id", "tms_id"}
+_TC_KEY_PROPERTY_KEYS = {"tc_key", "tms_key", "test_case_key", "testcase_key", "case_key"}
+_AUTOMATION_KEY_PROPERTY_KEYS = {"automation_key", "external_key", "tms_automation_key", "automation_id", "external_id"}
+
+
+def scoped_tc_prefix(project_id: Optional[int]) -> Optional[str]:
+    """Project scope prefix for short keys (``P2`` for project 2)."""
+    return f"P{project_id}" if project_id else None
+
+
+def tc_prefix_matches(prefix: Optional[str], project_id: Optional[int]) -> bool:
+    """True when a token's prefix is absent or names this exact project."""
+    if prefix is None:
+        return project_id is not None
+    return project_id is not None and prefix.upper() == scoped_tc_prefix(project_id)
+
+
+def parse_tc_token(text: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
+    """Extract ``(prefix, seq)`` from the first TC token in ``text``.
+
+    ``prefix`` is upper-cased (``None`` for bare ``TC-7``); ``seq`` is ``None``
+    when no token is present. Zero/negative sequences never parse.
+    """
+    if not text:
+        return None, None
+    match = _TC_TOKEN_RE.search(str(text))
+    if not match:
+        return None, None
+    try:
+        seq = int(match.group("seq"))
+    except (TypeError, ValueError):
+        return None, None
+    if seq <= 0:
+        return None, None
+    prefix = match.group("prefix")
+    return (prefix.upper() if prefix else None), seq
+
+
+def canonical_test_case_key(case, project_id: Optional[int]) -> str:
+    """Scoped short key for a case: ``P<project>-TC-007``.
+
+    Legacy rows with no ``project_seq`` fall back to the bare key built from
+    the global id — the same display rule the frontend ``entityKey`` uses —
+    rather than inventing a scoped key that sequence lookup would not find.
+    """
+    if case is None:
+        return ""
+    seq = getattr(case, "project_seq", None)
+    if seq is None:
+        return f"TC-{case.id:03d}"
+    prefix = scoped_tc_prefix(project_id)
+    return f"{prefix}-TC-{int(seq):03d}" if prefix else f"TC-{int(seq):03d}"
+
+
+def normalize_automation_key(value) -> str:
+    """Canonical form for automation/external keys (case-insensitive, trimmed).
+
+    Matches the normalization the CSV import/export dedupe already uses for
+    ``external_key`` values, so a key stored via import matches the same key
+    reported by CI.
+    """
+    return str(value or "").strip().lower()
 
 
 class CIIngestError(ValueError):
@@ -93,6 +174,12 @@ class ParsedResult:
     message: Optional[str] = None
     output: Optional[str] = None
     explicit_case_id: Optional[int] = None
+    # Raw ``tc_key`` property value (e.g. ``TC-007`` / ``P2-TC-007``), kept as
+    # text so prefix validation can reject a key scoped to another project
+    # instead of silently coercing it to a bare sequence number.
+    explicit_case_key: Optional[str] = None
+    # Raw ``automation_key``/``external_key`` property value.
+    explicit_automation_key: Optional[str] = None
     raw_status: Optional[str] = None
     started_at: Optional[datetime] = None
 
@@ -105,6 +192,11 @@ class ParsedResult:
 class MatchOutcome:
     parsed: ParsedResult
     test_case_id: Optional[int] = None
+    # Canonical scoped short key (``P<project>-TC-007``; bare ``TC-007`` for
+    # legacy rows with no sequence) so CI logs show the human key a human
+    # would grep for, never the global id dressed up as one.
+    test_case_key: Optional[str] = None
+    project_seq: Optional[int] = None
     test_case_title: Optional[str] = None
     test_result_id: Optional[int] = None
     action: str = "unmatched"  # one of: created, updated, unmatched, skipped
@@ -138,6 +230,8 @@ class IngestSummary:
                     "raw_status": outcome.parsed.raw_status,
                     "duration_seconds": outcome.parsed.duration_seconds,
                     "test_case_id": outcome.test_case_id,
+                    "test_case_key": outcome.test_case_key,
+                    "project_seq": outcome.project_seq,
                     "test_case_title": outcome.test_case_title,
                     "test_result_id": outcome.test_result_id,
                     "action": outcome.action,
@@ -252,7 +346,7 @@ def _parse_junit_case(case_elem) -> ParsedResult:
         if system_out:
             output_parts.append(f"[stdout]\n{system_out}")
 
-    explicit_case_id = _extract_junit_property_case_id(case_elem)
+    explicit_case_id, explicit_case_key, explicit_automation_key = _explicit_from_junit_properties(case_elem)
 
     return ParsedResult(
         name=name,
@@ -262,22 +356,47 @@ def _parse_junit_case(case_elem) -> ParsedResult:
         message=message,
         output="\n\n".join(output_parts) if output_parts else None,
         explicit_case_id=explicit_case_id,
+        explicit_case_key=explicit_case_key,
+        explicit_automation_key=explicit_automation_key,
         raw_status=raw_status,
     )
 
 
-def _extract_junit_property_case_id(case_elem) -> Optional[int]:
+def _collect_junit_properties(case_elem) -> dict:
+    """First value per lower-cased property name from a testcase's properties."""
+    props: dict = {}
     for properties in [c for c in case_elem if _strip_ns(c.tag) == "properties"]:
         for prop in properties:
             if _strip_ns(prop.tag) != "property":
                 continue
             key = (prop.get("name") or "").strip().lower()
-            if key in _PROPERTY_KEYS:
-                value = (prop.get("value") or "").strip()
-                extracted = _coerce_case_id(value)
-                if extracted is not None:
-                    return extracted
+            if key and key not in props:
+                props[key] = (prop.get("value") or "").strip()
+    return props
+
+
+def _first_property_value(props: dict, keys) -> Optional[str]:
+    wanted = set(keys)
+    for key, value in props.items():
+        if key in wanted and value:
+            return value
     return None
+
+
+def _explicit_from_junit_properties(case_elem) -> Tuple[Optional[int], Optional[str], Optional[str]]:
+    """Derive (global id, tc_key, automation_key) from JUnit properties."""
+    props = _collect_junit_properties(case_elem)
+    case_id = None
+    for key, value in props.items():
+        if key in _PROPERTY_KEYS:
+            case_id = _coerce_case_id(value)
+            if case_id is not None:
+                break
+    return (
+        case_id,
+        _first_property_value(props, _TC_KEY_PROPERTY_KEYS),
+        _first_property_value(props, _AUTOMATION_KEY_PROPERTY_KEYS),
+    )
 
 
 def _parse_ctrf(content: bytes) -> List[ParsedResult]:
@@ -319,6 +438,16 @@ def _parse_ctrf(content: bytes) -> List[ParsedResult]:
         explicit_case_id = _coerce_case_id(
             _first_present(extra, entry, ("tcId", "tc_id", "tcid", "test_case_id", "testcase_id", "case_id", "caseId", "tms_id", "tmsId"))
         )
+        explicit_case_key = _first_present(
+            extra, entry,
+            ("tcKey", "tc_key", "tmsKey", "tms_key", "testCaseKey", "test_case_key", "testcase_key", "caseKey", "case_key"),
+        )
+        explicit_case_key = str(explicit_case_key).strip() if explicit_case_key is not None else None
+        explicit_automation_key = _first_present(
+            extra, entry,
+            ("automationKey", "automation_key", "externalKey", "external_key", "tmsAutomationKey", "automationId", "externalId"),
+        )
+        explicit_automation_key = str(explicit_automation_key).strip() if explicit_automation_key is not None else None
 
         # CTRF ``start`` is an epoch-millisecond timestamp. Convert it so the
         # imported result reflects when the test actually ran in CI.
@@ -338,6 +467,8 @@ def _parse_ctrf(content: bytes) -> List[ParsedResult]:
             message=(entry.get("message") or None),
             output=_join_outputs(entry.get("trace"), entry.get("stdout"), entry.get("stderr")),
             explicit_case_id=explicit_case_id,
+            explicit_case_key=explicit_case_key or None,
+            explicit_automation_key=explicit_automation_key or None,
             raw_status=raw_status,
             started_at=started_at,
         ))
@@ -357,7 +488,7 @@ def _coerce_case_id(value) -> Optional[int]:
     match = _TC_TOKEN_RE.search(text)
     if match:
         try:
-            extracted = int(match.group(1))
+            extracted = int(match.group("seq"))
         except ValueError:
             return None
         return extracted if extracted > 0 else None
@@ -456,6 +587,8 @@ def apply_results(
             continue
 
         outcome.test_case_id = case_id
+        outcome.test_case_key = canonical_test_case_key(test_case, test_run.project_id)
+        outcome.project_seq = test_case.project_seq
         outcome.test_case_title = test_case.title
 
         # Aggregate: keep the worst-status record per case_id so a single
@@ -581,21 +714,46 @@ def _build_comments(record: ParsedResult) -> str:
     return prefix
 
 
-def _build_case_index(db: Session, project_id: int) -> dict:
+def _external_key_field_ids(db: Session, project_id: int) -> set:
+    """Custom-field definition ids carrying ``external_key`` in this project.
+
+    Same identification rule the CSV import/export dedupe uses (slug, or a
+    display name that normalizes to ``external_key``), so the value CI
+    matches is the value import/export round-trips.
+    """
+    definitions = (
+        db.query(models.CustomFieldDefinition)
+        .filter(models.CustomFieldDefinition.project_id == project_id)
+        .all()
+    )
+    return {
+        definition.id
+        for definition in definitions
+        if normalize_automation_key(definition.slug) == "external_key"
+        or normalize_automation_key(definition.name).replace(" ", "_") == "external_key"
+    }
+
+
+def _build_case_index(db: Session, project_id: int, include_deleted: bool = False) -> dict:
     """Pre-index test cases for the project by id, title, and reference.
 
-    When two cases share a title or reference token we record the key as
-    ambiguous instead of letting first-write win — the matcher then refuses
-    to pick one silently and surfaces the conflict to the caller.
+    When two cases share a title, a reference token, or an automation
+    (``external_key`` custom-field) value we record the key as ambiguous
+    instead of letting first-write win — the matcher then refuses to pick
+    one silently and surfaces the conflict to the caller.
+
+    ``include_deleted`` is for the key resolver, which must distinguish a
+    soft-deleted case from a simply missing one; CI matching always excludes
+    deleted cases.
     """
-    cases = (
+    query = (
         db.query(models.TestCase)
         .join(models.TestSuite, models.TestSuite.id == models.TestCase.test_suite_id)
         .filter(models.TestSuite.project_id == project_id)
-        .filter(models.TestCase.is_deleted.is_not(True))  # noqa: E712
-        .options(joinedload(models.TestCase.test_suite))
-        .all()
     )
+    if not include_deleted:
+        query = query.filter(models.TestCase.is_deleted.is_not(True))  # noqa: E712
+    cases = query.options(joinedload(models.TestCase.test_suite)).all()
     by_id: dict[int, models.TestCase] = {}
     by_seq: dict[int, models.TestCase] = {}
     by_title: dict[str, models.TestCase] = {}
@@ -620,13 +778,38 @@ def _build_case_index(db: Session, project_id: int) -> dict:
                 if token in by_reference and by_reference[token].id != case.id:
                     ambiguous_references.add(token)
                 by_reference.setdefault(token, case)
+
+    by_external_key: dict[str, models.TestCase] = {}
+    ambiguous_external_keys: set[str] = set()
+    field_ids = _external_key_field_ids(db, project_id)
+    if field_ids and by_id:
+        values = (
+            db.query(models.CustomFieldValue)
+            .filter(
+                models.CustomFieldValue.field_definition_id.in_(field_ids),
+                models.CustomFieldValue.test_case_id.in_(by_id.keys()),
+            )
+            .all()
+        )
+        for value in values:
+            key = normalize_automation_key(value.value)
+            case = by_id.get(value.test_case_id)
+            if not key or case is None:
+                continue
+            if key in by_external_key and by_external_key[key].id != case.id:
+                ambiguous_external_keys.add(key)
+            by_external_key.setdefault(key, case)
+
     return {
+        "project_id": project_id,
         "by_id": by_id,
         "by_seq": by_seq,
         "by_title": by_title,
         "by_reference": by_reference,
+        "by_external_key": by_external_key,
         "ambiguous_titles": ambiguous_titles,
         "ambiguous_references": ambiguous_references,
+        "ambiguous_external_keys": ambiguous_external_keys,
     }
 
 
@@ -637,23 +820,75 @@ def _resolve_case_id(
 ) -> Tuple[Optional[int], Optional[str]]:
     """Return ``(case_id, reason)``. ``case_id`` is ``None`` on no/ambiguous match."""
 
-    # 1. Explicit case id from properties / extras.
+    project_id = case_index.get("project_id")
+
+    # 1. Explicit automation key (``external_key`` custom field). Authoritative:
+    # an emitter that bothered to send a machine key meant exactly that case,
+    # so a miss/ambiguity is reported, never masked by a title guess.
+    if record.explicit_automation_key:
+        key = normalize_automation_key(record.explicit_automation_key)
+        if key in case_index.get("ambiguous_external_keys", set()):
+            return None, f"automation key '{record.explicit_automation_key}' matches multiple test cases"
+        case = case_index.get("by_external_key", {}).get(key)
+        if case is not None:
+            return case.id, None
+        return None, f"automation key '{record.explicit_automation_key}' not found in this project"
+
+    # 2. Explicit short key (``tc_key`` property): per-project sequence, NOT
+    # the global id (that is the legacy ``tc_id`` in step 4). Also authoritative.
+    if record.explicit_case_key:
+        prefix, seq = parse_tc_token(record.explicit_case_key)
+        if seq is None:
+            # A digits-only tc_key is read as the sequence on purpose: the
+            # property name already says "key", unlike legacy ``tc_id``.
+            text = str(record.explicit_case_key).strip()
+            if text.isdigit() and int(text) > 0:
+                prefix, seq = None, int(text)
+            else:
+                return None, f"invalid tc_key '{record.explicit_case_key}' (expected TC-007 or P<project>-TC-007)"
+        if not tc_prefix_matches(prefix, project_id):
+            return None, f"tc_key '{record.explicit_case_key}' is scoped to a different project"
+        case = case_index.get("by_seq", {}).get(seq)
+        if case is not None:
+            return case.id, None
+        return None, f"tc_key '{record.explicit_case_key}' not found in this project"
+
+    # 3. Legacy explicit case id from properties / extras (global DB id).
+    # Falls through when the id is not in this project, preserving the
+    # behavior emitters relied on before tc_key existed.
     if record.explicit_case_id and record.explicit_case_id in case_index["by_id"]:
         return record.explicit_case_id, None
 
     candidates: List[Tuple[int, int]] = []  # (case_id, score)
     ambiguous_hit: Optional[str] = None
 
-    # 2. [TC-{n}] token in name or classname. In human-written names ``n`` is
+    # Exact automation key used as the whole test name (some emitters put the
+    # locator in the name rather than a property).
+    full_name_key = normalize_automation_key(record.full_name)
+    if full_name_key:
+        if full_name_key in case_index.get("ambiguous_external_keys", set()):
+            ambiguous_hit = ambiguous_hit or f"automation key '{record.full_name}' matches multiple test cases"
+        else:
+            automation_case = case_index.get("by_external_key", {}).get(full_name_key)
+            if automation_case is not None:
+                score = 3 if automation_case.id in existing_case_ids else 1
+                candidates.append((automation_case.id, score))
+
+    # 4. [TC-{n}] token in name or classname. In human-written names ``n`` is
     # the per-project ``project_seq`` badge (TC-007), so seq wins; the global
     # id is only a fallback when no case carries that seq (legacy emitters).
-    # (Explicit machine ids from properties/extras, step 1 above, remain
-    # global ids.)
+    # A token scoped to another project (``P9-TC-7`` in project 2) is an
+    # authoritative miss: falling back to the title could attach the result
+    # to an unrelated same-titled case here.
     for haystack in (record.name, record.classname or ""):
         token_match = _TC_TOKEN_RE.search(haystack)
         if token_match:
+            prefix = token_match.group("prefix")
+            prefix = prefix.upper() if prefix else None
+            if not tc_prefix_matches(prefix, project_id):
+                return None, f"test key '{token_match.group(0)}' is scoped to a different project"
             try:
-                candidate = int(token_match.group(1))
+                candidate = int(token_match.group("seq"))
             except ValueError:
                 candidate = None
             if not candidate:
@@ -667,7 +902,7 @@ def _resolve_case_id(
                 score = 3 if candidate in existing_case_ids else 2
                 candidates.append((candidate, score))
 
-    # 3. Reference field match.
+    # 5. Reference field match.
     for haystack in (record.name, record.classname or ""):
         for token in _TOKEN_SPLIT_RE.split(haystack):
             token = token.strip().lower()
@@ -681,7 +916,7 @@ def _resolve_case_id(
                 score = 3 if case.id in existing_case_ids else 1
                 candidates.append((case.id, score))
 
-    # 4. Title exact match. Fall back to the name with any [TC-id] token
+    # 6. Title exact match. Fall back to the name with any [TC-id] token
     # stripped, so "login works [TC-999]" still matches case "login works"
     # when the id itself didn't resolve.
     seen_keys: set[str] = set()
@@ -707,3 +942,149 @@ def _resolve_case_id(
     if len(top_ids) > 1:
         return None, "multiple test cases matched with equal confidence"
     return candidates[0][0], None
+
+
+# Malformed short keys: ``TC-``, ``TC-abc``, ``[TC-]`` — shaped like a short
+# key but carrying no sequence. Checked only after an exact automation-key
+# hit so a stored key that merely resembles one still wins.
+_MALFORMED_TC_KEY_RE = re.compile(r"\[?TC[-_]?[^\d\]]*\]?", re.IGNORECASE)
+
+
+def _resolver_entry(raw_key: str, status: str, *, reason: Optional[str] = None,
+                    matched_by: Optional[str] = None, case=None, project_id: Optional[int] = None) -> dict:
+    entry = {
+        "key": raw_key,
+        "status": status,
+        "reason": reason,
+        "matched_by": matched_by,
+        "test_case_id": None,
+        "project_seq": None,
+        "test_case_key": None,
+        "title": None,
+        "test_case_status": None,
+    }
+    if case is not None:
+        entry["test_case_id"] = case.id
+        entry["project_seq"] = case.project_seq
+        entry["test_case_key"] = canonical_test_case_key(case, project_id)
+        entry["title"] = case.title
+        entry["test_case_status"] = getattr(case, "status", None)
+    return entry
+
+
+def _resolve_one_key(raw_key: str, case_index: dict) -> dict:
+    """Resolve a single user-supplied key against the project index.
+
+    Order: exact short key (``TC-007`` / ``P<project>-TC-007``) → automation
+    (``external_key`` custom field) → reference token. Soft-deleted cases are
+    indexed too and reported as ``deleted`` rather than ``missing`` so a CI
+    preflight can tell "never existed" from "exists but was deleted".
+    """
+    project_id = case_index.get("project_id")
+    stripped = str(raw_key or "").strip()
+    if not stripped:
+        return _resolver_entry(raw_key, "invalid", reason="Key is empty")
+    if len(stripped) > 500:
+        return _resolver_entry(raw_key, "invalid", reason="Key exceeds 500 characters")
+
+    def _for(case, matched_by: str) -> dict:
+        if case is None:
+            return _resolver_entry(raw_key, "missing", matched_by=matched_by)
+        if getattr(case, "is_deleted", False):
+            return _resolver_entry(
+                raw_key, "deleted", matched_by=matched_by, case=case, project_id=project_id,
+                reason="Test case is deleted",
+            )
+        return _resolver_entry(raw_key, "resolved", matched_by=matched_by, case=case, project_id=project_id)
+
+    # 1. Exact short key.
+    tc_match = _TC_KEY_FULL_RE.fullmatch(stripped)
+    if tc_match:
+        prefix = tc_match.group("prefix")
+        prefix = prefix.upper() if prefix else None
+        seq = int(tc_match.group("seq"))
+        if seq <= 0:
+            return _resolver_entry(raw_key, "invalid", reason="Sequence must be positive")
+        if not tc_prefix_matches(prefix, project_id):
+            return _resolver_entry(raw_key, "invalid", reason="Key is scoped to a different project")
+        case = case_index["by_seq"].get(seq)
+        if case is None:
+            # Legacy rows have no sequence; the UI falls back to the global
+            # id there, so mirror that instead of reporting a false miss.
+            legacy = case_index["by_id"].get(seq)
+            if legacy is not None and getattr(legacy, "project_seq", None) is None:
+                case = legacy
+        return _for(case, "tc_key")
+
+    # 2. Automation key (exact, case-insensitive like every other matcher here).
+    normalized = normalize_automation_key(stripped)
+    if normalized in case_index.get("ambiguous_external_keys", set()):
+        return _resolver_entry(raw_key, "ambiguous", matched_by="automation_key",
+                                reason="Automation key matches multiple test cases")
+    automation_case = case_index.get("by_external_key", {}).get(normalized)
+    if automation_case is not None:
+        return _for(automation_case, "automation_key")
+
+    # 3. Bare numbers are ambiguous by design (global id vs sequence) — say so
+    # instead of guessing, mirroring the tc_id/tc_key trap this feature fixes.
+    if stripped.isdigit():
+        return _resolver_entry(
+            raw_key, "invalid",
+            reason="Bare numbers are ambiguous; use the short key (TC-007) or an automation key",
+        )
+    if _MALFORMED_TC_KEY_RE.fullmatch(stripped):
+        return _resolver_entry(raw_key, "invalid", reason="Malformed short key (expected TC-007)")
+
+    # 4. Reference token (single-token keys only; multi-word input can only be
+    # an automation key, already handled above). Surrounding brackets are
+    # stripped, mirroring the CI tokeniser's ``[AUTH-7]`` / ``(AUTH-7)`` handling.
+    if not any(char.isspace() for char in stripped):
+        reference_key = normalized.strip("[](){}")
+        if reference_key in case_index.get("ambiguous_references", set()):
+            return _resolver_entry(raw_key, "ambiguous", matched_by="reference",
+                                    reason="Reference matches multiple test cases")
+        reference_case = case_index["by_reference"].get(reference_key)
+        if reference_case is not None:
+            return _for(reference_case, "reference")
+
+    return _resolver_entry(raw_key, "missing", reason="No test case matches this key in this project")
+
+
+def resolve_test_case_keys(db: Session, project_id: int, raw_keys: List[str]) -> dict:
+    """Resolve short/automation/reference keys to test cases in one project.
+
+    Used as a CI preflight: automation frameworks collect their ``[TC-N]``
+    tokens (or automation keys) before running, resolve them here, and feed
+    ``resolved_test_case_ids`` straight into run creation. Every input gets
+    its own result row (input order preserved, duplicates repeated); the id
+    lists are de-duplicated in first-seen order for direct API use.
+    """
+    case_index = _build_case_index(db, project_id, include_deleted=True)
+    results = [_resolve_one_key(raw_key, case_index) for raw_key in raw_keys]
+
+    counts = {"resolved": 0, "missing": 0, "ambiguous": 0, "invalid": 0, "deleted": 0, "archived": 0}
+    resolved_ids: List[int] = []
+    active_ids: List[int] = []
+    for entry in results:
+        status = entry["status"]
+        if status in counts:
+            counts[status] += 1
+        if status != "resolved":
+            continue
+        if entry["test_case_id"] not in resolved_ids:
+            resolved_ids.append(entry["test_case_id"])
+        case_status = str(entry["test_case_status"] or "").strip().lower()
+        if case_status == "active":
+            if entry["test_case_id"] not in active_ids:
+                active_ids.append(entry["test_case_id"])
+        elif case_status:
+            counts["archived"] += 1
+
+    return {
+        "project_id": project_id,
+        "total": len(results),
+        **counts,
+        "resolved_test_case_ids": resolved_ids,
+        "active_test_case_ids": active_ids,
+        "results": results,
+    }

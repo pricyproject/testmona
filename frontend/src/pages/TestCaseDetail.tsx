@@ -6,6 +6,7 @@ import {
   ArrowRight,
   AlertTriangle,
   CheckCircle,
+  ClipboardCopy,
   Database,
   Edit,
   Eye,
@@ -41,7 +42,8 @@ import { useToast } from '@/hooks/use-toast';
 import { api, customFieldsAPI, datasetsAPI, getApiErrorMessage, sectionsAPI, testCasesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
-import { entityKey, entitySeq } from '@/lib/utils';
+import { entityKey, entitySeq, testCaseAutomationToken } from '@/lib/utils';
+import { copyToClipboard } from '@/utils/clipboard';
 import { loadProjectParameters, paramsToMap, referencedKeys, resolveParameters } from '@/utils/parameters';
 import { unescapeMarkdown } from '@/utils/markdown';
 import { CustomFieldDefinition, CustomFieldValue, Requirement, TestCase } from '@/types';
@@ -463,6 +465,17 @@ export function TestCaseDetail() {
     }
   };
 
+  const handleCopyAutomationToken = async () => {
+    if (!testCase) return;
+    const token = testCaseAutomationToken(testCase, effectiveProjectId ? Number(effectiveProjectId) : null);
+    const copied = await copyToClipboard(token);
+    toast(
+      copied
+        ? { title: t('copied'), description: t('automationKeyCopied', { token }) }
+        : { title: t('error'), description: t('failedToCopyAutomationKey'), variant: 'destructive' },
+    );
+  };
+
   const handleShare = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -610,6 +623,10 @@ export function TestCaseDetail() {
                 <Button variant="outline" onClick={handleShare} className="h-10 justify-center">
                   <Share2 className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
                   {t('copyLink')}
+                </Button>
+                <Button variant="outline" onClick={() => void handleCopyAutomationToken()} className="h-10 justify-center">
+                  <ClipboardCopy className={`${isRTL ? 'ml-2' : 'mr-2'} h-4 w-4`} />
+                  {t('copyAutomationKey')}
                 </Button>
                 <WatchButton entityType="test_case" entityId={testCase.id} />
                 <Button

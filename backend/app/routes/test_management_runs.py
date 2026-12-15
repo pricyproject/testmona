@@ -355,6 +355,9 @@ def register_run_routes(app):
         file: UploadFile = File(...),
         format: Optional[str] = Form(None),
         auto_create: bool = Form(False),
+        strict: bool = Form(False),
+        build_id: Optional[str] = Form(None, max_length=120),
+        commit_sha: Optional[str] = Form(None, max_length=64),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
@@ -362,6 +365,12 @@ def register_run_routes(app):
 
         ``format`` may be omitted; it's inferred from the filename and content.
         ``auto_create=true`` attaches matched cases that aren't yet in the run.
+        ``strict=true`` rolls everything back and returns 422 (with the full
+        summary in the error detail) when any record is unmatched or skipped,
+        so a CI job can gate on the HTTP status alone. ``build_id`` /
+        ``commit_sha`` are appended to the run description once, for
+        traceability. Re-importing the same file is naturally idempotent:
+        results are updated in place.
         """
         from ..services.ci_ingestion_service import (
             CIIngestError,
@@ -419,6 +428,36 @@ def register_run_routes(app):
                 executor_id=current_user.id if current_user else None,
                 auto_create=bool(auto_create),
             )
+
+            # Record the CI build once on the run (deduplicated so retries of
+            # the same job do not grow the description on every upload).
+            ci_notes = []
+            if build_id and build_id.strip():
+                ci_notes.append(f"build {build_id.strip()}")
+            if commit_sha and commit_sha.strip():
+                ci_notes.append(f"commit {commit_sha.strip()}")
+            if ci_notes:
+                note = "CI " + ", ".join(ci_notes)
+                description = db_test_run.description or ""
+                if note not in description:
+                    db_test_run.description = f"{description}\n{note}".strip() if description else note
+
+            if strict and (summary.unmatched or summary.skipped):
+                logger.warning(
+                    "Strict CI import rejected for run %s: %s unmatched, %s skipped of %s (rolled back)",
+                    test_run_id, summary.unmatched, summary.skipped, summary.total,
+                )
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "message": (
+                            f"CI import failed strict checks: {summary.unmatched} unmatched, "
+                            f"{summary.skipped} skipped of {summary.total}; nothing was written"
+                        ),
+                        "summary": summary.to_dict(),
+                    },
+                )
+
             if summary.created or summary.updated:
                 crud.commit_test_run_results(
                     db, db_test_run,
@@ -446,6 +485,8 @@ def register_run_routes(app):
                     f"{summary.matched} matched, {summary.created} created, "
                     f"{summary.updated} updated, {summary.unmatched} unmatched, "
                     f"{summary.skipped} skipped"
+                    + (f", build {build_id.strip()}" if build_id and build_id.strip() else "")
+                    + (f", commit {commit_sha.strip()}" if commit_sha and commit_sha.strip() else "")
                 ),
             ))
         except Exception as exc:

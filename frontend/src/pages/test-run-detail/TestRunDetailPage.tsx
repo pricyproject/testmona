@@ -223,6 +223,7 @@ function RunDetailPage() {
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importFormat, setImportFormat] = useState<'auto' | 'junit' | 'ctrf'>('auto');
   const [importAutoCreate, setImportAutoCreate] = useState(false);
+  const [importStrict, setImportStrict] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importSummary, setImportSummary] = useState<any>(null);
 
@@ -1368,6 +1369,7 @@ function RunDetailPage() {
     setImportFile(null);
     setImportFormat('auto');
     setImportAutoCreate(false);
+    setImportStrict(false);
     setImportSummary(null);
   };
 
@@ -1379,6 +1381,7 @@ function RunDetailPage() {
       const summary = await testRunsAPI.importResults(runGlobalId, importFile, {
         format: importFormat === 'auto' ? undefined : importFormat,
         autoCreate: importAutoCreate,
+        strict: importStrict,
       });
       setImportSummary(summary);
 
@@ -3042,6 +3045,14 @@ function RunDetailPage() {
                   />
                   <span>{t('importAutoCreateLabel')}</span>
                 </label>
+                <label className="mt-2 flex items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={importStrict}
+                    onCheckedChange={(value) => setImportStrict(Boolean(value))}
+                  />
+                  <span>{t('importStrictLabel')}</span>
+                </label>
+                <p className="mt-1 text-xs text-muted-foreground">{t('importStrictDescription')}</p>
               </div>
             </div>
 
@@ -3071,7 +3082,7 @@ function RunDetailPage() {
                                 : 'text-muted-foreground'
                           }
                         >
-                          {row.action}{row.test_case_id ? ` → TC-${row.test_case_id}` : ''}
+                          {row.action}{row.test_case_key ? ` → ${row.test_case_key}` : row.project_seq ? ` → TC-${String(row.project_seq).padStart(3, '0')}` : ''}
                         </span>
                       </div>
                     ))}

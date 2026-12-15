@@ -302,6 +302,36 @@ def register_case_routes(app):
 
         return db_test_case
 
+    @app.post("/projects/{project_id}/test-cases/resolve", response_model=schemas.TestCaseKeyResolveResponse,
+              dependencies=[Depends(require_any_project_feature("test_cases", "test_suites"))])
+    def resolve_test_case_keys_endpoint(
+        payload: schemas.TestCaseKeyResolveRequest,
+        project_id: int = Path(..., ge=1),
+        db: Session = Depends(get_db),
+        current_user: schemas.User = Depends(get_current_active_user)
+    ):
+        """Resolve automation short keys to test cases (CI preflight).
+
+        Accepts ``TC-007`` / ``P<project>-TC-007``, automation
+        (``external_key`` custom-field) values, and reference tokens. Every
+        input reports its own outcome; ``resolved_test_case_ids`` carries the
+        global ids the run-creation API expects.
+        """
+        project = db.query(models.Project).filter(models.Project.id == project_id).first()
+        if project is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        if not rbac.has_permission(current_user, "read", project_id, db):
+            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+
+        from ..services.ci_ingestion_service import resolve_test_case_keys
+        result = resolve_test_case_keys(db, project_id, payload.keys)
+        logger.info(
+            "Resolved %s test-case keys for project %s: %s resolved, %s missing, %s ambiguous, %s invalid, %s deleted",
+            result["total"], project_id, result["resolved"], result["missing"],
+            result["ambiguous"], result["invalid"], result["deleted"],
+        )
+        return result
+
     @app.get("/test-cases", response_model=List[schemas.TestCaseWithRelations],
              # The suite detail page lists its suite's cases, so reading cases must
              # stay available while the test_suites module is on.

@@ -334,10 +334,16 @@ export function ApiTokens() {
         <CardContent className="space-y-3 text-sm text-muted-foreground">
           <p>{t('apiTokenHowToUseBody')}</p>
           <pre className="rounded-lg bg-muted p-3 text-xs overflow-auto">
-{`curl --max-time 30 -X POST http://localhost:8000/test-runs/123/import-results \\
+{`# Preflight (optional): resolve [TC-007] tokens before running tests
+curl --max-time 30 -X POST http://localhost:8000/projects/2/test-cases/resolve \\
+  -H "Authorization: Bearer tmona_..." -H "Content-Type: application/json" \\
+  -d '{"keys":["[TC-007]","[P2-TC-042]"]}'
+
+# Report results; strict=true fails with 422 when anything is unmatched
+curl --max-time 30 -X POST http://localhost:8000/test-runs/123/import-results \\
   -H "Authorization: Bearer tmona_..." \\
-  -F "file=@junit.xml" \\
-  -F "auto_create=false"`}
+  -F "file=@junit.xml" -F "auto_create=false" -F "strict=true" \\
+  -F "build_id=$GITHUB_RUN_ID" -F "commit_sha=$GITHUB_SHA"`}
           </pre>
           <p>
             <Badge variant="outline">{t('apiTokenScopeBadge')}</Badge>{' '}
