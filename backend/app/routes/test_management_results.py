@@ -17,6 +17,32 @@ from .test_management_helpers import *
 logger = logging.getLogger(__name__)
 
 
+def _enforce_defect_required_for_failure(db, project_id, status, *, defect_link_value, has_existing_link):
+    """Mirror the execution page's defect-required policy on the server.
+
+    The policy used to live only in the frontend, so the run-detail quick
+    status change, bulk updates, and direct API writes could all record a
+    failed/blocked result with no defect evidence in a project that requires
+    one. Evidence is an existing defect link or a non-empty defect_link URL
+    (the same definition the execution page uses).
+    """
+    if status not in {"fail", "block"}:
+        return
+    settings = (
+        db.query(models.TestExecutionSettings)
+        .filter(models.TestExecutionSettings.project_id == project_id)
+        .first()
+    )
+    if not settings or not settings.require_defect_on_failure:
+        return
+    if has_existing_link or str(defect_link_value or "").strip():
+        return
+    raise HTTPException(
+        status_code=422,
+        detail="A defect link is required before saving a failed or blocked result in this project",
+    )
+
+
 def register_result_routes(app):
     @app.get("/test-runs/{test_run_id}/statistics", response_model=schemas.TestRunStatistics)
     def get_test_run_statistics(
@@ -96,6 +122,10 @@ def register_result_routes(app):
         if _is_completed_result_status(test_result.status) and not test_result.executed_by:
             test_result.executed_by = current_user.id
         _validate_test_run_assignee(db, test_result.executed_by, test_run.project_id)
+        _enforce_defect_required_for_failure(
+            db, test_run.project_id, test_result.status,
+            defect_link_value=test_result.defect_link, has_existing_link=False,
+        )
 
         if crud.lock_test_run_for_results(db, test_run.id) is None:
             raise HTTPException(status_code=404, detail="Test run not found")
@@ -249,6 +279,26 @@ def register_result_routes(app):
             test_result.executed_by = current_user.id
         if "executed_by" in test_result.model_fields_set and test_result.executed_by != db_test_result.executed_by:
             _validate_test_run_assignee(db, test_result.executed_by, test_run.project_id)
+
+        # Only a payload that (re)records the outcome is gated: timing-only
+        # patches (pause/resume/add-time) carry no status and must not start
+        # failing retroactively once the policy is switched on.
+        if "status" in test_result.model_fields_set:
+            effective_defect_link = (
+                test_result.defect_link
+                if "defect_link" in test_result.model_fields_set
+                else db_test_result.defect_link
+            )
+            has_existing_link = (
+                db.query(models.TestResultDefectLink.id)
+                .filter(models.TestResultDefectLink.test_result_id == db_test_result.id)
+                .first()
+                is not None
+            )
+            _enforce_defect_required_for_failure(
+                db, test_run.project_id, test_result.status,
+                defect_link_value=effective_defect_link, has_existing_link=has_existing_link,
+            )
 
         # Perform the update
         db_test_result = crud.update_test_result(

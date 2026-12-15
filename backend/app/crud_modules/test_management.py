@@ -844,6 +844,16 @@ def _auto_create_defect_for_failed_result(db: Session, test_result: TestResult, 
     if existing_defect_link:
         return  # Defect already exists for this result
 
+    # The user already attached external evidence (a tracker URL in
+    # defect_link/custom_link) — auto-creating a second, internal defect
+    # would duplicate the report they deliberately linked instead.
+    supplied_evidence = (
+        str(result_data.get('defect_link') or getattr(test_result, 'defect_link', None) or '').strip()
+        or str(result_data.get('custom_link') or getattr(test_result, 'custom_link', None) or '').strip()
+    )
+    if supplied_evidence:
+        return
+
     try:
         # Get test case and test run info for context
         test_case = db.query(TestCase).filter(TestCase.id == test_result.test_case_id).first()
