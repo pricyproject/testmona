@@ -366,12 +366,19 @@ def register_project_routes(app):
             raise HTTPException(status_code=409, detail="A project with this name already exists")
 
         source_status = source.status.value if hasattr(source.status, "value") else source.status
-        new_project = crud.create_project(db, project=schemas.ProjectCreate(
-            name=new_name,
-            description=clone_data.description if clone_data.description is not None else source.description,
-            status=source_status,
-            owner_id=owner_id,
-        ))
+        try:
+            new_project = crud.create_project(db, project=schemas.ProjectCreate(
+                name=new_name,
+                description=clone_data.description if clone_data.description is not None else source.description,
+                status=source_status,
+                owner_id=owner_id,
+            ))
+        except IntegrityError:
+            # Project names are globally unique (see the model), so the
+            # per-owner pre-check above misses collisions with other owners'
+            # projects. Surface those as 409 like the create route, not 500.
+            db.rollback()
+            raise HTTPException(status_code=409, detail="A project with this name already exists")
 
         # Carry the source project's feature toggles onto the clone so a cloned
         # project behaves like its origin instead of silently re-enabling modules.
@@ -386,13 +393,49 @@ def register_project_routes(app):
             return value.value if hasattr(value, "value") else value
 
         try:
-            # Copy each test suite and its test cases into the new project.
+            # Copy each test suite, its sections, and its test cases into the
+            # new project. Sections are recreated parent-first (topological)
+            # so cases keep their section instead of losing the hierarchy.
             for suite in crud.get_test_suites(db, project_id=source.id):
                 new_suite = crud.create_test_suite(db, test_suite=schemas.TestSuiteCreate(
                     name=suite.name,
                     description=suite.description,
                     project_id=new_project.id,
                 ))
+                section_map: dict = {}
+                pending_sections = list(
+                    crud.get_test_case_sections(db, test_suite_id=suite.id, limit=10000)
+                )
+                while pending_sections:
+                    progressed = False
+                    for section in list(pending_sections):
+                        if section.parent_section_id is not None and section.parent_section_id not in section_map:
+                            continue
+                        new_section = crud.create_test_case_section(db, section=schemas.TestCaseSectionCreate(
+                            name=section.name,
+                            description=section.description,
+                            test_suite_id=new_suite.id,
+                            parent_section_id=section_map.get(section.parent_section_id),
+                            order_index=section.order_index or 0,
+                            is_active=bool(section.is_active),
+                        ))
+                        section_map[section.id] = new_section.id
+                        pending_sections.remove(section)
+                        progressed = True
+                    if not progressed:
+                        # Orphaned/cyclic parent references: attach the rest to
+                        # the root rather than failing the whole clone.
+                        for section in pending_sections:
+                            new_section = crud.create_test_case_section(db, section=schemas.TestCaseSectionCreate(
+                                name=section.name,
+                                description=section.description,
+                                test_suite_id=new_suite.id,
+                                parent_section_id=None,
+                                order_index=section.order_index or 0,
+                                is_active=bool(section.is_active),
+                            ))
+                            section_map[section.id] = new_section.id
+                        pending_sections = []
                 for case in crud.get_test_cases(db, test_suite_id=suite.id):
                     is_multistep = bool(getattr(case, "is_multistep", False))
                     new_case = crud.create_test_case(db, test_case=schemas.TestCaseCreate(
@@ -406,7 +449,7 @@ def register_project_routes(app):
                         tags=crud.split_tag_names(case.tags_cache),
                         test_suite_id=new_suite.id,
                         test_type=_enum_value(case.test_type, "manual"),
-                        section_id=None,
+                        section_id=section_map.get(case.section_id),
                         order_index=case.order_index or 0,
                         is_multistep=is_multistep,
                     ), created_by=current_user.id)
@@ -420,6 +463,18 @@ def register_project_routes(app):
                                 expected_result=step.expected_result or "",
                                 step_type=_enum_value(step.step_type, "manual"),
                             ))
+
+            # Carry project membership over so the clone is usable by the same
+            # team; the new owner already has implicit access, so skip them.
+            for assignment in crud_rbac.get_project_assignments(db, project_id=source.id, limit=10000):
+                if assignment.user_id == owner_id:
+                    continue
+                crud_rbac.create_project_assignment(db=db, assignment=schemas.ProjectAssignmentCreate(
+                    user_id=assignment.user_id,
+                    project_id=new_project.id,
+                    role=assignment.role,
+                    assigned_by=current_user.id,
+                ))
 
         except Exception:
             db.rollback()
