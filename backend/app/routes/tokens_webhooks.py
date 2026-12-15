@@ -41,6 +41,29 @@ def register_tokens_and_webhooks_routes(app) -> None:
                 detail="API tokens cannot manage API tokens; use a signed-in session",
             )
 
+    def _record_token_audit(db: Session, current_user, action, token_id: int, description: str) -> None:
+        # Token lifecycle events are security-relevant, so mirror the
+        # AI-manager/system-settings pattern: always-audited USER entity,
+        # failures logged but never breaking the token operation itself.
+        try:
+            from ..models import AuditAction, EntityType
+            from ..schemas_audit import AuditTrailCreate
+            from ..services.audit_service import get_audit_service
+
+            get_audit_service(db).create_audit_trail(
+                AuditTrailCreate(
+                    user_id=current_user.id,
+                    action=AuditAction[action].value if isinstance(action, str) else action.value,
+                    entity_type=EntityType.USER.value,
+                    entity_id=current_user.id,
+                    project_id=None,
+                    description=description,
+                    additional_metadata={"api_token_id": token_id},
+                )
+            )
+        except Exception:
+            logger.exception("Failed to create audit trail for API token change")
+
     @app.get("/api-tokens", response_model=List[schemas.ApiTokenView])
     def list_api_tokens(
         db: Session = Depends(get_db),
@@ -48,7 +71,10 @@ def register_tokens_and_webhooks_routes(app) -> None:
     ):
         rows = (
             db.query(models.ApiToken)
-            .filter(models.ApiToken.user_id == current_user.id)
+            .filter(
+                models.ApiToken.user_id == current_user.id,
+                models.ApiToken.revoked_at.is_(None),
+            )
             .order_by(models.ApiToken.created_at.desc())
             .all()
         )
@@ -87,6 +113,10 @@ def register_tokens_and_webhooks_routes(app) -> None:
         db.add(token)
         db.commit()
         db.refresh(token)
+        _record_token_audit(
+            db, current_user, "CREATE", token.id,
+            f"Created API token '{token.name}' ({token.prefix})",
+        )
 
         return schemas.ApiTokenCreated(
             id=token.id,
@@ -110,10 +140,17 @@ def register_tokens_and_webhooks_routes(app) -> None:
         token = db.query(models.ApiToken).filter(models.ApiToken.id == token_id).first()
         if token is None or token.user_id != current_user.id:
             raise HTTPException(status_code=404, detail="Token not found")
-        # We delete rather than just setting ``revoked_at`` because a revoked
-        # token has no future use; this also frees up the unique hash slot.
-        db.delete(token)
-        db.commit()
+        if token.revoked_at is None:
+            # Soft-delete: keep the row (name/prefix/timestamps) as forensic
+            # history. Auth already rejects revoked tokens, listing filters
+            # them out, and re-revoking is a no-op (idempotent 204).
+            token_name, token_prefix = token.name, token.prefix
+            token.revoked_at = datetime.now(timezone.utc)
+            db.commit()
+            _record_token_audit(
+                db, current_user, "DELETE", token.id,
+                f"Revoked API token '{token_name}' ({token_prefix})",
+            )
         return
 
     # ----------------------------- Webhooks -----------------------------

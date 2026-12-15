@@ -121,6 +121,28 @@ def test_api_token_credential_cannot_manage_tokens(client):
     assert revoke.status_code == 403, revoke.text
     assert client.delete(f"/api-tokens/{body['id']}").status_code == 204
 
+    # Revocation is a soft delete: hidden from the owner's list, idempotent
+    # on repeat, retained in the DB, and recorded in the audit trail.
+    assert client.get("/api-tokens").json() == []
+    assert client.delete(f"/api-tokens/{body['id']}").status_code == 204
+
+    from app import models
+
+    db = client.SessionLocal()
+    try:
+        row = db.query(models.ApiToken).filter(models.ApiToken.id == body["id"]).first()
+        assert row is not None and row.revoked_at is not None
+        descriptions = [
+            entry.description or ""
+            for entry in db.query(models.AuditTrail).filter(
+                models.AuditTrail.user_id == row.user_id
+            ).all()
+        ]
+        assert any("Created API token" in text for text in descriptions)
+        assert any("Revoked API token" in text for text in descriptions)
+    finally:
+        db.close()
+
 
 def test_api_token_last_used_throttled_and_inactive_not_bumped(client):
     from datetime import datetime, timedelta, timezone
