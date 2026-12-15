@@ -114,7 +114,7 @@ export function DocShareDialog({ docId, projectId, open, onOpenChange, onScopeCh
     loadInfo();
     if (projectId) {
       projectAssignmentsAPI.listMembers(projectId).then(setMembers).catch(() => setMembers([]));
-      projectsAPI.getAll(0, 200).then((rows: ProjectLite[]) => setProjects(rows || [])).catch(() => setProjects([]));
+      projectsAPI.getAllPaged().then((rows: ProjectLite[]) => setProjects(rows || [])).catch(() => setProjects([]));
     }
   }, [open, projectId, loadInfo]);
 

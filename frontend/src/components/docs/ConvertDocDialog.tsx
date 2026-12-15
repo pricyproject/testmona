@@ -100,7 +100,7 @@ export function ConvertDocDialog({ doc, open, onOpenChange, onConverted }: Props
     const token = ++projectsTokenRef.current;
     setProjectsLoading(true);
     setProjectsError(false);
-    projectsAPI.getAll().then((data: any) => {
+    projectsAPI.getAllPaged().then((data: any) => {
       if (token !== projectsTokenRef.current) return;
       const list: Project[] = Array.isArray(data) ? data : data?.items ?? [];
       setProjects(list);

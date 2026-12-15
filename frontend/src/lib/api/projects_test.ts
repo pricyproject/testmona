@@ -32,11 +32,26 @@ export const projectsAPI = {
   ) => {
     const all: any[] = [];
     // Bounded so a server that keeps returning full pages can't spin forever.
-    for (let page = 0; page < 100; page += 1) {
-      const batch = await projectsAPI.getAll(page * pageSize, pageSize, filters);
+    const MAX_PAGES = 100;
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const params = new URLSearchParams({
+        skip: (page * pageSize).toString(),
+        limit: pageSize.toString(),
+      });
+      if (filters.status) params.append('status', filters.status);
+      if (filters.includeArchived !== undefined) params.append('include_archived', String(filters.includeArchived));
+      const response = await api.get(`/projects?${params}`);
+      const batch = response.data;
       if (!Array.isArray(batch) || batch.length === 0) break;
       all.push(...batch);
-      if (batch.length < pageSize) break;
+      // Stop on the server-reported total instead of only on a short page:
+      // a total that is an exact multiple of pageSize otherwise costs (and
+      // used to risk duplicating) one extra round trip.
+      const total = Number.parseInt(response.headers?.['x-total-count'] ?? '', 10);
+      if (Number.isFinite(total) ? all.length >= total : batch.length < pageSize) break;
+      if (page === MAX_PAGES - 1) {
+        console.warn(`getAllPaged stopped at ${MAX_PAGES} pages (${all.length} projects); the list may be truncated.`);
+      }
     }
     return all;
   },
