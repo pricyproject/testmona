@@ -5,8 +5,10 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { 
   ArrowLeft, Download, CheckCircle, XCircle, AlertTriangle,
-  Clock, FileText, Ban, RefreshCw
+  Clock, FileText, Ban, RefreshCw, Search
 } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { customFieldsAPI, projectsAPI, testRunsAPI, testResultsAPI } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -69,6 +71,8 @@ function RunReportPage() {
   const [auxLoadFailed, setAuxLoadFailed] = useState(false);
   const [customFieldsLoadFailed, setCustomFieldsLoadFailed] = useState(false);
   const [resultsLoadFailed, setResultsLoadFailed] = useState(false);
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportStatusFilter, setReportStatusFilter] = useState<string>('all');
   // Captured once so the printed "generated at" stamp does not drift between
   // re-renders while the user is printing.
   const [generatedAt] = useState(() => new Date());
@@ -300,6 +304,26 @@ function RunReportPage() {
   );
   const executedResultsCount = executedResults.length;
   const averageExecutionSeconds = executedResultsCount > 0 ? Math.round(totalExecutionSeconds / executedResultsCount) : 0;
+
+  // The report table was previously all-or-nothing: every result rendered,
+  // with no way to find the failures in a large run. Summary cards and the
+  // JSON export intentionally keep using the full, unfiltered set.
+  const filteredResults = testResults.filter((result) => {
+    if (reportStatusFilter !== 'all' && normalizeResultStatus(result.status) !== reportStatusFilter) return false;
+    const query = reportSearch.trim().toLowerCase();
+    if (!query) return true;
+    const searchableFields = [
+      result.test_case?.title,
+      testRun ? testCaseScopedKey(result.test_case ?? { id: result.test_case_id }, testRun.project_id) : '',
+      result.test_case?.section?.name,
+      result.comments,
+      result.actual_result,
+      result.blocker_reason,
+      getExecutorName(result),
+      getStatusLabel(result.status),
+    ];
+    return searchableFields.some((field) => String(field || '').toLowerCase().includes(query));
+  });
 
   const handleDownloadJSON = () => {
     if (!testRun) return;
@@ -696,6 +720,36 @@ function RunReportPage() {
       <Card className="print:rounded-none print:border-0 print:shadow-none">
         <CardHeader className="print:p-0 print:pb-2">
           <CardTitle className="text-base">{t('testResultsTitle')}</CardTitle>
+          <div className="mt-3 flex flex-col gap-2 print:hidden sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Search className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground ${isRTL ? 'right-3' : 'left-3'}`} />
+              <Input
+                value={reportSearch}
+                onChange={(event) => setReportSearch(event.target.value)}
+                aria-label={t('searchTestResultsPlaceholder')}
+                placeholder={t('searchTestResultsPlaceholder')}
+                className={isRTL ? 'pr-9' : 'pl-9'}
+              />
+            </div>
+            <Select value={reportStatusFilter} onValueChange={setReportStatusFilter}>
+              <SelectTrigger className="sm:w-44" aria-label={t('statusLabel')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('allStatuses')}</SelectItem>
+                <SelectItem value="pass">{t('passed')}</SelectItem>
+                <SelectItem value="fail">{t('failed')}</SelectItem>
+                <SelectItem value="block">{t('blocked')}</SelectItem>
+                <SelectItem value="skip">{t('skipped')}</SelectItem>
+                <SelectItem value="not_started">{t('notStarted')}</SelectItem>
+              </SelectContent>
+            </Select>
+            {filteredResults.length !== testResults.length && (
+              <span className="text-xs text-muted-foreground">
+                {t('filteredResultsCount', { shown: String(filteredResults.length), total: String(testResults.length) })}
+              </span>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="print:p-0">
           <div className="overflow-x-auto print:overflow-visible">
@@ -715,10 +769,10 @@ function RunReportPage() {
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {testResults.length === 0 && (
-                  <tr><td colSpan={10} className="px-4 py-8 text-center text-muted-foreground">{resultsLoadFailed ? t('failedToLoadData') : t('runHasNoTestCases')}</td></tr>
+                {filteredResults.length === 0 && (
+                  <tr><td colSpan={10} className="px-4 py-8 text-center text-muted-foreground">{resultsLoadFailed ? t('failedToLoadData') : testResults.length === 0 ? t('runHasNoTestCases') : t('noMatchingTestResults')}</td></tr>
                 )}
-                {testResults.map((result) => {
+                {filteredResults.map((result) => {
                   const resultCustomFields = getResultCustomFields(result);
                   return (
                   <tr key={result.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 print:break-inside-avoid print:hover:bg-white">
