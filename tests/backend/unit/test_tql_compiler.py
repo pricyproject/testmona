@@ -517,3 +517,16 @@ def test_single_quoted_strings_and_unicode_barewords():
     assert single == double
     compiled = compile_tql("summary = café", DEFECT_REGISTRY, CTX)
     assert compiled.where is not None
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_string_escapes_decode_distinctly():
+    from app.services.tql import parse
+    def val(q):
+        return parse(q).where.value.value
+    assert val(r'summary = "a\nb"') == "a\nb"
+    assert val(r'summary = "a\\nb"') == r"a\nb"
+    assert val(r'summary = "a\tb"') == "a\tb"
+    assert val(r'summary = "a\"b"') == 'a"b'
+    assert val(r"summary = 'a\'b'") == "a'b"
+    assert val(r'summary = "a\qb"') == r"a\qb"

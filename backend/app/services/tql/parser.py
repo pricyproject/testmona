@@ -15,6 +15,8 @@ reserved; to use one as a literal value, quote it (``status = "in"``).
 
 from __future__ import annotations
 
+import re
+
 from .errors import TQLError
 from . import nodes
 
@@ -124,9 +126,18 @@ def _build():
     class _ToAst(Transformer):
         # --- values ---
         def string(self, tok):
-            # ESCAPED_STRING includes the surrounding quotes and backslash escapes.
+            # ESCAPED_STRING/SQ_STRING include the surrounding quotes. Decode the
+            # standard escapes (\\, \", \', \n, \t, \r) in a single pass so that
+            # e.g. \\n stays a literal backslash+n while \n becomes a newline;
+            # unknown escapes keep their backslash.
             raw = str(tok)[1:-1]
-            return nodes.StringVal(raw.replace('\\"', '"').replace("\\\\", "\\"))
+            decoded = re.sub(
+                r"\\(.)",
+                lambda m: {"n": "\n", "t": "\t", "r": "\r"}.get(m.group(1), m.group(1) if m.group(1) in '\\"\'' else "\\" + m.group(1)),
+                raw,
+                flags=re.S,
+            )
+            return nodes.StringVal(decoded)
 
         def number(self, tok):
             return nodes.NumberVal(float(tok))
