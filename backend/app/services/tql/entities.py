@@ -329,7 +329,10 @@ def _scoped_query(db: Session, spec: EntitySpec, project_id: int, tql: Optional[
         if compiled.order_by:
             order_by = compiled.order_by
 
-    return query.order_by(*order_by)
+    # Tiebreak on the primary key so offset pagination is stable when the
+    # requested/default ordering ties (same created_at, ORDER BY priority…):
+    # without it, equal-key rows may repeat or vanish across pages.
+    return query.order_by(*order_by, spec.model.id.asc())
 
 
 def execute_search(
@@ -347,6 +350,10 @@ def execute_search(
     ``total`` is the full match count and ``count`` is this page's size. Raises
     :class:`TQLError` for any unknown entity or query problem (HTTP 400).
     """
+    if limit < 1:
+        raise TQLError("limit must be at least 1.")
+    if offset < 0:
+        raise TQLError("offset must not be negative.")
     spec = get_entity(entity_key)
     query = _scoped_query(db, spec, project_id, tql, context)
 
@@ -377,6 +384,8 @@ def export_search(
     Returns ``(entity_key, [serialized_row, ...])``. Raises :class:`TQLError`
     for any unknown entity or query problem.
     """
+    if cap < 1:
+        raise TQLError("cap must be at least 1.")
     spec = get_entity(entity_key)
     query = _scoped_query(db, spec, project_id, tql, context)
     rows = query.limit(cap).all()

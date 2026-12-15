@@ -400,6 +400,35 @@ def test_testcase_keyword_fields_cover_stored_values_and_case():
 
 
 @pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_pagination_stable_when_ordering_ties():
+    from app import models
+
+    db = _fresh_db()
+    db.add(models.User(id=1, username="u", email="u@x.com", hashed_password="x", full_name="U"))
+    db.add(models.Project(id=1, name="P1", owner_id=1))
+    stamp = datetime(2026, 6, 1, 12, 0, 0)
+    for i in range(1, 7):
+        db.add(models.Defect(id=i, title=f"d{i}", defect_id=f"DEF-{i}", project_id=1,
+                             reported_by=1, created_at=stamp))
+    db.commit()
+
+    seen = []
+    for offset in (0, 2, 4):
+        page = execute_search(db, "defects", 1, "ORDER BY created DESC", CTX, limit=2, offset=offset)
+        seen += [r["key"] for r in page["results"]]
+    assert sorted(seen) == [f"DEF-{i}" for i in range(1, 7)]
+    assert len(seen) == len(set(seen))
+
+
+def test_search_limit_guards(seeded_db):
+    with pytest.raises(TQLError):
+        execute_search(seeded_db, "defects", 1, "", CTX, limit=-1)
+    with pytest.raises(TQLError):
+        execute_search(seeded_db, "defects", 1, "", CTX, limit=1, offset=-1)
+    with pytest.raises(TQLError):
+        export_search(seeded_db, "defects", 1, "", CTX, cap=-1)
+
+
 def test_key_field_queryable_and_case_insensitive_on_all_entities():
     from app import models
 
