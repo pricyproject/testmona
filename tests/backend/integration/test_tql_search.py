@@ -26,9 +26,10 @@ from app.services.tql.compiler import _compile_node
 from app.services.tql import nodes
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 
-from conftest import make_http_client
+from conftest import make_http_client, seed_admin_project_member
 
 client = make_http_client()
+member_client = make_http_client(seed_fn=seed_admin_project_member)
 
 
 CTX = EvalContext(current_user_id=42, now=datetime(2026, 6, 3, tzinfo=timezone.utc))
@@ -485,3 +486,89 @@ def test_export_of_empty_result_is_header_only_csv(client):
     lines = resp.text.strip().splitlines()
     assert len(lines) == 1
     assert "key" in lines[0] and "title" in lines[0]
+
+
+def _set_project_features(http_client, features):
+    from app import models
+    db = http_client.SessionLocal()
+    project = db.query(models.Project).filter(models.Project.id == http_client.project_id).first()
+    project.features = features
+    db.commit()
+    db.close()
+
+
+def test_advanced_search_feature_guard_covers_entities_and_saved(client):
+    _set_project_features(client, {"advanced_search": False})
+    assert client.get("/advanced-search/entities",
+                      params={"project_id": client.project_id}).status_code == 403
+    assert client.get("/advanced-search/saved",
+                      params={"project_id": client.project_id}).status_code == 403
+    resp = client.post("/advanced-search/saved", json={
+        "project_id": client.project_id, "name": "x", "entity": "defects", "tql": "status = OPEN",
+    })
+    assert resp.status_code == 403
+
+
+def test_saved_search_rejects_disabled_entity_and_blank_name(client):
+    _set_project_features(client, {"defects": False})
+    resp = client.post("/advanced-search/saved", json={
+        "project_id": client.project_id, "name": "x", "entity": "defects", "tql": "status = OPEN",
+    })
+    assert resp.status_code == 403
+    resp = client.post("/advanced-search/saved", json={
+        "project_id": client.project_id, "name": "   ", "entity": "requirements", "tql": "",
+    })
+    assert resp.status_code == 422
+
+
+def test_saved_search_upsert_is_case_insensitive_and_delete_is_project_scoped(client):
+    from app import models
+
+    def save(name, tql):
+        return client.post("/advanced-search/saved", json={
+            "project_id": client.project_id, "name": name, "entity": "defects", "tql": tql,
+        })
+
+    assert save("Mine", "status = OPEN").status_code == 201
+    assert save("mine", "status = CLOSED").status_code == 201
+    listed = client.get("/advanced-search/saved", params={"project_id": client.project_id}).json()["saved"]
+    assert len(listed) == 1 and listed[0]["tql"] == "status = CLOSED"
+    saved_id = listed[0]["id"]
+
+    db = client.SessionLocal()
+    owner_id = db.query(models.Project).filter(models.Project.id == client.project_id).first().owner_id
+    other = models.Project(name="Other", owner_id=owner_id)
+    db.add(other)
+    db.commit()
+    db.refresh(other)
+    other_id = other.id
+    db.close()
+
+    assert client.request("DELETE", f"/advanced-search/saved/{saved_id}",
+                          params={"project_id": other_id}).status_code == 404
+    assert client.request("DELETE", f"/advanced-search/saved/{saved_id}",
+                          params={"project_id": client.project_id}).status_code == 204
+    listed = client.get("/advanced-search/saved", params={"project_id": client.project_id}).json()["saved"]
+    assert listed == []
+
+
+def test_viewer_cannot_create_saved_search(member_client):
+    from app import models
+
+    db = member_client.SessionLocal()
+    assign = db.query(models.ProjectAssignment).filter(
+        models.ProjectAssignment.user_id == member_client.member_id).first()
+    assign.role = models.Role.VIEWER
+    db.commit()
+    db.close()
+
+    member_client.set_current_user(member_client.member_id)
+    # Read access still works…
+    assert member_client.get("/advanced-search/saved",
+                             params={"project_id": member_client.project_id}).status_code == 200
+    # …but creating (let alone sharing) a saved search is a write.
+    resp = member_client.post("/advanced-search/saved", json={
+        "project_id": member_client.project_id, "name": "viewer-saved",
+        "entity": "defects", "tql": "status = OPEN", "is_shared": True,
+    })
+    assert resp.status_code == 403

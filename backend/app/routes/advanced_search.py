@@ -16,6 +16,7 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import models, rbac, schemas
@@ -88,6 +89,14 @@ class SavedSearchCreate(BaseModel):
     tql: str = Field(default="", max_length=2000)
     is_shared: bool = False
 
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("Name must not be blank")
+        return cleaned
+
 
 class TqlBuildRequest(BaseModel):
     project_id: int
@@ -137,7 +146,8 @@ def register_advanced_search_routes(app) -> None:
                 detail=f"The '{entity}' entity is disabled for this project",
             )
 
-    @app.get("/advanced-search/entities", tags=["Advanced Search"])
+    @app.get("/advanced-search/entities", tags=["Advanced Search"],
+             dependencies=[Depends(require_project_feature("advanced_search"))])
     def get_advanced_search_entities(
         project_id: int,
         db: Session = Depends(get_db),
@@ -354,7 +364,8 @@ def register_advanced_search_routes(app) -> None:
 
     # --- saved searches (persisted as SavedFilter, scope=advanced_search) -----
 
-    @app.get("/advanced-search/saved", tags=["Advanced Search"])
+    @app.get("/advanced-search/saved", tags=["Advanced Search"],
+             dependencies=[Depends(require_project_feature("advanced_search"))])
     def list_saved_searches(
         project_id: int,
         db: Session = Depends(get_db),
@@ -380,14 +391,20 @@ def register_advanced_search_routes(app) -> None:
             out.append(view)
         return {"saved": out}
 
-    @app.post("/advanced-search/saved", status_code=201, tags=["Advanced Search"])
+    @app.post("/advanced-search/saved", status_code=201, tags=["Advanced Search"],
+              dependencies=[Depends(require_project_feature("advanced_search"))])
     def create_saved_search(
         payload: SavedSearchCreate,
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
         """Validate a query and persist it (text + structured AST) for reuse."""
-        _require_project_access(current_user, payload.project_id, db)
+        project = _require_project_access(current_user, payload.project_id, db)
+        # Persisting (especially shared) searches is a write: viewers with
+        # read access can run searches but not publish saved ones.
+        if not rbac.has_permission(current_user, "write", payload.project_id, db):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        _require_entity_enabled(project, payload.entity)
         try:
             spec = get_entity(payload.entity)
             # Validate the query against the entity, and capture the AST.
@@ -397,18 +414,25 @@ def register_advanced_search_routes(app) -> None:
             raise HTTPException(status_code=400, detail=str(exc))
 
         name = payload.name.strip()
-        existing = (
-            db.query(models.SavedFilter)
-            .filter(
-                models.SavedFilter.user_id == current_user.id,
-                models.SavedFilter.project_id == payload.project_id,
-                models.SavedFilter.scope == SAVED_SEARCH_SCOPE,
-                models.SavedFilter.name == name,
+
+        def _find_existing():
+            # Names are unique per owner/project/scope, matched
+            # case-insensitively so "Mine" and "mine" upsert the same row.
+            candidates = (
+                db.query(models.SavedFilter)
+                .filter(
+                    models.SavedFilter.user_id == current_user.id,
+                    models.SavedFilter.project_id == payload.project_id,
+                    models.SavedFilter.scope == SAVED_SEARCH_SCOPE,
+                )
+                .all()
             )
-            .first()
-        )
+            return next((c for c in candidates if c.name.lower() == name.lower()), None)
+
         definition = {"entity": payload.entity, "tql": payload.tql, "ast": ast}
+        existing = _find_existing()
         if existing is not None:
+            existing.name = name
             existing.definition = definition
             existing.is_shared = payload.is_shared
             row = existing
@@ -422,19 +446,36 @@ def register_advanced_search_routes(app) -> None:
                 is_shared=payload.is_shared,
             )
             db.add(row)
-        safe_commit(db)
+        try:
+            safe_commit(db)
+        except IntegrityError:
+            # Lost a concurrent-insert race on the unique name constraint:
+            # roll back and upsert the winner's row instead of 500ing.
+            db.rollback()
+            raced = _find_existing()
+            if raced is None:
+                raise HTTPException(status_code=409, detail="A saved search with this name already exists")
+            raced.name = name
+            raced.definition = definition
+            raced.is_shared = payload.is_shared
+            row = raced
+            safe_commit(db)
         db.refresh(row)
         view = _saved_search_view(row)
         view["is_owner"] = True
         return view
 
-    @app.delete("/advanced-search/saved/{saved_id}", status_code=204, tags=["Advanced Search"])
+    @app.delete("/advanced-search/saved/{saved_id}", status_code=204, tags=["Advanced Search"],
+                dependencies=[Depends(require_project_feature("advanced_search"))])
     def delete_saved_search(
         saved_id: int,
+        project_id: Optional[int] = Query(None),
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
         """Delete one of the user's own saved searches."""
+        if project_id is not None:
+            _require_project_access(current_user, project_id, db)
         row = (
             db.query(models.SavedFilter)
             .filter(
@@ -443,7 +484,7 @@ def register_advanced_search_routes(app) -> None:
             )
             .first()
         )
-        if row is None:
+        if row is None or (project_id is not None and row.project_id != project_id):
             raise HTTPException(status_code=404, detail="Saved search not found")
         if row.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="You can only delete your own saved searches")
