@@ -442,13 +442,20 @@ class VersioningService:
             CustomFieldValue.test_case_id == test_case_id
         ).all()
         
-        entries = []
-        for value in values:
-            field_def = self.db.query(CustomFieldDefinition).filter(
-                CustomFieldDefinition.id == value.field_definition_id
-            ).first()
-            if field_def:
-                entries.append((field_def, value))
+        # Batch-load definitions instead of one query per value.
+        definition_ids = {value.field_definition_id for value in values}
+        definitions_by_id = {}
+        if definition_ids:
+            definitions_by_id = {
+                d.id: d for d in self.db.query(CustomFieldDefinition).filter(
+                    CustomFieldDefinition.id.in_(definition_ids)
+                ).all()
+            }
+        entries = [
+            (definitions_by_id[value.field_definition_id], value)
+            for value in values
+            if value.field_definition_id in definitions_by_id
+        ]
 
         # Key by name for readable diffs, but disambiguate duplicate names
         # (two fields can share a name across entity types) so entries do
