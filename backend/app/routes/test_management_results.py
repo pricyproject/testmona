@@ -38,9 +38,20 @@ def register_result_routes(app):
         failed = len([s for s in statuses if s == ResultStatus.FAIL.value])
         skipped = len([s for s in statuses if s == ResultStatus.SKIP.value])
         blocked = len([s for s in statuses if s == ResultStatus.BLOCK.value])
-        
-        pass_rate = (passed / total_tests * 100) if total_tests > 0 else 0
-        execution_time = sum([r.execution_time or 0 for r in test_results])
+
+        # Pass rate is over EXECUTED results (pass/fail/skip/block), matching
+        # the run-detail/report-page math and the milestone/test-plan rollups;
+        # dividing by total made an in-progress run's rate shrink as cases
+        # were added. Likewise only executed rows contribute execution time,
+        # so a stale execution_time on a not_started row cannot inflate it.
+        executed = passed + failed + skipped + blocked
+        pass_rate = (passed / executed * 100) if executed > 0 else 0
+        execution_time = sum(
+            r.execution_time or 0
+            for r, s in zip(test_results, statuses)
+            if s in (ResultStatus.PASS.value, ResultStatus.FAIL.value,
+                     ResultStatus.SKIP.value, ResultStatus.BLOCK.value)
+        )
         
         return schemas.TestRunStatistics(
             total_tests=total_tests,

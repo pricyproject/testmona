@@ -13,6 +13,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { CustomFieldDefinition, TestResult } from '@/types';
 import { formatDurationSeconds } from '@/utils/timeFormat';
+import { testCaseScopedKey } from '@/lib/utils';
 import type { TranslationKey } from '@/locales/translations';
 
 type ReportCustomFieldValue = {
@@ -314,6 +315,12 @@ function RunReportPage() {
       },
       results: testResults.map(result => ({
         testCaseId: result.test_case_id,
+        // Human short key (P<project>-TC-007) alongside the global id, so
+        // downstream tools can correlate with automation tokens/logs.
+        testCaseKey: testCaseScopedKey(
+          result.test_case ?? { id: result.test_case_id },
+          testRun.project_id ?? (projectId ? Number(projectId) : null),
+        ),
         testCaseTitle: result.test_case?.title ?? null,
         sectionId: result.test_case?.section_id ?? null,
         sectionName: result.test_case?.section?.name ?? null,
@@ -329,6 +336,10 @@ function RunReportPage() {
         executionTimeSeconds: result.execution_time ?? null,
         customFields: getResultCustomFieldMap(result),
         comments: result.comments ?? null,
+        // Failure/stack details live here, not in comments (CI imports put a
+        // generic "Imported from CI (failure)" in comments) — omitting this
+        // made JSON reports unable to say why anything failed.
+        actualResult: result.actual_result ?? null,
       })),
     };
 
@@ -656,18 +667,19 @@ function RunReportPage() {
                   <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('executedAt')}</th>
                   <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('duration')}</th>
                   <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('comments')}</th>
+                  <th className="px-4 py-2 text-start print:px-2 print:py-1">{t('actualResultLabel')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {testResults.length === 0 && (
-                  <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-500">{t('noMatchingTestResults')}</td></tr>
+                  <tr><td colSpan={10} className="px-4 py-8 text-center text-gray-500">{t('noMatchingTestResults')}</td></tr>
                 )}
                 {testResults.map((result) => (
                   <tr key={result.id} className="hover:bg-gray-50 print:break-inside-avoid print:hover:bg-white">
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">
                       <div>
                         <p className="font-medium">{result.test_case?.title || t('unknownTestCase')}</p>
-                        <p className="text-xs text-gray-500">TC-{result.test_case?.project_seq ?? result.test_case_id}</p>
+                        <p className="text-xs text-gray-500">{testCaseScopedKey(result.test_case ?? { id: result.test_case_id }, testRun.project_id)}</p>
                       </div>
                     </td>
                     <td className="px-4 py-2 print:px-2 print:py-1 print:align-top">
@@ -708,6 +720,11 @@ function RunReportPage() {
                     </td>
                     <td className="px-4 py-2 text-xs print:px-2 print:py-1 print:align-top">{formatDurationSeconds(result.execution_time, t)}</td>
                     <td className="px-4 py-2 text-xs print:px-2 print:py-1 print:align-top">{result.comments || '-'}</td>
+                    <td className="px-4 py-2 text-xs print:px-2 print:py-1 print:align-top">
+                      {result.actual_result ? (
+                        <span dir="auto" className="whitespace-pre-wrap break-words">{result.actual_result}</span>
+                      ) : '-'}
+                    </td>
                   </tr>
                 ))}
               </tbody>

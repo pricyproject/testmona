@@ -518,6 +518,42 @@ def test_import_results_records_build_and_commit_once(http_client):
     assert description.count("CI build build-42, commit abc123") == 1
 
 
+def test_statistics_pass_rate_and_time_exclude_not_started(http_client):
+    """Pass rate is over executed results, matching the report page and the
+    milestone/test-plan rollups; a stale execution_time on a not_started row
+    must not inflate the total."""
+    from app import models
+
+    db = http_client.SessionLocal()
+    try:
+        result = db.query(models.TestResult).filter_by(test_case_id=http_client.login_id).one()
+        result.execution_time = 99  # stale value on a not-started row
+        db.commit()
+    finally:
+        db.close()
+
+    resp = http_client.get(f"/test-runs/{http_client.run_id}/statistics")
+    assert resp.status_code == 200, resp.text
+    stats = resp.json()
+    assert stats["total_tests"] == 1
+    assert stats["passed"] == 0
+    assert stats["pass_rate"] == 0
+    assert stats["execution_time"] == 0
+
+    payload = _junit_bytes(("[TC-007] login works", False))
+    resp = http_client.post(
+        f"/test-runs/{http_client.run_id}/import-results",
+        files={"file": ("junit.xml", payload, "application/xml")},
+        data={},
+    )
+    assert resp.status_code == 200, resp.text
+    resp = http_client.get(f"/test-runs/{http_client.run_id}/statistics")
+    stats = resp.json()
+    assert stats["passed"] == 1
+    assert stats["pass_rate"] == 100
+    assert stats["execution_time"] != 99
+
+
 def test_import_results_rejects_oversized_build_fields(http_client):
     payload = _junit_bytes(("[TC-007] login works", False))
     resp = http_client.post(
