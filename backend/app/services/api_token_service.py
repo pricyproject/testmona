@@ -1,6 +1,6 @@
 """API token issuance and verification.
 
-Tokens are formatted as ``tmona_<22-char-random>``. We never store the raw
+Tokens are formatted as ``tmona_<32-char-random>``. We never store the raw
 token — only a sha256 of it — so a database compromise doesn't leak usable
 credentials. The plaintext is returned exactly once on creation.
 """
