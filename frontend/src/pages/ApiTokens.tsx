@@ -43,7 +43,7 @@ interface TokenRow {
   created_at: string;
 }
 
-export function ApiTokens() {
+export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation();
   const { formatDateTime } = useDateFormat();
   const formatWhen = (value?: string | null, fallback = '-'): string => (value ? formatDateTime(value) || fallback : fallback);
@@ -157,14 +157,16 @@ export function ApiTokens() {
   };
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{t('apiTokens')}</h1>
-          <p className="text-sm text-muted-foreground">{t('apiTokensSubtitle')}</p>
-        </div>
+    <div className={embedded ? 'space-y-6' : 'p-6 space-y-6'}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {!embedded && (
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold tracking-tight">{t('apiTokens')}</h1>
+            <p className="text-sm text-muted-foreground">{t('apiTokensSubtitle')}</p>
+          </div>
+        )}
         {canWrite && (
-          <Button onClick={() => setCreateOpen(true)} className="gap-2">
+          <Button onClick={() => setCreateOpen(true)} className="shrink-0 gap-2 whitespace-nowrap">
             <Plus className="h-4 w-4" />
             {t('createApiToken')}
           </Button>

@@ -6,7 +6,7 @@
 //   - /projects/:id/test-management → singleTab="test-management"
 import { useSearchParams } from 'react-router-dom';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Globe, FileText, BrainCircuit, Link, Users, History } from 'lucide-react';
+import { Globe, FileText, BrainCircuit, Link, Users, History, KeyRound } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { isAdminUser } from '@/utils/roles';
@@ -16,6 +16,7 @@ import { IntegrationsTab } from './tabs/IntegrationsTab';
 import { UsersTab } from './tabs/UsersTab';
 import { AuditTab } from './tabs/AuditTab';
 import { AIManagerTab } from './tabs/AIManagerTab';
+import { ApiTokens } from '../ApiTokens';
 
 const TAB_TRIGGER_CLASS =
   'inline-flex items-center justify-center whitespace-nowrap rounded-sm px-4 py-2 text-sm font-medium ring-offset-background transition-all focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs';
@@ -33,10 +34,10 @@ export function Settings({ adminMode = false, projectId, singleTab }: { adminMod
   const allowedTabs = singleTab
     ? [singleTab]
     : adminMode
-    ? ['general', 'integrations', 'users', 'audit']
+    ? ['general', 'integrations', 'users', 'audit', 'api-tokens']
     : admin
-    ? ['general', 'ai-manager']
-    : ['general'];
+    ? ['general', 'ai-manager', 'api-tokens']
+    : ['general', 'api-tokens'];
   const rawTab = singleTab || searchParams.get('tab') || 'general';
   const activeTab = allowedTabs.includes(rawTab) ? rawTab : allowedTabs[0];
 
@@ -63,6 +64,12 @@ export function Settings({ adminMode = false, projectId, singleTab }: { adminMod
             <TabsTrigger value="general" className={TAB_TRIGGER_CLASS}>
               <Globe className="mr-2 h-4 w-4 rtl:ml-2 rtl:mr-0" />
               {t('general')}
+            </TabsTrigger>
+          )}
+          {!singleTab && (
+            <TabsTrigger value="api-tokens" className={TAB_TRIGGER_CLASS}>
+              <KeyRound className="mr-2 h-4 w-4 rtl:ml-2 rtl:mr-0" />
+              {t('apiTokens')}
             </TabsTrigger>
           )}
           {singleTab === 'test-management' && (
@@ -100,6 +107,12 @@ export function Settings({ adminMode = false, projectId, singleTab }: { adminMod
         <TabsContent value="general" className="space-y-6">
           <GeneralTab />
         </TabsContent>
+
+        {!singleTab && (
+          <TabsContent value="api-tokens" className="space-y-6">
+            <ApiTokens embedded />
+          </TabsContent>
+        )}
 
         <TabsContent value="test-management" className="space-y-6">
           <TestManagementTab projectId={projectId} />
