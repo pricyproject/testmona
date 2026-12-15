@@ -10,6 +10,7 @@ from typing import Any, List, Optional
 from .. import crud, schemas, auth, rbac, models
 from ..database import get_db
 from ..auth import get_current_active_user
+from ..feature_guard import require_project_feature
 from ..crud import (
     create_traceability_matrix_entry, get_traceability_matrix_entries, get_traceability_matrix,
     update_traceability_matrix_entry, delete_traceability_matrix_entry,
@@ -28,7 +29,7 @@ logger = logging.getLogger(__name__)
 def register_traceability_coverage_routes(app):
     """Register traceability, coverage, and Jira integration routes with the FastAPI app."""
 
-    @app.get("/analytics/traceability-matrix")
+    @app.get("/analytics/traceability-matrix", dependencies=[Depends(require_project_feature("reports"))])
     def get_traceability_matrix_get(
         project_id: int,
         priority: Optional[str] = Query(None, description="Filter by requirement priority (low/medium/high/critical)"),

@@ -768,7 +768,7 @@ def _json_download_response(report, payload):
 def register_analytics_dashboard_routes(app):
     """Register analytics and dashboard routes with the FastAPI app."""
 
-    @app.get("/analytics/dashboard/analytics")
+    @app.get("/analytics/dashboard/analytics", dependencies=[Depends(require_project_feature("reports"))])
     def get_dashboard_analytics_get(
         project_id: int,
         time_range: str = "7d",
@@ -787,7 +787,7 @@ def register_analytics_dashboard_routes(app):
             logger.warning(f"Error in get_dashboard_analytics_get: {e}")
             raise HTTPException(status_code=500, detail="Failed to generate analytics")
 
-    @app.get("/analytics/time-series")
+    @app.get("/analytics/time-series", dependencies=[Depends(require_project_feature("reports"))])
     def get_analytics_time_series(
         project_id: int,
         time_range: str = "30d",
@@ -901,7 +901,7 @@ def register_analytics_dashboard_routes(app):
             },
         }
 
-    @app.get("/analytics/granular-insights")
+    @app.get("/analytics/granular-insights", dependencies=[Depends(require_project_feature("reports"))])
     def get_granular_insights_get(
         project_id: int,
         filter_type: str = "all",
@@ -961,7 +961,7 @@ def register_analytics_dashboard_routes(app):
             "insights": insights,
         }
 
-    @app.get("/analytics/coverage-reports")
+    @app.get("/analytics/coverage-reports", dependencies=[Depends(require_project_feature("reports"))])
     def get_coverage_reports_get(
         project_id: int,
         db: Session = Depends(get_db),
@@ -972,7 +972,7 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         return [build_coverage_report(db, project_id)]
 
-    @app.post("/analytics/coverage-reports/generate")
+    @app.post("/analytics/coverage-reports/generate", dependencies=[Depends(require_project_feature("reports"))])
     def generate_coverage_report_post(
         request: dict,
         db: Session = Depends(get_db),
@@ -986,7 +986,7 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         return build_coverage_report(db, project_id, generated=True)
 
-    @app.get("/analytics/test-execution-status")
+    @app.get("/analytics/test-execution-status", dependencies=[Depends(require_project_feature("reports"))])
     def get_test_execution_status_get(
         project_id: int,
         db: Session = Depends(get_db),
@@ -1565,7 +1565,7 @@ def register_analytics_dashboard_routes(app):
         return get_test_step_results_by_test_result(db, test_result_id)
 
     # Shareable Reports
-    @app.post("/analytics/shareable-reports", response_model=schemas.ShareableReport)
+    @app.post("/analytics/shareable-reports", response_model=schemas.ShareableReport, dependencies=[Depends(require_project_feature("reports"))])
     def create_shareable_report_endpoint(
         request: schemas.ShareableReportRequest,
         db: Session = Depends(get_db),
@@ -1676,7 +1676,7 @@ def register_analytics_dashboard_routes(app):
         record_shareable_report_view(db, report)
         return _shareable_report_payload(db, report)
 
-    @app.get("/analytics/shareable-reports/{report_id}/preview")
+    @app.get("/analytics/shareable-reports/{report_id}/preview", dependencies=[Depends(require_project_feature("reports"))])
     def preview_shareable_report(
         report_id: int,
         db: Session = Depends(get_db),
@@ -1691,6 +1691,7 @@ def register_analytics_dashboard_routes(app):
     @app.get(
         "/analytics/shareable-reports/{report_id}/download",
         responses={400: {"description": "The requested export format is not enabled for this report"}},
+        dependencies=[Depends(require_project_feature("reports"))],
     )
     def download_shareable_report(
         report_id: int,
@@ -1736,7 +1737,7 @@ def register_analytics_dashboard_routes(app):
             return _csv_response(report, payload["report_content"])
         return _json_download_response(report, payload)
 
-    @app.put("/analytics/shareable-reports/{report_id}", response_model=schemas.ShareableReport)
+    @app.put("/analytics/shareable-reports/{report_id}", response_model=schemas.ShareableReport, dependencies=[Depends(require_project_feature("reports"))])
     def update_shareable_report_endpoint(
         report_id: int,
         report: dict,
@@ -1784,7 +1785,7 @@ def register_analytics_dashboard_routes(app):
 
         return db_report
 
-    @app.post("/analytics/shareable-reports/{report_id}/regenerate", response_model=schemas.ShareableReport)
+    @app.post("/analytics/shareable-reports/{report_id}/regenerate", response_model=schemas.ShareableReport, dependencies=[Depends(require_project_feature("reports"))])
     def regenerate_shareable_report(
         report_id: int,
         db: Session = Depends(get_db),
@@ -1815,7 +1816,7 @@ def register_analytics_dashboard_routes(app):
             report_data={"report_content": report_content},
         )
 
-    @app.delete("/analytics/shareable-reports/{report_id}", response_model=schemas.ShareableReport)
+    @app.delete("/analytics/shareable-reports/{report_id}", response_model=schemas.ShareableReport, dependencies=[Depends(require_project_feature("reports"))])
     def revoke_shareable_report(
         report_id: int,
         db: Session = Depends(get_db),
@@ -2011,7 +2012,7 @@ def register_analytics_dashboard_routes(app):
         return {"message": "Root cause analysis deleted successfully"}
 
     # Dashboard Widgets
-    @app.post("/analytics/dashboard-widgets", response_model=schemas.DashboardWidget)
+    @app.post("/analytics/dashboard-widgets", response_model=schemas.DashboardWidget, dependencies=[Depends(require_project_feature("reports"))])
     def create_dashboard_widget_endpoint(
         widget: schemas.DashboardWidgetCreate,
         db: Session = Depends(get_db),
@@ -2044,7 +2045,7 @@ def register_analytics_dashboard_routes(app):
         
         return db_widget
 
-    @app.get("/analytics/dashboard-widgets/{project_id}", response_model=List[schemas.DashboardWidget])
+    @app.get("/analytics/dashboard-widgets/{project_id}", response_model=List[schemas.DashboardWidget], dependencies=[Depends(require_project_feature("reports"))])
     def get_dashboard_widgets_endpoint(
         project_id: int,
         db: Session = Depends(get_db),
@@ -2055,7 +2056,7 @@ def register_analytics_dashboard_routes(app):
 
         return get_dashboard_widgets(db, current_user.id, project_id)
 
-    @app.put("/analytics/dashboard-widgets/{widget_id}", response_model=schemas.DashboardWidget)
+    @app.put("/analytics/dashboard-widgets/{widget_id}", response_model=schemas.DashboardWidget, dependencies=[Depends(require_project_feature("reports"))])
     def update_dashboard_widget_endpoint(
         widget_id: int,
         widget: dict,
@@ -2093,7 +2094,7 @@ def register_analytics_dashboard_routes(app):
 
         return db_widget
 
-    @app.get("/analytics/test-activity")
+    @app.get("/analytics/test-activity", dependencies=[Depends(require_project_feature("reports"))])
     def get_test_activity(
         project_id: int,
         start_date: str | None = None,
@@ -2208,7 +2209,7 @@ def register_analytics_dashboard_routes(app):
             'summary': summary,
         }
 
-    @app.delete("/analytics/dashboard-widgets/{widget_id}", response_model=schemas.MessageResponse)
+    @app.delete("/analytics/dashboard-widgets/{widget_id}", response_model=schemas.MessageResponse, dependencies=[Depends(require_project_feature("reports"))])
     def delete_dashboard_widget_endpoint(
         widget_id: int,
         db: Session = Depends(get_db),
