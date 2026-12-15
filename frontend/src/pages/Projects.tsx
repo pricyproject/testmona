@@ -34,7 +34,6 @@ import { formatNumber, formatServerDate, toLatinDigits } from '@/utils/datetime'
 import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import { useEnhancedApiCall } from '@/hooks/useEnhancedApiCall';
 import { useAppName } from '@/hooks/useAppName';
-import { getQueueSize } from '@/utils/requestQueue';
 import { projectImportExportAPI } from '@/api/projectImportExport';
 import { isAdminUser, normalizeRole, USER_ROLES } from '@/utils/roles';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -127,9 +126,8 @@ export function Projects() {
   const [showSlowConnection, setShowSlowConnection] = useState(true);
 
   // Enhanced error handling hooks
-  const { isOnline, wasOffline, isSlowConnection } = useNetworkStatus();
-  const { enhancedApiCall, enhancedBulkApiCall, getQueueStatus, clearRequestQueue, processQueuedRequests, isProcessingQueue } = useEnhancedApiCall();
-  const [queueSize, setQueueSize] = useState(0);
+  const { isOnline, isSlowConnection } = useNetworkStatus();
+  const { enhancedApiCall, enhancedBulkApiCall } = useEnhancedApiCall();
 
   // Bulk operations states
   const [selectedProjects, setSelectedProjects] = useState<Set<number>>(new Set());
@@ -336,25 +334,6 @@ export function Projects() {
       .then((rows) => { if (rows.length > 0) setArchivedProjects(rows); })
       .catch(() => { archivedProbeDoneRef.current = false; });
   }, [isLoading, isBackendDown, projects.length]);
-
-  // Monitor queue size
-  useEffect(() => {
-    const updateQueueSize = () => {
-      setQueueSize(getQueueSize());
-    };
-
-    updateQueueSize();
-    const interval = setInterval(updateQueueSize, 5000);
-
-    return () => clearInterval(interval);
-  }, []);
-
-  // Process queued requests when connection is restored
-  useEffect(() => {
-    if (isOnline && wasOffline && queueSize > 0) {
-      processQueuedRequests();
-    }
-  }, [isOnline, wasOffline, queueSize, processQueuedRequests]);
 
   // Auto-focus on project name input when dialog opens
   useEffect(() => {
@@ -1361,28 +1340,6 @@ export function Projects() {
                     <RefreshCw className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
                     {t('retryConnection')}
                   </Button>
-                  {!isOnline && queueSize > 0 && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={processQueuedRequests}
-                      disabled={isProcessingQueue}
-                      className="text-yellow-700 border-yellow-300 hover:bg-yellow-100 dark:text-yellow-300 dark:border-yellow-700 dark:hover:bg-yellow-900/30"
-                    >
-                      <Clock className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
-                      {t('processQueue')} ({n(queueSize)})
-                    </Button>
-                  )}
-                  {queueSize > 0 && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={clearRequestQueue}
-                      className={`${!isOnline ? 'text-yellow-700 border-yellow-300 hover:bg-yellow-100 dark:text-yellow-300 dark:border-yellow-700 dark:hover:bg-yellow-900/30' : 'text-red-700 border-red-300 hover:bg-red-100 dark:text-red-300 dark:border-red-700 dark:hover:bg-red-900/30'}`}
-                    >
-                      {t('clearQueue')}
-                    </Button>
-                  )}
                 </div>
               </div>
             </div>
