@@ -25,7 +25,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { Plus, FolderOpen, Settings, Trash2, TestTube, FileText, PlayCircle, ChevronRight, AlertTriangle, Edit, WifiOff, RefreshCw, Archive, Copy, Clock, CheckCircle2, Download, Upload, FileDown, FileUp, Filter, Eye, X, BarChart3, Layers3, Sparkles, Search, ArrowUpDown, User as UserIcon, ChevronLeft, Users } from 'lucide-react';
+import { Plus, FolderOpen, Settings, Trash2, TestTube, FileText, PlayCircle, ChevronRight, AlertTriangle, Edit, WifiOff, ServerOff, RefreshCw, Archive, Copy, Clock, CheckCircle2, Download, Upload, FileDown, FileUp, Filter, Eye, X, BarChart3, Layers3, Sparkles, Search, ArrowUpDown, User as UserIcon, ChevronLeft, Users } from 'lucide-react';
 import { useProjectStore, type Project } from '@/stores/projectStore';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -82,7 +82,7 @@ export function Projects() {
     [translate, n],
   );
   const { appName } = useAppName(false);
-  const { selectedProject, setSelectedProject, setProjects: setStoreProjects, removeProjects } = useProjectStore();
+  const { selectedProject, setSelectedProject, setProjects: setStoreProjects, addProject, removeProjects } = useProjectStore();
   const { user } = useAuthStore();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -108,6 +108,8 @@ export function Projects() {
   const [isCreating, setIsCreating] = useState(false);
   const projectNameInputRef = useRef<HTMLInputElement>(null);
   const archivedProbeDoneRef = useRef(false);
+  const archivedFetchSeqRef = useRef(0);
+  const portfolioRef = useRef<HTMLElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const createProjectTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -207,6 +209,7 @@ export function Projects() {
   );
 
   const fetchArchivedProjects = useCallback(async () => {
+    const seq = ++archivedFetchSeqRef.current;
     setIsArchivedLoading(true);
     setArchivedError(null);
 
@@ -217,10 +220,15 @@ export function Projects() {
         retryDelay: 1000,
         timeout: 30000,
         onRetry: (attempt) => {
+          if (seq !== archivedFetchSeqRef.current) return;
           setRetryCount(attempt);
         },
       }
     );
+
+    // A newer fetch (rapid switch toggling) supersedes this one; ignore its
+    // late result instead of overwriting fresher data / clearing the spinner.
+    if (seq !== archivedFetchSeqRef.current) return;
 
     if (result.data) {
       setArchivedProjects(result.data);
@@ -270,9 +278,17 @@ export function Projects() {
         }
       } else {
         console.error('Failed to fetch projects:', result.error);
-        setIsBackendDown(true);
-        setProjects([]);
-        setError(getApiErrorMessage(result.error, t('backendConnectionFailed')));
+        // Only network/transport and server-side failures mean "backend
+        // down". A 401/403/404 is a handled error state, not a dead server —
+        // and keep whatever list we already showed (keep-previous-data)
+        // instead of blanking the page and diverging from the store.
+        const status = result.error?.response?.status;
+        const backendLike = !status || status >= 500 || status === 408 || status === 429;
+        setIsBackendDown(backendLike);
+        setError(getApiErrorMessage(
+          result.error,
+          backendLike ? t('backendConnectionFailed') : t('failedToLoadProjects'),
+        ));
       }
 
       setIsRetrying(false);
@@ -385,9 +401,8 @@ export function Projects() {
       setIsRetrying(false);
 
       if (result.data) {
-        const updatedProjects = [...projects, result.data];
-        setProjects(updatedProjects);
-        setStoreProjects(updatedProjects);
+        setProjects((prev) => [...prev, result.data]);
+        addProject(result.data);
         // Select the new project so the switcher, sidebar, and dashboard scope
         // follow it instead of staying on "All projects".
         setSelectedProject(result.data);
@@ -581,10 +596,8 @@ export function Projects() {
     setIsDeletingProject(false);
 
     if (result.data) {
-      const updatedProjects = projects.filter(p => p.id !== projectToDelete.id);
-      const updatedArchivedProjects = archivedProjects.filter(p => p.id !== projectToDelete.id);
-      setProjects(updatedProjects);
-      setArchivedProjects(updatedArchivedProjects);
+      setProjects((prev) => prev.filter(p => p.id !== projectToDelete.id));
+      setArchivedProjects((prev) => prev.filter(p => p.id !== projectToDelete.id));
       // Also clears the navbar selection when the deleted project was the active
       // one, so the sidebar stops linking into a project that no longer exists.
       removeProjects([projectToDelete.id]);
@@ -644,15 +657,23 @@ export function Projects() {
     setIsUpdatingProject(false);
 
     if (result.data) {
-      const updatedProjects = projects.map(p =>
-        p.id === editingProject.id ? { ...p, name: editName.trim(), description: editDescription, updated_at: new Date().toISOString() } : p
-      );
-      const updatedArchivedProjects = archivedProjects.map(p =>
-        p.id === editingProject.id ? { ...p, name: editName.trim(), description: editDescription, updated_at: new Date().toISOString() } : p
-      );
-      setProjects(updatedProjects);
-      setArchivedProjects(updatedArchivedProjects);
-      setStoreProjects(updatedProjects);
+      // Trust the server payload (trimmed/escaped server-side, server clock)
+      // instead of fabricating the entry from raw form state.
+      const serverProject = result.data as Project;
+      const mergeInto = (list: Project[]) =>
+        list.map(p => (p.id === editingProject.id ? { ...p, ...serverProject } : p));
+      const wasInActiveList = projects.some(p => p.id === editingProject.id);
+      const updatedActive = mergeInto(projects);
+      setProjects((prev) => mergeInto(prev));
+      setArchivedProjects((prev) => mergeInto(prev));
+      if (wasInActiveList) {
+        setStoreProjects(updatedActive);
+      } else if (selectedProject?.id === editingProject.id) {
+        // Editing an archived project must not call setStoreProjects with the
+        // active-only list: the store would null the current selection as a
+        // side effect. Update the selection in place instead.
+        setSelectedProject({ ...selectedProject, ...serverProject });
+      }
 
       toast({
         title: t('success'),
@@ -746,8 +767,8 @@ export function Projects() {
         .filter(id => id !== null) as number[];
       const failedIds = selectedIds.filter(id => !successfullyDeletedIds.includes(id));
 
-      const updatedProjects = projects.filter(p => !successfullyDeletedIds.includes(p.id));
-      setProjects(updatedProjects);
+      setProjects((prev) => prev.filter(p => !successfullyDeletedIds.includes(p.id)));
+      setArchivedProjects((prev) => prev.filter(p => !successfullyDeletedIds.includes(p.id)));
       removeProjects(successfullyDeletedIds);
 
       if (bulkResult.failureCount > 0) {
@@ -817,8 +838,7 @@ export function Projects() {
       const archivedNow = projects
         .filter(p => successfullyArchivedIds.includes(p.id))
         .map(p => ({ ...p, status: 'archived' }));
-      const updatedProjects = projects.filter(p => !successfullyArchivedIds.includes(p.id));
-      setProjects(updatedProjects);
+      setProjects((prev) => prev.filter(p => !successfullyArchivedIds.includes(p.id)));
       if (showArchivedProjects) {
         setArchivedProjects(prev => [...archivedNow, ...prev.filter(p => !successfullyArchivedIds.includes(p.id))]);
       }
@@ -960,9 +980,8 @@ export function Projects() {
         setProjects(refreshResult.data);
         setStoreProjects(refreshResult.data);
       } else {
-        const updatedProjects = [...projects, result.data];
-        setProjects(updatedProjects);
-        setStoreProjects(updatedProjects);
+        setProjects((prev) => [...prev, result.data]);
+        addProject(result.data);
       }
 
       toast({
@@ -1267,6 +1286,16 @@ export function Projects() {
     setCurrentPage(1);
   }, [searchQuery, statusFilter, sortBy]);
 
+  // Clamp the stored page when the list shrinks (deletions), so widening the
+  // filters later does not resurrect a stale out-of-range page.
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
+
+  const scrollToPortfolio = () => {
+    portfolioRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const clearProjectFilters = () => {
     setSearchQuery('');
     setStatusFilter('all');
@@ -1303,7 +1332,7 @@ export function Projects() {
                 {!isOnline ? (
                   <WifiOff className="h-6 w-6 text-yellow-600 dark:text-yellow-400" />
                 ) : (
-                  <WifiOff className="h-6 w-6 text-red-600 dark:text-red-400" />
+                  <ServerOff className="h-6 w-6 text-red-600 dark:text-red-400" />
                 )}
               </div>
               <div className="flex-1 min-w-0">
@@ -1575,7 +1604,7 @@ export function Projects() {
       )}
 
       {/* Projects List */}
-      <section className="space-y-4">
+      <section ref={portfolioRef} className="space-y-4 scroll-mt-4">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 className="text-2xl font-bold tracking-tight text-foreground">{t('projectPortfolio')}</h2>
@@ -1667,16 +1696,30 @@ export function Projects() {
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         {isLoading ? (
-          <div className="col-span-full overflow-hidden rounded-4xl border border-border bg-card shadow-xs">
-            <div className="flex items-center justify-center px-6 py-16">
-              <div className="text-center">
-                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-                  <RefreshCw className="h-8 w-8 animate-spin text-primary" />
+          <>
+            <p className="sr-only" role="status">{t('loadingProjects')}</p>
+            {Array.from({ length: PAGE_SIZE }).map((_, index) => (
+              <div
+                key={index}
+                aria-hidden="true"
+                className="space-y-3 rounded-[1.75rem] border border-border bg-card p-4 shadow-xs"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 shrink-0 animate-pulse rounded-xl bg-muted" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="h-4 w-2/3 animate-pulse rounded bg-muted" />
+                    <div className="h-3 w-1/2 animate-pulse rounded bg-muted" />
+                  </div>
                 </div>
-                <p className="mt-4 text-sm font-medium text-muted-foreground">{t('loadingProjects')}</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {[0, 1, 2].map((tile) => (
+                    <div key={tile} className="h-14 animate-pulse rounded-lg bg-muted/70" />
+                  ))}
+                </div>
+                <div className="h-3 w-1/3 animate-pulse rounded bg-muted" />
               </div>
-            </div>
-          </div>
+            ))}
+          </>
         ) : paginatedProjects.length > 0 ? (
           paginatedProjects.map((project) => {
             const isInactiveProject = project.status === 'inactive';
@@ -1906,7 +1949,7 @@ export function Projects() {
               <CardContent className="px-6 py-14">
                 <div className="mx-auto max-w-lg text-center">
                   <div className="mx-auto mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-destructive/10 text-destructive">
-                    <WifiOff className="h-10 w-10" />
+                    <ServerOff className="h-10 w-10" />
                   </div>
                   <h3 className="text-2xl font-black tracking-tight text-foreground">{t('backendConnectionLost')}</h3>
                   <p className="mt-3 text-muted-foreground">
@@ -1929,6 +1972,30 @@ export function Projects() {
                       <p>{t('causeNetworkIssues')}</p>
                       <p>{t('causeServerInactive')}</p>
                     </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        ) : error ? (
+          <div className="col-span-full">
+            <Card className="overflow-hidden rounded-4xl border-dashed border-border bg-muted/40">
+              <CardContent className="px-6 py-14">
+                <div className="mx-auto max-w-lg text-center">
+                  <div className="mx-auto mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-destructive/10 text-destructive">
+                    <AlertTriangle className="h-10 w-10" />
+                  </div>
+                  <h3 className="text-2xl font-black tracking-tight text-foreground">{t('failedToLoadProjects')}</h3>
+                  <p className="mt-3 text-muted-foreground">{error}</p>
+                  <div className="mt-6">
+                    <Button
+                      onClick={retryProjectLoad}
+                      disabled={isLoading || !isOnline}
+                      className="bg-primary text-primary-foreground hover:bg-primary/90"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
+                      {t('retryConnection')}
+                    </Button>
                   </div>
                 </div>
               </CardContent>
@@ -2011,7 +2078,7 @@ export function Projects() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              onClick={() => { setCurrentPage(Math.max(1, safePage - 1)); scrollToPortfolio(); }}
               disabled={safePage <= 1}
             >
               {isRTL ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
@@ -2023,7 +2090,7 @@ export function Projects() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => { setCurrentPage(Math.min(totalPages, safePage + 1)); scrollToPortfolio(); }}
               disabled={safePage >= totalPages}
             >
               {t('next')}
