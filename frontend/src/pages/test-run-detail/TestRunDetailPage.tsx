@@ -158,9 +158,25 @@ function RunDetailPage() {
   const [sortColumn, setSortColumn] = useState<string | null>(() => searchParams.get('sort') || null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => (searchParams.get('dir') === 'desc' ? 'desc' : 'asc'));
 
-  // Column visibility (optional columns only; checkbox/testCase/status/actions are always visible)
+  // Column visibility (optional columns only; checkbox/testCase/status/actions are always visible).
+  // Persisted locally like the rest of the table state (which lives in the URL).
   type OptionalCol = 'section' | 'priority' | 'defects' | 'executedBy' | 'executedAt' | 'duration' | 'comments';
-  const [hiddenCols, setHiddenCols] = useState<Set<OptionalCol>>(new Set());
+  const OPTIONAL_COLS: OptionalCol[] = ['section', 'priority', 'defects', 'executedBy', 'executedAt', 'duration', 'comments'];
+  const [hiddenCols, setHiddenCols] = useState<Set<OptionalCol>>(() => {
+    try {
+      const raw = localStorage.getItem('testRunDetailHiddenCols');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return new Set(parsed.filter((col): col is OptionalCol => OPTIONAL_COLS.includes(col)));
+        }
+      }
+    } catch { /* storage unavailable: start with every column visible */ }
+    return new Set();
+  });
+  useEffect(() => {
+    try { localStorage.setItem('testRunDetailHiddenCols', JSON.stringify([...hiddenCols])); } catch { /* ignore */ }
+  }, [hiddenCols]);
   const isVisible = (col: OptionalCol) => !hiddenCols.has(col);
   const toggleCol = (col: OptionalCol) => {
     setHiddenCols(prev => {
@@ -224,6 +240,8 @@ function RunDetailPage() {
   const [importFormat, setImportFormat] = useState<'auto' | 'junit' | 'ctrf'>('auto');
   const [importAutoCreate, setImportAutoCreate] = useState(false);
   const [importStrict, setImportStrict] = useState(false);
+  const [importBuildId, setImportBuildId] = useState('');
+  const [importCommitSha, setImportCommitSha] = useState('');
   const [isImporting, setIsImporting] = useState(false);
   const [importSummary, setImportSummary] = useState<any>(null);
 
@@ -294,8 +312,10 @@ function RunDetailPage() {
     // instead of reshuffling a positional index across the whole series.
     const executedResults = testResults.filter((result) => isResultComplete(result.status));
     const resultTimestamp = (result: any) => {
+      // No updated_at fallback: editing an old result bumps updated_at and
+      // would silently move its trend point to the edit day.
       const time = new Date(
-        result.executed_at || result.updated_at || result.created_at || testRun?.created_at || 0,
+        result.executed_at || result.created_at || testRun?.created_at || 0,
       ).getTime();
       return Number.isNaN(time) ? 0 : time;
     };
@@ -393,6 +413,23 @@ function RunDetailPage() {
     if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
 
   }, [filter, resultSearchQuery, sectionFilter, priorityFilter, assigneeFilter, attentionFilter, sortColumn, sortDir, page]);
+
+  // Adopt URL changes from browser Back/Forward. The filter state above only
+  // reads the URL on mount, so without this the next local sync would
+  // silently overwrite the history entry the user navigated back to.
+  // Values written by the sync effect above re-apply as identical state and
+  // bail out, so this does not loop.
+  useEffect(() => {
+    setFilter(searchParams.get('status') || 'all');
+    setResultSearchQuery(searchParams.get('q') || '');
+    setSectionFilter(searchParams.get('section') || 'all');
+    setPriorityFilter(searchParams.get('priority') || 'all');
+    setAssigneeFilter(searchParams.get('assignee') || 'all');
+    setAttentionFilter(searchParams.get('attention') || 'all');
+    setSortColumn(searchParams.get('sort') || null);
+    setSortDir(searchParams.get('dir') === 'desc' ? 'desc' : 'asc');
+    setPage(Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1));
+  }, [searchParams]);
 
   // Reset to the first page whenever the filter set changes (but not on mount,
   // so a page number provided in the URL survives the initial render). Also
@@ -550,7 +587,7 @@ function RunDetailPage() {
       .then((data) => { if (!cancelled) setEnvironments(Array.isArray(data) ? data : []); })
       .catch((err) => {
         console.error('Failed to load environments:', err);
-        if (!cancelled) toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToSetEnvironment')), variant: 'destructive' });
+        if (!cancelled) toast({ title: t('error'), description: getApiErrorMessage(err, t('failedToLoadData')), variant: 'destructive' });
       });
     return () => { cancelled = true; };
   }, [projectId]);
@@ -739,6 +776,9 @@ function RunDetailPage() {
       result.test_case?.section?.name,
       result.test_case?.priority,
       result.comments,
+      result.actual_result,
+      result.logs,
+      result.blocker_reason,
       getResultExecutorName(result),
       formatStatusLabel(result.status),
       ...getResultDefectLinks(result).map((link: any) => link?.defect?.defect_id),
@@ -825,6 +865,8 @@ function RunDetailPage() {
     [testResults, testRun?.created_at, language, t],
   );
   const runDescription = testRun?.description?.trim() || t('noDescriptionProvided');
+  // Add/Import/Reset are canWrite, Delete is canDelete, Export/View always show.
+  const headerActionCount = (canWrite ? 3 : 0) + 2 + (canDelete ? 1 : 0);
   const formattedCreatedDate = testRun?.created_at
     ? formatDateTime(testRun.created_at)
     : t('notAvailableShort');
@@ -912,7 +954,10 @@ function RunDetailPage() {
 
     setIsRemovingResults(true);
     try {
-      const targets = [...selectedTestCasesForRemoval];
+      // Only rows that still exist: selection ids can outlive a poll refresh
+      // that deleted them, and acting on phantoms only produces failures.
+      const targets = selectedResults().map((r) => r.id);
+      if (targets.length === 0) return;
       const outcomes = await Promise.allSettled(targets.map((resultId) => testResultsAPI.delete(resultId)));
       const removed = outcomes.filter((o) => o.status === 'fulfilled').length;
       const failed = outcomes.length - removed;
@@ -954,7 +999,8 @@ function RunDetailPage() {
       // surfaced by recharts as `payload`); never map the localized label.
       const rawValue = filterData.payload?.key ?? filterData.payload?.status ?? filterData.key ?? filterData.status ?? filterData.value;
       const mappedStatus = normalizeResultStatus(typeof rawValue === 'string' ? rawValue : '');
-      setFilter(mappedStatus);
+      // Toggle like the section chart: clicking the active slice clears it.
+      setFilter((prev) => (prev === mappedStatus ? 'all' : mappedStatus));
     } else if (filterData.type === 'section' && filterData.value) {
       // Toggle the table's section facet so a second click clears it
       setSectionFilter((prev) => (prev === filterData.value ? 'all' : filterData.value));
@@ -1370,6 +1416,8 @@ function RunDetailPage() {
     setImportFormat('auto');
     setImportAutoCreate(false);
     setImportStrict(false);
+    setImportBuildId('');
+    setImportCommitSha('');
     setImportSummary(null);
   };
 
@@ -1382,6 +1430,8 @@ function RunDetailPage() {
         format: importFormat === 'auto' ? undefined : importFormat,
         autoCreate: importAutoCreate,
         strict: importStrict,
+        buildId: importBuildId,
+        commitSha: importCommitSha,
       });
       setImportSummary(summary);
 
@@ -1395,6 +1445,12 @@ function RunDetailPage() {
       });
       await reloadResults();
     } catch (error) {
+      // Strict-mode failures roll back but return the full summary in the
+      // error detail — surface it in the dialog instead of discarding it.
+      const detail = (error as any)?.response?.data?.detail;
+      if (detail && typeof detail === 'object' && detail.summary) {
+        setImportSummary({ ...detail.summary, format: detail.summary.format ?? (importFormat === 'auto' ? '' : importFormat) });
+      }
       console.error('Failed to import results:', error);
       toast({
         title: t('error'),
@@ -1681,7 +1737,7 @@ function RunDetailPage() {
                     disabled={!canWrite || isAssigningRun}
                     aria-label={t('assignedToLabel')}
                   >
-                    <SelectTrigger className="h-7 w-[170px] border-0 bg-transparent px-1 py-0 text-xs font-semibold shadow-none focus:ring-0 sm:text-sm">
+                    <SelectTrigger className="h-7 w-[170px] border-0 bg-transparent px-1 py-0 text-xs font-semibold shadow-none sm:text-sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -1708,7 +1764,7 @@ function RunDetailPage() {
                     disabled={!canWrite || isSettingEnvironment}
                     aria-label={t('environmentLabel')}
                   >
-                    <SelectTrigger className="h-7 w-[170px] border-0 bg-transparent px-1 py-0 text-xs font-semibold shadow-none focus:ring-0 sm:text-sm">
+                    <SelectTrigger className="h-7 w-[170px] border-0 bg-transparent px-1 py-0 text-xs font-semibold shadow-none sm:text-sm">
                       <SelectValue placeholder={t('selectTestEnvironment')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -1734,7 +1790,7 @@ function RunDetailPage() {
             </div>
           </div>
 
-          <div className="grid w-full gap-2 sm:grid-cols-3 xl:w-auto xl:min-w-[520px]">
+          <div className={`grid w-full gap-2 ${headerActionCount > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} xl:w-auto ${headerActionCount >= 5 ? 'xl:min-w-[520px]' : headerActionCount === 4 ? 'xl:min-w-[440px]' : headerActionCount === 3 ? 'xl:min-w-[380px]' : 'xl:min-w-[300px]'}`}>
             {canWrite && (
               <Button
                 size="sm"
@@ -1782,7 +1838,7 @@ function RunDetailPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => setIsResetTimeDialogOpen(true)}
-                disabled={isResettingTime || totalExecutionSeconds === 0}
+                disabled={isResettingTime}
                 className="h-11 justify-center rounded-xl border-orange-200 bg-white/80 text-orange-700 hover:bg-orange-50 hover:text-orange-950 dark:border-orange-800/30 dark:bg-orange-950/10 dark:text-orange-400 dark:hover:bg-orange-950/20 dark:hover:text-orange-300"
               >
                 <RotateCcw className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
@@ -1850,7 +1906,9 @@ function RunDetailPage() {
             <p className="text-xs text-gray-500">
               {testRun.status === 'completed'
                 ? t('completedOn', { date: testRun.completed_at ? formatDateTime(testRun.completed_at) : t('notAvailableShort') })
-                : `${t('started')}: ${testRun.created_at ? formatDateTime(testRun.created_at) : t('notAvailableShort')}`
+                : testRun.started_at
+                  ? `${t('started')}: ${formatDateTime(testRun.started_at)}`
+                  : `${t('createdLabel')}: ${testRun.created_at ? formatDateTime(testRun.created_at) : t('notAvailableShort')}`
               }
             </p>
           </CardContent>
@@ -1910,10 +1968,11 @@ function RunDetailPage() {
             <div className="text-2xl font-bold">
               {totalExecutionSeconds > 0
                 ? formatDurationSeconds(totalExecutionSeconds, t)
-                : testRun?.estimated_duration ? t('minutesShort', { count: testRun.estimated_duration }) : t('inProgress')
+                : t('notAvailableShort')
               }
             </div>
             <p className="text-xs text-gray-500">
+              {testRun?.estimated_duration ? `${t('estimatedDuration')}: ${t('minutesShort', { count: testRun.estimated_duration })} · ` : ''}
               {t('averageCaseTime')}: {timedCompletedResults.length > 0 ? formatDurationSeconds(averageExecutionSeconds, t) : t('notAvailableShort')}
             </p>
           </CardContent>
@@ -1990,9 +2049,9 @@ function RunDetailPage() {
                 <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300">
                   {t('filteredResultsCount', { shown: filteredResults.length, total: totalTests })}
                 </Badge>
-                {selectedTestCasesForRemoval.length > 0 && (
+                {selectedResults().length > 0 && (
                   <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300">
-                    {t('selectedResultsCount', { count: selectedTestCasesForRemoval.length })}
+                    {t('selectedResultsCount', { count: selectedResults().length })}
                   </Badge>
                 )}
               </div>
@@ -2150,10 +2209,10 @@ function RunDetailPage() {
         </CardHeader>
         <CardContent className="p-0">
           {/* Bulk-action bar */}
-          {selectedTestCasesForRemoval.length > 0 && canWrite && (
+          {selectedResults().length > 0 && canWrite && (
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-blue-50/70 px-4 py-2.5 dark:border-slate-800 dark:bg-blue-950/20">
               <span className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                {t('selectedResultsCount', { count: selectedTestCasesForRemoval.length })}
+                {t('selectedResultsCount', { count: selectedResults().length })}
               </span>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -2444,12 +2503,20 @@ function RunDetailPage() {
                                   title={link.defect?.title || ''}
                                 >
                                   <Bug className="h-3 w-3" />
-                                  <Link
-                                    to={`/projects/${projectId}/defects/${link.defect?.project_seq ?? link.defect_id}`}
-                                    className="font-mono text-blue-600 hover:underline focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-blue-400 dark:text-blue-300"
-                                  >
-                                    {link.defect?.defect_id || `#${link.defect_id}`}
-                                  </Link>
+                                  {link.defect?.project_seq != null ? (
+                                    <Link
+                                      to={`/projects/${projectId}/defects/${link.defect.project_seq}`}
+                                      className="font-mono text-blue-600 hover:underline focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-blue-400 dark:text-blue-300"
+                                    >
+                                      {link.defect?.defect_id || `#${link.defect_id}`}
+                                    </Link>
+                                  ) : (
+                                    // No per-project seq: the global id in the seq
+                                    // URL slot would resolve to a different defect.
+                                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                                      {link.defect?.defect_id || `#${link.defect_id}`}
+                                    </span>
+                                  )}
                                   {canWrite && (
                                     <button
                                       type="button"
@@ -2669,6 +2736,9 @@ function RunDetailPage() {
               return haystack.some((field) => String(field || '').toLowerCase().includes(query));
             };
             const filteredTestCases = selectableTestCases.filter(matchesQuery);
+            const alreadyInRunMatches = query
+              ? availableTestCases.filter((tc) => existingTestCaseIds.has(tc.id) && matchesQuery(tc)).length
+              : 0;
 
             // Group by section, keeping an explicit bucket for unsectioned cases.
             const groupedTestCases = new Map<string, any[]>();
@@ -2783,7 +2853,7 @@ function RunDetailPage() {
                     </p>
                   ) : filteredTestCases.length === 0 ? (
                     <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                      {t('noMatchingTestCases')}
+                      {alreadyInRunMatches > 0 ? t('testCasesAlreadyInRun') : t('noMatchingTestCases')}
                     </p>
                   ) : (
                     sortedSectionKeys.map((sectionKey) => {
@@ -3022,6 +3092,30 @@ function RunDetailPage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-2">
+                <label className="text-sm font-medium" htmlFor="ci-import-build">{t('ciBuildId')}</label>
+                <Input
+                  id="ci-import-build"
+                  value={importBuildId}
+                  onChange={(event) => setImportBuildId(event.target.value)}
+                  maxLength={120}
+                  disabled={isImporting}
+                  dir="ltr"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium" htmlFor="ci-import-commit">{t('ciCommitSha')}</label>
+                <Input
+                  id="ci-import-commit"
+                  value={importCommitSha}
+                  onChange={(event) => setImportCommitSha(event.target.value)}
+                  maxLength={64}
+                  disabled={isImporting}
+                  dir="ltr"
+                />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
                 <label className="text-sm font-medium" htmlFor="ci-import-format">
                   {t('format')}
                 </label>
@@ -3082,7 +3176,7 @@ function RunDetailPage() {
                                 : 'text-muted-foreground'
                           }
                         >
-                          {row.action}{row.test_case_key ? ` → ${row.test_case_key}` : row.project_seq ? ` → TC-${String(row.project_seq).padStart(3, '0')}` : ''}
+                          {row.action}{row.test_case_key ? ` → ${row.test_case_key}` : row.project_seq ? ` → TC-${row.project_seq}` : ''}
                         </span>
                       </div>
                     ))}
@@ -3102,10 +3196,12 @@ function RunDetailPage() {
             >
               {importSummary ? t('close') : t('cancel')}
             </Button>
-             <Button onClick={handleImportResults} disabled={!importFile || isImporting || Boolean(importSummary)} className="gap-2">
-              {isImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-              {isImporting ? t('importing') : t('importResults')}
-            </Button>
+             {!importSummary && (
+              <Button onClick={handleImportResults} disabled={!importFile || isImporting} className="gap-2">
+                {isImporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                {isImporting ? t('importing') : t('importResults')}
+              </Button>
+             )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -3128,7 +3224,7 @@ function RunDetailPage() {
           <DialogHeader>
             <DialogTitle>{pendingBulkAction?.label}</DialogTitle>
             <DialogDescription>
-              {t('areYouSure')} {t('selectedResultsCount', { count: selectedTestCasesForRemoval.length })}
+              {t('areYouSure')} {t('selectedResultsCount', { count: selectedResults().length })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -3163,9 +3259,18 @@ function RunDetailPage() {
           <DialogHeader>
             <DialogTitle>{t('removeFromRunTitle')}</DialogTitle>
             <DialogDescription>
-              {t('removeFromRunConfirm', { count: selectedTestCasesForRemoval.length })}
+              {t('removeFromRunConfirm', { count: selectedResults().length })}
             </DialogDescription>
           </DialogHeader>
+          {selectedResults().length > 0 && (
+            <ul className="max-h-40 space-y-1 overflow-y-auto rounded-md border px-3 py-2 text-sm">
+              {selectedResults().map((r) => (
+                <li key={r.id} className="truncate" title={r.test_case?.title || ''}>
+                  {r.test_case?.title || `TC-${r.test_case?.project_seq ?? r.test_case_id}`}
+                </li>
+              ))}
+            </ul>
+          )}
           <DialogFooter>
             <Button variant="outline" disabled={isRemovingResults} onClick={() => setIsRemoveDialogOpen(false)}>
               {t('cancel')}
