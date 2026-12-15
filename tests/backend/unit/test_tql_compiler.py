@@ -596,6 +596,20 @@ def test_every_registry_exposes_a_case_insensitive_key_field():
         assert spec.case_insensitive and spec.suggest
 
 
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_friendly_errors_call_out_common_slips():
+    cases = {
+        "status == OPEN": "single '='",
+        "status IN ()": "at least one value",
+        "status IN (OPEN,)": "trailing comma",
+        "status IN (OPEN CLOSED)": "commas",
+    }
+    for q, fragment in cases.items():
+        with pytest.raises(TQLError) as exc:
+            compile_tql(q, DEFECT_REGISTRY, CTX)
+        assert fragment in str(exc.value), (q, str(exc.value))
+
+
 def test_operator_error_lists_supported_operators():
     with pytest.raises(TQLError) as exc:
         _compile_node(nodes.Comparison("priority", "gt", nodes.BarewordVal("HIGH")), DEFECT_REGISTRY, CTX)

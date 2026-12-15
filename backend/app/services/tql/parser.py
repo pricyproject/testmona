@@ -286,12 +286,32 @@ def _friendly(exc, text: str) -> str:
             if word:
                 near = f" near '{word}'"
         where = f" (position {col})" if isinstance(col, int) else ""
+        hint = _specific_hint(text)
+        if hint:
+            return f"Couldn't parse the query{near}{where}. {hint}"
         return (f"Couldn't parse the query{near}{where}. Check for a missing operator "
                 "(=, !=, ~, IN, IS), a missing AND/OR between conditions, an unclosed "
                 "quote, or a value that needs double quotes.")
 
     first = str(exc).strip().splitlines()[0] if str(exc).strip() else "syntax error"
     return f"Could not parse query: {first}"
+
+
+def _specific_hint(text: str) -> str:
+    """Recognizable slip shapes (double '=', malformed IN lists) with a
+    targeted correction, instead of the generic parse guidance."""
+    if "==" in text:
+        return "Use a single '=' for equality, not '=='."
+    match = re.search(r"\bin\s*\(([^)]*)", text, re.I)
+    if match:
+        inner = match.group(1)
+        if not inner.strip():
+            return "IN lists need at least one value, e.g. IN (HIGH, URGENT)."
+        if inner.rstrip().endswith(","):
+            return "Remove the trailing comma in the IN list — values are comma-separated."
+        if "," not in inner and len(inner.split()) > 1:
+            return "Separate IN values with commas, e.g. IN (HIGH, URGENT)."
+    return ""
 
 
 def _token_hint(exc, token: str) -> str:
