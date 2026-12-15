@@ -50,15 +50,15 @@ import { useToast } from '@/hooks/use-toast';
 
 // Per-entity detail routes so result rows link back to the real record.
 const DETAIL_PATH: Record<string, (projectId: string, row: Record<string, any>) => string | null> = {
-  defects: (p, r) => `/projects/${p}/defects/${r.project_seq ?? r.id}`,
-  requirements: (p, r) => `/projects/${p}/requirements/${r.project_seq ?? r.id}`,
-  test_cases: (p, r) => `/projects/${p}/test-cases/${r.project_seq ?? r.id}`,
-  test_plans: (p, r) => `/projects/${p}/test-plans/${r.project_seq ?? r.id}`,
+  // Only the per-project seq may occupy the project-first URL slot: falling
+  // back to the global row id would resolve as a *different* record's seq.
+  defects: (p, r) => (r.project_seq != null ? `/projects/${p}/defects/${r.project_seq}` : null),
+  requirements: (p, r) => (r.project_seq != null ? `/projects/${p}/requirements/${r.project_seq}` : null),
+  test_cases: (p, r) => (r.project_seq != null ? `/projects/${p}/test-cases/${r.project_seq}` : null),
+  test_plans: (p, r) => (r.project_seq != null ? `/projects/${p}/test-plans/${r.project_seq}` : null),
   // Executions have no detail page of their own — open their test run.
-  // Only the per-project run seq may occupy the project-first URL slot; a
-  // global test_run_id there would resolve as another run's seq.
-  test_executions: (p, r) => (r.test_run_seq ? `/projects/${p}/test-runs/${r.test_run_seq}` : null),
-  docs: (p, r) => `/projects/${p}/docs/${r.project_seq ?? r.id}`,
+  test_executions: (p, r) => (r.test_run_seq != null ? `/projects/${p}/test-runs/${r.test_run_seq}` : null),
+  docs: (p, r) => (r.project_seq != null ? `/projects/${p}/docs/${r.project_seq}` : null),
 };
 
 // Columns rendered per entity (keys map to the serialized result dict).
@@ -250,12 +250,47 @@ function computeSuggestions(
         listPool.push(...field.choices.map((c) => ({ value: c, kind: 'value' })));
       } else if (field.kind === 'user') {
         listPool.push({ value: 'currentUser()', kind: 'function' });
+      } else if (field.kind === 'date') {
+        listPool.push(
+          { value: 'now()', kind: 'function' },
+          { value: '-7d', kind: 'value' },
+          { value: '-30d', kind: 'value' },
+        );
       }
     }
     const listItems = listPool
       .filter((s) => s.value.toLowerCase().startsWith(listPartial.toLowerCase()))
       .slice(0, 8);
     return { word: listWord, items: listItems, valueField: field, partial: listPartial };
+  }
+
+  // Attached-operator value position: `status=OP` with no spaces. The word
+  // under the caret is the whole token, so treat only the part after the
+  // operator as the replaceable partial (accepting a suggestion then keeps
+  // the typed `field=` prefix intact).
+  const attached = !endsWithSpace ? word.match(/^([a-zA-Z_]\w*)(>=|<=|!=|!~|=|>|<)(.*)$/) : null;
+  if (attached) {
+    const field = byName(attached[1]) ?? null;
+    if (field) {
+      const partialRaw = attached[3];
+      const partialValue = partialRaw.replace(/^"/, '').replace(/"$/, '');
+      const pool: Suggestion[] = [];
+      if (field.choices.length) {
+        pool.push(...field.choices.map((c) => ({ value: c, kind: 'value' })));
+      } else if (field.kind === 'user') {
+        pool.push({ value: 'currentUser()', kind: 'function' });
+      } else if (field.kind === 'date') {
+        pool.push(
+          { value: 'now()', kind: 'function' },
+          { value: '-7d', kind: 'value' },
+          { value: '-30d', kind: 'value' },
+        );
+      }
+      const items = pool
+        .filter((s) => s.value.toLowerCase().startsWith(partialValue.toLowerCase()))
+        .slice(0, 8);
+      return { word: partialRaw, items, valueField: field, partial: partialValue };
+    }
   }
 
   let pool: Suggestion[];
@@ -375,6 +410,7 @@ export function AdvancedSearch() {
   const resumed = useRef(loadLastQuery(projectId)).current;
   const [entities, setEntities] = useState<AdvancedSearchEntity[]>([]);
   const [entitiesLoaded, setEntitiesLoaded] = useState(false);
+  const [entitiesError, setEntitiesError] = useState<string | null>(null);
   const [entityKey, setEntityKey] = useState<string>(
     searchParams.get('entity') || resumed?.entity || 'defects',
   );
@@ -417,6 +453,7 @@ export function AdvancedSearch() {
   const wordRef = useRef(''); // the partial token the suggestions are replacing
   const valueFetchTimer = useRef<number | undefined>(undefined);
   const valueFetchSeq = useRef(0); // guards against out-of-order async responses
+  const searchSeqRef = useRef(0); // latest issued search wins; stale responses are dropped
 
   // Press "/" anywhere on the page to jump to the query box (unless already
   // typing in a field). A power-user affordance; mirrors common search UIs.
@@ -455,9 +492,11 @@ export function AdvancedSearch() {
         }
       })
       .catch((err) => {
+        const message = getApiErrorMessage(err, t('advancedSearchLoadEntitiesError'));
+        setEntitiesError(message);
         toast({
           title: t('error'),
-          description: getApiErrorMessage(err, t('advancedSearchLoadEntitiesError')),
+          description: message,
           variant: 'destructive',
         });
       })
@@ -495,6 +534,10 @@ export function AdvancedSearch() {
   }, [activeSuggestion, suggestOpen]);
 
   const refreshSuggestions = (value: string, caret: number) => {
+    // Any new keystroke invalidates a still-pending live-values fetch, even
+    // when the new context is a non-suggest field (its static list must not
+    // be overwritten by the previous field's values arriving late).
+    valueFetchSeq.current += 1;
     if (!currentEntity) {
       setSuggestOpen(false);
       return;
@@ -525,7 +568,12 @@ export function AdvancedSearch() {
             partial,
           );
           if (seq !== valueFetchSeq.current) return; // a newer keystroke superseded us
-          const quoted = values.map((v) => ({ value: `"${v}"`, kind: 'value' }));
+          // Escape backslashes/quotes so stored values containing them still
+          // insert as one well-formed quoted TQL string.
+          const quoted = values.map((v) => ({
+            value: `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`,
+            kind: 'value',
+          }));
           const merged = mergeSuggestions(items, quoted);
           setSuggestions(merged);
           setActiveSuggestion(0);
@@ -561,11 +609,13 @@ export function AdvancedSearch() {
 
   const doSearch = async (ent: string, tqlText: string, offset: number) => {
     if (!projectId) return;
+    const seq = ++searchSeqRef.current;
     setSuggestOpen(false);
     try {
       setRunning(true);
       setError(null);
       const data = await advancedSearchAPI.search(parseInt(projectId), ent, tqlText, PAGE_SIZE, offset);
+      if (seq !== searchSeqRef.current) return; // a newer search superseded this one
       setResult(data);
       setActive({ entity: ent, tql: tqlText });
       // Reflect the query in the URL so the page is shareable / back-navigable.
@@ -575,10 +625,11 @@ export function AdvancedSearch() {
       // Remember it so returning to this project's search resumes where we left off.
       saveLastQuery(projectId, ent, tqlText);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       setError(getApiErrorMessage(err, t('advancedSearchInvalidQuery')));
       setResult(null);
     } finally {
-      setRunning(false);
+      if (seq === searchSeqRef.current) setRunning(false);
     }
   };
 
@@ -745,7 +796,7 @@ export function AdvancedSearch() {
   const removeSaved = async (id: number) => {
     if (!projectId) return;
     try {
-      await advancedSearchAPI.deleteSaved(id);
+      await advancedSearchAPI.deleteSaved(id, parseInt(projectId));
       setSavedSearches((prev) => prev.filter((s) => s.id !== id));
     } catch (err) {
       toast({
@@ -788,6 +839,12 @@ export function AdvancedSearch() {
     setActive(null);
     setSuggestOpen(false);
     setSearchParams({ entity: entityKey }, { replace: true });
+    // Forget the resumed last query too, or a reload resurrects this one.
+    try {
+      localStorage.removeItem(lastQueryKey(projectId));
+    } catch {
+      /* storage unavailable — resume is best-effort */
+    }
     requestAnimationFrame(() => inputRef.current?.focus());
   };
   const hasSomethingToClear = query.trim().length > 0 || result !== null;
@@ -840,9 +897,18 @@ export function AdvancedSearch() {
     setEntityKey(key);
     setResult(null);
     setError(null);
+    setActive(null);
     setSuggestOpen(false);
     setBuildError(null);
     setBuildExplanation(null);
+    // Keep the URL (and remembered last query) in step with the switch, or
+    // a reload resurrects the previous entity's query.
+    setSearchParams({ entity: key }, { replace: true });
+    try {
+      localStorage.removeItem(lastQueryKey(projectId));
+    } catch {
+      /* storage unavailable — resume is best-effort */
+    }
   };
 
   const metaColumns = metaColumnsFor(entityKey);
@@ -853,6 +919,31 @@ export function AdvancedSearch() {
   // The accent stripe reflects the strongest available signal on the row.
   const accentTone = (row: Record<string, any>): keyof typeof TONE =>
     toneFor(row.severity ?? row.priority ?? row.status ?? row.type);
+
+  // Loading the entity catalog failed — say so (with retry) instead of
+  // claiming every entity is disabled for this project.
+  if (entitiesError && entities.length === 0) {
+    return (
+      <div className="space-y-6 p-6">
+        <div className="flex items-center gap-3">
+          <ScanSearch className="h-6 w-6 text-primary" />
+          <div>
+            <h1 className="text-2xl font-semibold">{t('advancedSearch')}</h1>
+            <p className="text-sm text-muted-foreground">{t('advancedSearchSubtitle')}</p>
+          </div>
+        </div>
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+            <AlertCircle className="h-10 w-10 text-destructive/60" />
+            <p className="max-w-md text-sm text-muted-foreground">{entitiesError}</p>
+            <Button variant="outline" onClick={() => window.location.reload()}>
+              {t('retry')}
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   // Advanced Search is enabled but every searchable entity is disabled for this
   // project — there's nothing to query, so show guidance instead of an empty,
@@ -1009,7 +1100,8 @@ export function AdvancedSearch() {
                   setTimeout(() => setSuggestOpen(false), 120);
                 }}
                 placeholder={t('advancedSearchPlaceholder')}
-                className={`w-full font-mono text-sm ${query ? 'pr-8' : ''}`}
+                maxLength={2000}
+                className={`w-full font-mono text-sm ${query ? 'pe-8' : ''}`}
                 aria-invalid={error ? true : undefined}
                 autoComplete="off"
                 spellCheck={false}
@@ -1026,7 +1118,7 @@ export function AdvancedSearch() {
                   type="button"
                   onClick={clearQuery}
                   aria-label={t('advancedSearchClear')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground/60 hover:bg-muted hover:text-foreground"
+                  className="absolute end-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground/60 hover:bg-muted hover:text-foreground"
                 >
                   <X className="h-4 w-4" />
                 </button>

@@ -393,8 +393,8 @@ export const advancedSearchAPI = {
     });
     return response.data;
   },
-  deleteSaved: async (id: number): Promise<void> => {
-    await api.delete(`/advanced-search/saved/${id}`);
+  deleteSaved: async (id: number, projectId?: number): Promise<void> => {
+    await api.delete(`/advanced-search/saved/${id}`, projectId ? { params: { project_id: projectId } } : undefined);
   },
   // Triggers a CSV download of all matching rows (capped server-side).
   exportCsv: async (projectId: number, entity: string, tql: string): Promise<void> => {
