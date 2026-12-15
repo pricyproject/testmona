@@ -1922,7 +1922,7 @@ function RunDetailPage() {
           <CardContent>
             <div className="text-2xl font-bold">{passRate}%</div>
             <p className="text-xs text-gray-500">
-              {passedTests} {t('of')} {totalTests} {t('passed')}
+              {passedTests} {t('of')} {executedTests} {t('passed')}
             </p>
           </CardContent>
         </Card>
