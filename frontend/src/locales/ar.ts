@@ -3854,6 +3854,9 @@ export const ar = {
   apiTokenScopeBadge: 'النطاق',
   apiTokenScopeNote: 'تعمل الرموز نيابة عنك — ترث كل مشاريع وصلاحيات حسابك.',
   failedToCopy: 'فشل النسخ إلى الحافظة',
+  apiTokenNotCopiedTitle: 'لم يتم نسخ الرمز بعد',
+  apiTokenNotCopiedBody: 'سيؤدي إغلاق هذه النافذة إلى فقدان سر الرمز نهائيًا — لا يمكن عرضه مرة أخرى. انسخه الآن، أو أغلق على أي حال وأنشئ رمزًا جديدًا.',
+  closeWithoutCopying: 'أغلق دون نسخ',
 
   // Saved filters
   savedFilters: 'الفلاتر المحفوظة',

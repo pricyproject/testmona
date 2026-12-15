@@ -4015,6 +4015,9 @@ export const en = {
   apiTokenScopeBadge: 'Scope',
   apiTokenScopeNote: 'Tokens act as you — they inherit every project and permission your account has.',
   failedToCopy: 'Failed to copy to clipboard',
+  apiTokenNotCopiedTitle: 'Token not copied yet',
+  apiTokenNotCopiedBody: 'Closing this dialog will permanently lose the token secret — it cannot be shown again. Copy it now, or close anyway and create a new token.',
+  closeWithoutCopying: 'Close without copying',
 
   // Saved filters
   savedFilters: 'Saved filters',

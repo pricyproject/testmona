@@ -3827,6 +3827,9 @@ export const fa = {
   apiTokenScopeBadge: 'محدوده',
   apiTokenScopeNote: 'توکن‌ها به نمایندگی از شما عمل می‌کنند و تمام پروژه‌ها و دسترسی‌های حساب شما را به ارث می‌برند.',
   failedToCopy: 'کپی در کلیپ‌بورد ناموفق بود',
+  apiTokenNotCopiedTitle: 'توکن هنوز کپی نشده است',
+  apiTokenNotCopiedBody: 'بستن این پنجره باعث از دست رفتن همیشگی راز توکن می‌شود — دیگر قابل نمایش نیست. همین حالا آن را کپی کنید، یا به هر حال ببندید و توکن جدیدی بسازید.',
+  closeWithoutCopying: 'بستن بدون کپی',
 
   // Saved filters
   savedFilters: 'فیلترهای ذخیره‌شده',

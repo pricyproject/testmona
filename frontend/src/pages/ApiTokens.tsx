@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, Copy, KeyRound, Loader2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Check, Copy, KeyRound, Loader2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -32,6 +32,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { usePermissions } from '@/hooks/usePermissions';
+import { copyToClipboard } from '@/utils/clipboard';
 
 interface TokenRow {
   id: number;
@@ -58,6 +59,9 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
   const [newExpires, setNewExpires] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
+  const [hasCopiedSecret, setHasCopiedSecret] = useState(false);
+  const [secretCloseWarning, setSecretCloseWarning] = useState(false);
+  const copyButtonRef = useRef<HTMLButtonElement>(null);
 
   const [revokeTarget, setRevokeTarget] = useState<TokenRow | null>(null);
   const [isRevoking, setIsRevoking] = useState(false);
@@ -95,6 +99,8 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
       const expiresIso = newExpires ? new Date(newExpires).toISOString() : null;
       const created = await apiTokensAPI.create({ name, expires_at: expiresIso });
       setCreatedToken(created.token);
+      setHasCopiedSecret(false);
+      setSecretCloseWarning(false);
       setTokens((prev) => [
         {
           id: created.id,
@@ -139,19 +145,35 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
-  const closeCreate = () => {
+  const closeCreate = (force = false) => {
+    // Never silently discard a just-created secret the user has not copied,
+    // and never close underneath an in-flight creation request.
+    if (!force && isCreating) return;
+    if (!force && createdToken && !hasCopiedSecret) {
+      setSecretCloseWarning(true);
+      return;
+    }
     setCreateOpen(false);
     setCreatedToken(null);
+    setHasCopiedSecret(false);
+    setSecretCloseWarning(false);
     setNewName('');
     setNewExpires('');
   };
 
+  useEffect(() => {
+    if (createdToken) copyButtonRef.current?.focus();
+  }, [createdToken]);
+
   const copyToken = async () => {
     if (!createdToken) return;
-    try {
-      await navigator.clipboard.writeText(createdToken);
+    // copyToClipboard falls back to a textarea on non-secure origins where
+    // navigator.clipboard is undefined (plain-http LAN deployments).
+    if (await copyToClipboard(createdToken)) {
+      setHasCopiedSecret(true);
+      setSecretCloseWarning(false);
       toast({ title: t('copied'), description: t('apiTokenCopied') });
-    } catch {
+    } else {
       toast({ title: t('error'), description: t('failedToCopy'), variant: 'destructive' });
     }
   };
@@ -255,15 +277,39 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
                 <AlertTitle>{t('apiTokenSecretWarningTitle')}</AlertTitle>
                 <AlertDescription>{t('apiTokenSecretWarning')}</AlertDescription>
               </Alert>
+              {secretCloseWarning && (
+                <Alert variant="destructive">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertTitle>{t('apiTokenNotCopiedTitle')}</AlertTitle>
+                  <AlertDescription>{t('apiTokenNotCopiedBody')}</AlertDescription>
+                </Alert>
+              )}
               <div className="rounded-lg border bg-muted p-3">
-                <code className="break-all font-mono text-sm">{createdToken}</code>
+                <code
+                  dir="ltr"
+                  className="cursor-text select-all break-all font-mono text-sm"
+                  onClick={(e) => {
+                    const selection = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(e.currentTarget);
+                    selection?.removeAllRanges();
+                    selection?.addRange(range);
+                  }}
+                >
+                  {createdToken}
+                </code>
               </div>
-              <div className="flex gap-2 justify-end">
-                <Button variant="outline" onClick={copyToken} className="gap-2">
-                  <Copy className="h-4 w-4" />
-                  {t('copy')}
+              <div className="flex flex-wrap gap-2 justify-end">
+                {secretCloseWarning && (
+                  <Button variant="outline" className="text-destructive hover:text-destructive" onClick={() => closeCreate(true)}>
+                    {t('closeWithoutCopying')}
+                  </Button>
+                )}
+                <Button ref={copyButtonRef} variant="outline" onClick={copyToken} className="gap-2">
+                  {hasCopiedSecret ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  {hasCopiedSecret ? t('copied') : t('copy')}
                 </Button>
-                <Button onClick={closeCreate}>{t('done')}</Button>
+                <Button onClick={() => closeCreate()}>{t('done')}</Button>
               </div>
             </div>
           ) : (
@@ -294,7 +340,7 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
                 </div>
               </div>
               <DialogFooter>
-                <Button variant="outline" onClick={closeCreate} disabled={isCreating}>{t('cancel')}</Button>
+                <Button variant="outline" onClick={() => closeCreate()} disabled={isCreating}>{t('cancel')}</Button>
                 <Button onClick={handleCreate} disabled={isCreating || !newName.trim()}>
                   {isCreating ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
                   {t('createApiToken')}
