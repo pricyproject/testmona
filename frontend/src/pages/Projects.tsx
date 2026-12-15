@@ -14,8 +14,6 @@ import {
 } from '@/components/ui/dialog';
 import {
   AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -84,8 +82,13 @@ export function Projects() {
   const [projectName, setProjectName] = useState('');
   const [projectDescription, setProjectDescription] = useState('');
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  // Edit has its own form state: sharing projectName/projectDescription with
+  // the Create dialog leaked the edited name into a later Create.
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
+  const [unsavedTarget, setUnsavedTarget] = useState<'create' | 'edit' | 'clone' | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const projectNameInputRef = useRef<HTMLInputElement>(null);
   const createProjectTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -356,6 +359,7 @@ export function Projects() {
   const handleDialogClose = (open: boolean) => {
     if (!open && isCreating) return;
     if (!open && hasUnsavedChanges) {
+      setUnsavedTarget('create');
       setShowUnsavedDialog(true);
     } else {
       setIsDialogOpen(open);
@@ -367,14 +371,64 @@ export function Projects() {
     }
   };
 
+  const editIsDirty = editingProject !== null && (
+    editName !== editingProject.name || editDescription !== (editingProject.description || '')
+  );
+  const cloneIsDirty = cloneProject !== null && (
+    cloneName !== t('nameCopySuffix', { name: cloneProject.name }) ||
+    cloneDescription !== (cloneProject.description || '')
+  );
+
+  const handleEditDialogClose = (open: boolean) => {
+    if (!open && editIsDirty) {
+      setUnsavedTarget('edit');
+      setShowUnsavedDialog(true);
+      return;
+    }
+    setIsEditDialogOpen(open);
+    if (!open) {
+      setEditingProject(null);
+      setEditName('');
+      setEditDescription('');
+    }
+  };
+
+  const handleCloneDialogClose = (open: boolean) => {
+    if (!open && cloneIsDirty) {
+      setUnsavedTarget('clone');
+      setShowUnsavedDialog(true);
+      return;
+    }
+    setIsCloneDialogOpen(open);
+    if (!open) {
+      setCloneProject(null);
+      setCloneName('');
+      setCloneDescription('');
+    }
+  };
+
   const handleUnsavedConfirm = (discard: boolean) => {
     setShowUnsavedDialog(false);
     if (discard) {
-      setProjectName('');
-      setProjectDescription('');
-      setHasUnsavedChanges(false);
-      setIsDialogOpen(false);
+      if (unsavedTarget === 'edit') {
+        // Clear directly: handleEditDialogClose would re-prompt while dirty.
+        setEditingProject(null);
+        setEditName('');
+        setEditDescription('');
+        setIsEditDialogOpen(false);
+      } else if (unsavedTarget === 'clone') {
+        setCloneProject(null);
+        setCloneName('');
+        setCloneDescription('');
+        setIsCloneDialogOpen(false);
+      } else {
+        setProjectName('');
+        setProjectDescription('');
+        setHasUnsavedChanges(false);
+        setIsDialogOpen(false);
+      }
     }
+    setUnsavedTarget(null);
   };
 
   const handleSubmitOnEnter = (
@@ -492,8 +546,8 @@ export function Projects() {
 
   const handleOpenEditDialog = (project: Project) => {
     setEditingProject(project);
-    setProjectName(project.name);
-    setProjectDescription(project.description || '');
+    setEditName(project.name);
+    setEditDescription(project.description || '');
     setIsEditDialogOpen(true);
   };
 
@@ -511,8 +565,8 @@ export function Projects() {
     setIsRetrying(true);
     const result = await enhancedApiCall(
       () => projectsAPI.update(editingProject.id, {
-        name: projectName,
-        description: projectDescription,
+        name: editName,
+        description: editDescription,
       }),
       {
         maxRetries: 3,
@@ -526,10 +580,10 @@ export function Projects() {
 
     if (result.data) {
       const updatedProjects = projects.map(p =>
-        p.id === editingProject.id ? { ...p, name: projectName, description: projectDescription, updated_at: new Date().toISOString() } : p
+        p.id === editingProject.id ? { ...p, name: editName, description: editDescription, updated_at: new Date().toISOString() } : p
       );
       const updatedArchivedProjects = archivedProjects.map(p =>
-        p.id === editingProject.id ? { ...p, name: projectName, description: projectDescription, updated_at: new Date().toISOString() } : p
+        p.id === editingProject.id ? { ...p, name: editName, description: editDescription, updated_at: new Date().toISOString() } : p
       );
       setProjects(updatedProjects);
       setArchivedProjects(updatedArchivedProjects);
@@ -542,8 +596,8 @@ export function Projects() {
 
       setIsEditDialogOpen(false);
       setEditingProject(null);
-      setProjectName('');
-      setProjectDescription('');
+      setEditName('');
+      setEditDescription('');
     } else {
       console.error('Error updating project:', result.error);
       toast({
@@ -1992,7 +2046,7 @@ export function Projects() {
       )}
 
       {/* Create Project Dialog */}
-      <Dialog open={canCreateProject && isDialogOpen} onOpenChange={handleDialogClose}>
+      <Dialog open={isDialogOpen} onOpenChange={handleDialogClose}>
         <DialogContent
           isRTL={isRTL}
           className="sm:max-w-[425px]"
@@ -2082,22 +2136,22 @@ export function Projects() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => handleUnsavedConfirm(false)}>
+            <Button variant="outline" onClick={() => handleUnsavedConfirm(false)}>
               {t('continueEditing')}
-            </AlertDialogCancel>
-            <AlertDialogAction onClick={() => handleUnsavedConfirm(true)} className="bg-destructive hover:bg-destructive/90">
+            </Button>
+            <Button variant="destructive" onClick={() => handleUnsavedConfirm(true)}>
               {t('discardChangesModal')}
-            </AlertDialogAction>
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
       {/* Edit Project Dialog */}
-      <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
+      <Dialog open={isEditDialogOpen} onOpenChange={handleEditDialogClose}>
         <DialogContent
           isRTL={isRTL}
           className="sm:max-w-[425px]"
-          onKeyDown={(e) => handleSubmitOnEnter(e, handleUpdateProject, Boolean(projectName.trim()) && Boolean(editingProject))}
+          onKeyDown={(e) => handleSubmitOnEnter(e, handleUpdateProject, Boolean(editName.trim()) && Boolean(editingProject))}
         >
           <DialogHeader>
             <DialogTitle>{t('editProject')}</DialogTitle>
@@ -2112,8 +2166,8 @@ export function Projects() {
               </Label>
               <Input
                 id="edit-name"
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
                 className="col-span-3"
                 placeholder={t('enterProjectName')}
               />
@@ -2124,8 +2178,8 @@ export function Projects() {
               </Label>
               <Textarea
                 id="edit-description"
-                value={projectDescription}
-                onChange={(e) => setProjectDescription(e.target.value)}
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
                 className="col-span-3"
                 placeholder={t('enterProjectDescription')}
                 rows={3}
@@ -2135,19 +2189,14 @@ export function Projects() {
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => {
-                setIsEditDialogOpen(false);
-                setEditingProject(null);
-                setProjectName('');
-                setProjectDescription('');
-              }}
+              onClick={() => handleEditDialogClose(false)}
             >
               {t('cancel')}
             </Button>
             <Button
               type="submit"
               onClick={handleUpdateProject}
-              disabled={!projectName.trim()}
+              disabled={!editName.trim()}
             >
               {t('updateProject')}
             </Button>
@@ -2208,7 +2257,7 @@ export function Projects() {
       </Dialog>
 
       {/* Clone Project Dialog */}
-      <Dialog open={isCloneDialogOpen} onOpenChange={setIsCloneDialogOpen}>
+      <Dialog open={isCloneDialogOpen} onOpenChange={handleCloneDialogClose}>
         <DialogContent
           isRTL={isRTL}
           className="sm:max-w-[425px]"
@@ -2250,12 +2299,7 @@ export function Projects() {
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => {
-                setIsCloneDialogOpen(false);
-                setCloneProject(null);
-                setCloneName('');
-                setCloneDescription('');
-              }}
+              onClick={() => handleCloneDialogClose(false)}
             >
               {t('cancel')}
             </Button>
