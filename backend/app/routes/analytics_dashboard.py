@@ -207,6 +207,10 @@ def _serialize_rca(analysis: "models.RootCauseAnalysis") -> dict:
     }
 
 
+# Sentinel widget_type marking the per-user reports layout row. Must match
+# LAYOUT_WIDGET_TYPE in frontend/src/components/reports/reportsUtils.tsx.
+LAYOUT_WIDGET_TYPE = "__layout__"
+
 REPORT_SECTIONS = {"kpis", "summary", "recent_activity", "trends", "team_performance", "upcoming"}
 REPORT_TYPE_SECTIONS = {
     "summary": {"kpis", "summary"},
@@ -2103,7 +2107,21 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         if widget.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Dashboard widgets can only be created for the current user")
-        
+
+        if widget.widget_type == LAYOUT_WIDGET_TYPE:
+            # One layout row per user/project: a racing create must update the
+            # existing row instead of minting duplicates the client reads past.
+            existing_layout = db.query(models.DashboardWidget).filter(
+                models.DashboardWidget.user_id == current_user.id,
+                models.DashboardWidget.project_id == widget.project_id,
+                models.DashboardWidget.widget_type == LAYOUT_WIDGET_TYPE,
+            ).order_by(models.DashboardWidget.id.asc()).first()
+            if existing_layout:
+                return update_dashboard_widget(db, widget_id=existing_layout.id, widget_data={
+                    **widget.model_dump(exclude={"user_id", "project_id"}),
+                    "is_visible": True,
+                })
+
         db_widget = create_dashboard_widget(db=db, widget=widget)
         
         # Create audit trail
@@ -2152,6 +2170,12 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         if {"id", "user_id", "project_id", "created_at"} & widget.keys():
             raise HTTPException(status_code=400, detail="Dashboard widget identity cannot be changed")
+        allowed_widget_fields = {"widget_type", "widget_title", "widget_config", "position_x", "position_y", "width", "height", "is_visible"}
+        unknown_fields = set(widget.keys()) - allowed_widget_fields
+        if unknown_fields:
+            raise HTTPException(status_code=400, detail=f"Unknown dashboard widget fields: {', '.join(sorted(unknown_fields))}")
+        if "widget_config" in widget and not isinstance(widget["widget_config"], dict):
+            raise HTTPException(status_code=400, detail="widget_config must be an object")
 
         db_widget = update_dashboard_widget(db, widget_id=widget_id, widget_data=widget)
         

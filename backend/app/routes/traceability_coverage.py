@@ -47,6 +47,15 @@ def register_traceability_coverage_routes(app):
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
+        # Reject unknown filter values instead of silently returning an empty
+        # (priority/test_status) or unfiltered (coverage_status) result.
+        if priority and priority.strip().lower() not in {"low", "medium", "high", "critical"}:
+            raise HTTPException(status_code=400, detail="priority must be one of low, medium, high, or critical")
+        if coverage_status and coverage_status.strip().lower() not in {"covered", "uncovered"}:
+            raise HTTPException(status_code=400, detail="coverage_status must be covered or uncovered")
+        if test_status and normalize_result_status(test_status.strip().lower()) not in {"passed", "failed", "blocked", "skipped", "not_started"}:
+            raise HTTPException(status_code=400, detail="test_status must be one of passed, failed, blocked, skipped, or not_started")
+
         from ..models import Defect, DefectStatus, Requirement, TestCase, TestResult, TestRun, TestSuite, TraceabilityMatrix
 
         link_table = models.requirement_test_case_links
