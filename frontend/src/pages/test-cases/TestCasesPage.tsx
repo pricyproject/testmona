@@ -1784,15 +1784,18 @@ export function TestCases() {
         'is_multistep', 'multistep_data', 'created_at', 'updated_at'
       ];
       const usedHeaders = new Set(baseCsvHeaders);
+      const usedHeadersLower = new Set(baseCsvHeaders.map((header) => header.toLowerCase()));
       const customFieldHeaders = exportCustomFields.map((field) => {
         let header = field.name?.trim() || field.slug || `custom_field_${field.id}`;
-        if (usedHeaders.has(header)) {
+        // Import normalizes headers to lowercase, so compare case-insensitively.
+        if (usedHeadersLower.has(header.toLowerCase())) {
           header = field.slug || `${header}_${field.id}`;
         }
-        while (usedHeaders.has(header)) {
+        while (usedHeadersLower.has(header.toLowerCase())) {
           header = `${header}_${field.id}`;
         }
         usedHeaders.add(header);
+        usedHeadersLower.add(header.toLowerCase());
         return { field, header };
       });
       const csvHeaders = [...baseCsvHeaders, ...customFieldHeaders.map(({ header }) => header)];

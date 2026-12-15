@@ -63,6 +63,25 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
     entityKeyRef.current = `${entityType}:${entityId}`;
   }, [entityType, entityId]);
 
+  // Warn on browser navigation/refresh while any draft differs from its
+  // saved (or default-seeded) baseline; SPA route changes are left to the
+  // host page's own unsaved-changes handling where it has one.
+  const hasUnsavedDrafts = definitions.some((field) => {
+    const draft = drafts[field.id] ?? '';
+    const saved = values.some((row) => row.field_definition_id === field.id)
+      ? (values.find((row) => row.field_definition_id === field.id)?.value ?? '')
+      : (field.default_value ?? '');
+    return draft !== saved;
+  });
+  useEffect(() => {
+    if (!hasUnsavedDrafts) return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [hasUnsavedDrafts]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {

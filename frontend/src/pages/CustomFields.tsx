@@ -94,7 +94,6 @@ export function CustomFields() {
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
   
   // Validation rules state
-  const [validationRules, setValidationRules] = useState<Record<string, any>>({});
   const [minLength, setMinLength] = useState('');
   const [maxLength, setMaxLength] = useState('');
   const [regexPattern, setRegexPattern] = useState('');
