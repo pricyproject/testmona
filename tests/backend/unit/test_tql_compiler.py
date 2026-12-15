@@ -530,3 +530,9 @@ def test_string_escapes_decode_distinctly():
     assert val(r'summary = "a\"b"') == 'a"b'
     assert val(r"summary = 'a\'b'") == "a'b"
     assert val(r'summary = "a\qb"') == r"a\qb"
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_field_names_are_case_insensitive():
+    for q in ("STATUS = OPEN", "Status = OPEN", "status = OPEN order by CREATED desc"):
+        compile_tql(q, DEFECT_REGISTRY, CTX)

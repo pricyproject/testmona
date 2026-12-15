@@ -113,7 +113,9 @@ def _compile_node(node: nodes.BoolNode, registry: dict, ctx: EvalContext) -> Col
 
 
 def _field(name: str, registry: dict) -> FieldSpec:
-    spec = registry.get(name)
+    # Field names are case-insensitive (keywords and function names already
+    # are); registry keys are lowercase, so fall back to the lowered name.
+    spec = registry.get(name) or registry.get(name.lower())
     if spec is None:
         available = ", ".join(sorted(registry.keys()))
         raise TQLError(f"Unknown field '{name}'. Available fields: {available}.")
