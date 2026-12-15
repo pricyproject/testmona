@@ -30,7 +30,6 @@ import { useProjectStore, type Project } from '@/stores/projectStore';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { projectsAPI, getApiErrorMessage } from '@/lib/api';
-import { sanitizeInput } from '@/utils/validation';
 import { formatNumber, formatServerDate, toLatinDigits } from '@/utils/datetime';
 import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import { useEnhancedApiCall } from '@/hooks/useEnhancedApiCall';
@@ -42,6 +41,20 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useAuthStore } from '@/stores/authStore';
 import { ProjectImportPreview } from '@/components/ProjectImportPreview';
 
+
+// Fold Arabic-script variants (ي/ی, ك/ک, ة/ه, hamza forms) and strip vowel
+// marks so a query typed with one keyboard layout still matches names stored
+// with another — plain toLowerCase().includes() missed those entirely.
+const normalizeSearchText = (value: string) =>
+  value
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ی')
+    .replace(/[أإآ]/g, 'ا');
 
 export function Projects() {
   const navigate = useNavigate();
@@ -526,6 +539,10 @@ export function Projects() {
     setIsDeleteDialogOpen(true);
   };
 
+  // Stored names are trimmed server-side; tolerate surrounding whitespace in
+  // the typed confirmation instead of failing an exact-match silently.
+  const isDeleteNameConfirmed = deleteConfirmationName.trim() === projectToDelete?.name;
+
   const handleDeleteProject = async () => {
     if (!projectToDelete || isDeletingProject) return;
     if (!isOnline) {
@@ -538,7 +555,7 @@ export function Projects() {
     }
 
     // Verify the project name matches
-    if (deleteConfirmationName !== projectToDelete.name) {
+    if (!isDeleteNameConfirmed) {
       toast({
         title: t('error'),
         description: t('projectNameDoesntMatch'),
@@ -611,7 +628,7 @@ export function Projects() {
     setIsRetrying(true);
     const result = await enhancedApiCall(
       () => projectsAPI.update(editingProject.id, {
-        name: editName,
+        name: editName.trim(),
         description: editDescription,
       }),
       {
@@ -627,10 +644,10 @@ export function Projects() {
 
     if (result.data) {
       const updatedProjects = projects.map(p =>
-        p.id === editingProject.id ? { ...p, name: editName, description: editDescription, updated_at: new Date().toISOString() } : p
+        p.id === editingProject.id ? { ...p, name: editName.trim(), description: editDescription, updated_at: new Date().toISOString() } : p
       );
       const updatedArchivedProjects = archivedProjects.map(p =>
-        p.id === editingProject.id ? { ...p, name: editName, description: editDescription, updated_at: new Date().toISOString() } : p
+        p.id === editingProject.id ? { ...p, name: editName.trim(), description: editDescription, updated_at: new Date().toISOString() } : p
       );
       setProjects(updatedProjects);
       setArchivedProjects(updatedArchivedProjects);
@@ -684,7 +701,8 @@ export function Projects() {
   // Type-to-confirm token, digit-localized but tolerant of Latin digits in the input.
   const bulkDeleteExpected = `DELETE ${n(manageableSelectedIds.length)}`;
   const isBulkDeleteConfirmed = () =>
-    toLatinDigits(bulkConfirmationText.trim()) === toLatinDigits(bulkDeleteExpected);
+    toLatinDigits(bulkConfirmationText.trim()).toUpperCase() ===
+    toLatinDigits(bulkDeleteExpected).toUpperCase();
 
   const handleBulkDelete = async () => {
     if (manageableSelectedIds.length === 0 || isBulkDeleting) return;
@@ -915,10 +933,15 @@ export function Projects() {
 
     setIsCloningProject(true);
     setIsRetrying(true);
+    const trimmedCloneName = cloneName.trim();
     const result = await enhancedApiCall(
+      // No sanitizeInput here: it stripped substrings like "data:"/"on..="
+      // anywhere in the text (e.g. "metadata:" became "meta"), corrupting
+      // legitimate names. The API escapes for storage and React escapes on
+      // render; trimming mirrors the create/edit payloads.
       () => projectsAPI.clone(cloneProject.id, {
-        name: sanitizeInput(cloneName),
-        description: sanitizeInput(cloneDescription),
+        name: trimmedCloneName,
+        description: cloneDescription,
       }),
       {
         // Non-idempotent POST (see handleCreateProject): never auto-retry.
@@ -943,7 +966,7 @@ export function Projects() {
 
       toast({
         title: t('success'),
-        description: t('projectClonedSuccessfully', { name: cloneName }),
+        description: t('projectClonedSuccessfully', { name: trimmedCloneName }),
       });
       revealNewestProject();
       if (result.data.status === 'archived') {
@@ -1195,20 +1218,22 @@ export function Projects() {
   );
 
   // Apply search, status filter and sort, then paginate (all client-side).
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const normalizedQuery = normalizeSearchText(searchQuery.trim());
+  const nameCollator = new Intl.Collator(language);
   const filteredProjects = projects
     .filter((project) => {
       const matchesSearch =
         normalizedQuery === '' ||
-        project.name.toLowerCase().includes(normalizedQuery) ||
-        (project.description || '').toLowerCase().includes(normalizedQuery);
+        normalizeSearchText(project.name).includes(normalizedQuery) ||
+        normalizeSearchText(project.description || '').includes(normalizedQuery) ||
+        normalizeSearchText(project.owner_name || '').includes(normalizedQuery);
       const matchesStatus = statusFilter === 'all' || project.status === statusFilter;
       return matchesSearch && matchesStatus;
     })
     .sort((a, b) => {
       switch (sortBy) {
         case 'name-desc':
-          return b.name.localeCompare(a.name);
+          return nameCollator.compare(b.name, a.name);
         case 'created-desc':
           return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
         case 'created-asc':
@@ -1217,7 +1242,7 @@ export function Projects() {
           return (b.test_cases_count ?? 0) - (a.test_cases_count ?? 0);
         case 'name-asc':
         default:
-          return a.name.localeCompare(b.name);
+          return nameCollator.compare(a.name, b.name);
       }
     });
 
@@ -1562,9 +1587,21 @@ export function Projects() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t('searchProjectsPlaceholder')}
-                className={isRTL ? 'pr-9' : 'pl-9'}
+                className={isRTL ? 'pr-9 pl-9' : 'pl-9 pr-9'}
                 aria-label={t('searchProjectsPlaceholder')}
               />
+              {searchQuery && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSearchQuery('')}
+                  className={`absolute top-1/2 h-7 w-7 -translate-y-1/2 p-0 ${isRTL ? 'left-1' : 'right-1'}`}
+                  aria-label={t('clearSearch')}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2">
@@ -2295,6 +2332,7 @@ export function Projects() {
                 onChange={(e) => setEditName(e.target.value)}
                 className="col-span-3"
                 placeholder={t('enterProjectName')}
+                maxLength={100}
               />
             </div>
             <div className="grid grid-cols-4 items-start gap-4">
@@ -2308,6 +2346,7 @@ export function Projects() {
                 className="col-span-3"
                 placeholder={t('enterProjectDescription')}
                 rows={3}
+                maxLength={1000}
               />
             </div>
           </div>
@@ -2405,6 +2444,7 @@ export function Projects() {
                 onChange={(e) => setCloneName(e.target.value)}
                 className="col-span-3"
                 placeholder={t('enterClonedProjectName')}
+                maxLength={100}
               />
             </div>
             <div className="grid grid-cols-4 items-start gap-4">
@@ -2418,6 +2458,7 @@ export function Projects() {
                 className="col-span-3"
                 placeholder={t('enterClonedProjectDescription')}
                 rows={3}
+                maxLength={1000}
               />
             </div>
           </div>
@@ -2493,7 +2534,11 @@ export function Projects() {
                     placeholder={t('typeConfirmationText')}
                     className="mt-2"
                     autoComplete="off"
+                    autoFocus
                   />
+                  {bulkConfirmationText && !isBulkDeleteConfirmed() && (
+                    <p className="mt-1 text-xs text-muted-foreground">{t('bulkDeleteConfirmMismatch')}</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -2585,7 +2630,7 @@ export function Projects() {
       <AlertDialog open={isDeleteDialogOpen} onOpenChange={(open) => { if (open || !isDeletingProject) setIsDeleteDialogOpen(open); }}>
         <AlertDialogContent
           isRTL={isRTL}
-          onKeyDown={(e) => handleSubmitOnEnter(e, handleDeleteProject, deleteConfirmationName === projectToDelete?.name)}
+          onKeyDown={(e) => handleSubmitOnEnter(e, handleDeleteProject, isDeleteNameConfirmed)}
         >
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2 text-red-600 dark:text-red-400">
@@ -2632,7 +2677,11 @@ export function Projects() {
                     placeholder={t('typeProjectName')}
                     className="mt-2"
                     autoComplete="off"
+                    autoFocus
                   />
+                  {deleteConfirmationName && !isDeleteNameConfirmed && (
+                    <p className="mt-1 text-xs text-muted-foreground">{t('projectNameDoesntMatch')}</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -2652,7 +2701,7 @@ export function Projects() {
             <Button
               variant="destructive"
               onClick={handleDeleteProject}
-              disabled={deleteConfirmationName !== projectToDelete?.name || isDeletingProject}
+              disabled={!isDeleteNameConfirmed || isDeletingProject}
             >
               {isDeletingProject ? t('deleting') : t('deleteProject')}
             </Button>
