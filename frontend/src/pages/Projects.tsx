@@ -94,6 +94,7 @@ export function Projects() {
   const [unsavedTarget, setUnsavedTarget] = useState<'create' | 'edit' | 'clone' | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const projectNameInputRef = useRef<HTMLInputElement>(null);
+  const archivedProbeDoneRef = useRef(false);
   const createProjectTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [archivedProjects, setArchivedProjects] = useState<Project[]>([]);
@@ -131,6 +132,7 @@ export function Projects() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [sortBy, setSortBy] = useState('name-asc');
   const [currentPage, setCurrentPage] = useState(1);
+  const [archivedPage, setArchivedPage] = useState(1);
   const PAGE_SIZE = 12;
   const [cloneProject, setCloneProject] = useState<Project | null>(null);
   const [cloneName, setCloneName] = useState('');
@@ -274,6 +276,22 @@ export function Projects() {
       fetchArchivedProjects();
     }
   }, [fetchArchivedProjects, isBackendDown, showArchivedProjects]);
+
+  // When the active list becomes empty mid-session (last project deleted or
+  // archived elsewhere), learn whether archived projects exist so the empty
+  // state does not falsely claim there are none. Runs once per empty spell.
+  useEffect(() => {
+    if (isLoading || isBackendDown) return;
+    if (projects.length > 0) {
+      archivedProbeDoneRef.current = false;
+      return;
+    }
+    if (archivedProbeDoneRef.current) return;
+    archivedProbeDoneRef.current = true;
+    projectsAPI.getAllPaged({ status: 'archived' })
+      .then((rows) => { if (rows.length > 0) setArchivedProjects(rows); })
+      .catch(() => { archivedProbeDoneRef.current = false; });
+  }, [isLoading, isBackendDown, projects.length]);
 
   // Monitor queue size
   useEffect(() => {
@@ -1185,6 +1203,10 @@ export function Projects() {
       }
     });
 
+  const archivedTotalPages = Math.max(1, Math.ceil(archivedProjects.length / PAGE_SIZE));
+  const safeArchivedPage = Math.min(Math.max(1, archivedPage), archivedTotalPages);
+  const paginatedArchivedProjects = archivedProjects.slice((safeArchivedPage - 1) * PAGE_SIZE, safeArchivedPage * PAGE_SIZE);
+
   const selectedProjectNames = [...projects, ...archivedProjects]
     .filter((project) => selectedProjects.has(project.id))
     .map((project) => project.name);
@@ -1877,7 +1899,7 @@ export function Projects() {
                        )}
                      </>
                    )}
-                   {canCreateProject && (
+                   {canCreateProject && archivedProjects.length === 0 && (
                      <>
                        <p className="mt-4 leading-7 text-muted-foreground">{t('startFirstProjectDesc', { appName })}</p>
                        <div className="mt-7 space-y-4">
@@ -1985,7 +2007,7 @@ export function Projects() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                  {archivedProjects.map((project) => (
+                  {paginatedArchivedProjects.map((project) => (
                     <Card key={project.id} className="overflow-hidden rounded-[1.25rem] border-dashed border-muted-foreground/30 bg-muted/30 shadow-none">
                       <CardHeader className="space-y-0 p-4 pb-3">
                         <div className="flex items-start gap-3">
@@ -2061,6 +2083,31 @@ export function Projects() {
                       </CardContent>
                     </Card>
                   ))}
+                </div>
+              )}
+              {archivedTotalPages > 1 && (
+                <div className="flex items-center justify-center gap-2 pt-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setArchivedPage((p) => Math.max(1, p - 1))}
+                    disabled={safeArchivedPage <= 1}
+                  >
+                    {isRTL ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+                    {t('previous')}
+                  </Button>
+                  <span className="px-3 text-sm font-medium text-muted-foreground">
+                    {t('pageOf', { current: safeArchivedPage, total: archivedTotalPages })}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setArchivedPage((p) => Math.min(archivedTotalPages, Math.max(p, safeArchivedPage) + 1))}
+                    disabled={safeArchivedPage >= archivedTotalPages}
+                  >
+                    {t('next')}
+                    {isRTL ? <ChevronLeft className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  </Button>
                 </div>
               )}
             </div>
