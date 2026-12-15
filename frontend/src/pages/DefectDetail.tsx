@@ -27,6 +27,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { CustomFieldsPanel } from '@/components/CustomFieldsPanel';
+import { useProjectStore } from '@/stores/projectStore';
+import { isFeatureEnabled } from '@/lib/projectFeatures';
 import { DefectRootCauseCard } from '@/components/Defects/DefectRootCauseCard';
 import { CreatePromptDialog } from '@/components/Defects/CreatePromptDialog';
 import { WatchButton } from '@/components/WatchButton';
@@ -226,6 +228,11 @@ export function DefectDetail() {
   // previously they were all rendered for viewers and only failed on save.
   const canWrite = detail?.can_edit ?? projectCanWrite;
   const canDelete = detail?.can_delete ?? false;
+  const projectFeatures = useProjectStore((state) => (
+    state.selectedProject?.id === numericProjectId
+      ? state.selectedProject.features
+      : state.projects.find((project) => project.id === numericProjectId)?.features
+  ));
 
   const statusLabel = (value?: string | null): string => {
     const normalized = String(value || '').toLowerCase();
@@ -889,11 +896,14 @@ export function DefectDetail() {
             </CardContent>
           </Card>
 
-          {detail.defect?.project_id && detail.defect?.id && (
+          {detail.defect?.project_id && detail.defect?.id && isFeatureEnabled(projectFeatures, 'custom_fields') && (
             <CustomFieldsPanel
               projectId={detail.defect.project_id}
               entityType="defect"
               entityId={detail.defect.id}
+              readOnly={!canWrite}
+              canClear={canDelete}
+              hideWhenEmpty
             />
           )}
         </aside>

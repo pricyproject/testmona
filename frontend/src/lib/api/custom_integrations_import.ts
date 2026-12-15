@@ -20,18 +20,27 @@ export const CUSTOM_FIELD_ENTITY_TYPES: CustomFieldEntityType[] = [
 export const parseCustomFieldOptions = (
   options: CustomFieldDefinition['options'],
 ): string[] => {
+  const normalize = (items: unknown[]): string[] =>
+    Array.from(
+      new Set(
+        items
+          .filter((item): item is string | number | boolean => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')
+          .map((item) => String(item).trim())
+          .filter((item) => item.length > 0),
+      ),
+    );
   if (!options) return [];
-  if (Array.isArray(options)) return options.map(String);
+  if (Array.isArray(options)) return normalize(options);
   if (typeof options !== 'object') return [];
   const values = (options as Record<string, unknown>).values ?? (options as Record<string, unknown>).options;
-  if (Array.isArray(values)) return values.map(String);
+  if (Array.isArray(values)) return normalize(values);
   return [];
 };
 
 export const customFieldsAPI = {
   getDefinitions: async (projectId?: number, entityType?: CustomFieldEntityType, signal?: AbortSignal) => {
     const params = new URLSearchParams();
-    if (projectId) params.append('project_id', String(projectId));
+    if (projectId !== undefined) params.append('project_id', String(projectId));
     if (entityType) params.append('entity_type', entityType);
     const qs = params.toString();
     const response = await api.get(`/custom-fields/definitions${qs ? `?${qs}` : ''}`, { signal });

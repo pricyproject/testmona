@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, Save } from 'lucide-react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -20,6 +20,7 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { customFieldsAPI, getApiErrorMessage, parseCustomFieldOptions, type CustomFieldEntityType } from '@/lib/api';
+import { getCustomFieldValidationError, parseMultiSelectValues } from '@/lib/customFieldValidation';
 import { CustomFieldDefinition } from '@/types';
 
 interface ValueRow {
@@ -41,14 +42,6 @@ interface Props {
 
 const NO_SELECT_VALUE = '__none__';
 
-const splitMultiselect = (value: string | null | undefined): string[] => {
-  if (!value) return [];
-  return value
-    .split(',')
-    .map((v) => v.trim())
-    .filter(Boolean);
-};
-
 export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = false, canClear = true, hideWhenEmpty = false, className }: Props) {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -60,6 +53,15 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
   const [error, setError] = useState<string | null>(null);
   const [savingFieldId, setSavingFieldId] = useState<number | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // Latest translator + entity identity via refs, so the load effect does not
+  // re-run (and wipe drafts) when only the locale changes, and a save that
+  // resolves after an entity switch cannot apply to the wrong entity.
+  const tRef = useRef(t);
+  tRef.current = t;
+  const entityKeyRef = useRef(`${entityType}:${entityId}`);
+  useEffect(() => {
+    entityKeyRef.current = `${entityType}:${entityId}`;
+  }, [entityType, entityId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,7 +88,7 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
         }
         setDrafts(seed);
       } catch (err) {
-        if (!cancelled) setError(getApiErrorMessage(err, t('failedToLoadCustomFields')));
+        if (!cancelled) setError(getApiErrorMessage(err, tRef.current('failedToLoadCustomFields')));
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -94,7 +96,7 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
     return () => {
       cancelled = true;
     };
-  }, [projectId, entityType, entityId, t, loadAttempt]);
+  }, [projectId, entityType, entityId, loadAttempt]);
 
   const valuesByFieldId = useMemo(() => {
     const map = new Map<number, ValueRow>();
@@ -111,36 +113,46 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
     const existing = valuesByFieldId.get(field.id);
     const draft = drafts[field.id] ?? '';
     const normalizedDraft = draft.trim();
-    const isClearing = normalizedDraft === '' && (field.field_type !== 'boolean');
+    const isClearing = normalizedDraft === '';
     if (isClearing && (!existing || field.is_required || !canClear)) return;
+    // Never attempt to save a value the shared validator rejects.
+    if (!isClearing && getCustomFieldValidationError(field, draft, t)) return;
 
+    const savingEntityKey = `${entityType}:${entityId}`;
+    const sendValue = field.field_type === 'text' ? draft : normalizedDraft;
     setSavingFieldId(field.id);
     try {
       if (existing && isClearing) {
         await customFieldsAPI.deleteEntityValue(entityType, entityId, existing.id);
+        if (entityKeyRef.current !== savingEntityKey) return;
         setValues((prev) => prev.filter((row) => row.id !== existing.id));
-        setDrafts((prev) => ({ ...prev, [field.id]: field.default_value ?? '' }));
+        // Stay empty after an explicit clear; do not resurrect the default
+        // as a phantom unsaved change.
+        setDrafts((prev) => ({ ...prev, [field.id]: '' }));
         toast({ title: t('success'), description: t('customFieldCleared', { name: field.name }) });
         return;
       }
       if (existing) {
-        const updated = await customFieldsAPI.updateEntityValue(entityType, entityId, existing.id, draft);
+        const updated = await customFieldsAPI.updateEntityValue(entityType, entityId, existing.id, sendValue);
+        if (entityKeyRef.current !== savingEntityKey) return;
         setValues((prev) => prev.map((row) => (row.id === existing.id ? { ...row, value: updated.value } : row)));
         setDrafts((prev) => ({ ...prev, [field.id]: updated.value ?? '' }));
       } else {
-        const created = await customFieldsAPI.createEntityValue(entityType, entityId, field.id, draft);
+        const created = await customFieldsAPI.createEntityValue(entityType, entityId, field.id, sendValue);
+        if (entityKeyRef.current !== savingEntityKey) return;
         setValues((prev) => [...prev, { id: created.id, field_definition_id: field.id, value: created.value }]);
         setDrafts((prev) => ({ ...prev, [field.id]: created.value ?? '' }));
       }
       toast({ title: t('success'), description: t('customFieldSaved', { name: field.name }) });
     } catch (err) {
+      if (entityKeyRef.current !== savingEntityKey) return;
       toast({
         title: t('error'),
         description: getApiErrorMessage(err, t('failedToSaveCustomField')),
         variant: 'destructive',
       });
     } finally {
-      setSavingFieldId(null);
+      if (entityKeyRef.current === savingEntityKey) setSavingFieldId(null);
     }
   };
 
@@ -149,34 +161,53 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
     const disabled = readOnly || savingFieldId === field.id;
     const fieldType = String(field.field_type);
     if (fieldType === 'boolean') {
-      const checked = draft.toLowerCase() === 'true';
+      const normalized = draft.trim().toLowerCase();
+      const checked = normalized === 'true';
+      const isUnset = normalized !== 'true' && normalized !== 'false';
       return (
         <div className="flex items-center gap-2">
           <Checkbox
+            id={`custom-field-panel-${field.id}`}
             checked={checked}
             disabled={disabled}
             onCheckedChange={(next) => setDraft(field.id, next === true ? 'true' : 'false')}
             aria-label={field.name}
           />
           <span className="text-sm text-muted-foreground">
-            {checked ? t('yes') : t('no')}
+            {isUnset ? t('notSet') : checked ? t('yes') : t('no')}
           </span>
+          {!isUnset && !disabled && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs"
+              onClick={() => setDraft(field.id, '')}
+            >
+              {t('clearValue')}
+            </Button>
+          )}
         </div>
       );
     }
     if (fieldType === 'select') {
       const options = parseCustomFieldOptions(field.options);
+      const draftValue = draft.trim();
+      const isOrphan = draftValue !== '' && !options.includes(draftValue);
       return (
         <Select
-          value={draft || NO_SELECT_VALUE}
+          value={draftValue || NO_SELECT_VALUE}
           onValueChange={(next) => setDraft(field.id, next === NO_SELECT_VALUE ? '' : next)}
           disabled={disabled}
         >
-          <SelectTrigger aria-label={field.name}>
+          <SelectTrigger id={`custom-field-panel-${field.id}`} aria-label={field.name} aria-required={field.is_required || undefined}>
             <SelectValue placeholder={t('selectAValue')} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={NO_SELECT_VALUE}>{t('clearValue')}</SelectItem>
+            {isOrphan && (
+              <SelectItem value={draftValue}>{draftValue}</SelectItem>
+            )}
             {options.map((opt) => (
               <SelectItem key={opt} value={opt}>{opt}</SelectItem>
             ))}
@@ -186,45 +217,68 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
     }
     if (fieldType === 'multiselect') {
       const options = parseCustomFieldOptions(field.options);
-      const selected = new Set(splitMultiselect(draft));
+      const selected = new Set(parseMultiSelectValues(draft));
+      const orphanTokens = Array.from(selected).filter((token) => !options.includes(token));
+      const toggleToken = (token: string) => {
+        const next = new Set(selected);
+        if (next.has(token)) next.delete(token);
+        else next.add(token);
+        setDraft(field.id, Array.from(next).join(', '));
+      };
       return (
-        <div className="flex flex-wrap gap-1.5 rounded-md border p-2">
-          {options.length === 0 ? (
+        <div id={`custom-field-panel-${field.id}`} role="group" aria-label={field.name} className="flex flex-wrap gap-1.5 rounded-md border p-2">
+          {options.length === 0 && orphanTokens.length === 0 ? (
             <span className="text-xs text-muted-foreground">{t('noOptionsConfigured')}</span>
           ) : (
-            options.map((opt) => {
-              const active = selected.has(opt);
-              return (
+            <>
+              {orphanTokens.map((token) => (
                 <button
-                  key={opt}
+                  key={`orphan-${token}`}
                   type="button"
                   disabled={disabled}
-                  onClick={() => {
-                    const next = new Set(selected);
-                    if (active) next.delete(opt);
-                    else next.add(opt);
-                    setDraft(field.id, Array.from(next).join(', '));
-                  }}
-                  className={`rounded-full px-2.5 py-1 text-xs ring-1 transition ${
-                    active
-                      ? 'bg-primary text-primary-foreground ring-primary'
-                      : 'bg-muted text-foreground ring-transparent hover:bg-muted/70'
-                  } disabled:cursor-not-allowed disabled:opacity-50`}
+                  aria-pressed={true}
+                  title={token}
+                  onClick={() => toggleToken(token)}
+                  className="rounded-full bg-destructive/10 px-2.5 py-1 text-xs text-destructive ring-1 ring-destructive/40 transition disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {opt}
+                  {token}
                 </button>
-              );
-            })
+              ))}
+              {options.map((opt) => {
+                const active = selected.has(opt);
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={active}
+                    onClick={() => toggleToken(opt)}
+                    className={`rounded-full px-2.5 py-1 text-xs ring-1 transition ${
+                      active
+                        ? 'bg-primary text-primary-foreground ring-primary'
+                        : 'bg-muted text-foreground ring-transparent hover:bg-muted/70'
+                    } disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+            </>
           )}
         </div>
       );
     }
     if (fieldType === 'number') {
+      const rules = field.validation_rules || {};
       return (
         <Input
+          id={`custom-field-panel-${field.id}`}
           type="number"
-          step="any"
+          step={rules.integer_only ? '1' : 'any'}
+          min={typeof rules.min_value === 'number' ? rules.min_value : undefined}
+          max={typeof rules.max_value === 'number' ? rules.max_value : undefined}
           aria-label={field.name}
+          aria-required={field.is_required || undefined}
           value={draft}
           onChange={(e) => setDraft(field.id, e.target.value)}
           disabled={disabled}
@@ -232,17 +286,24 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
       );
     }
     if (fieldType === 'date') {
+      const rules = field.validation_rules || {};
       return (
         <DateField
-          value={draft}
+          id={`custom-field-panel-${field.id}`}
+          value={(draft || '').slice(0, 10)}
           onChange={(value) => setDraft(field.id, value)}
           disabled={disabled}
+          required={field.is_required}
+          min={typeof rules.min_date === 'string' ? rules.min_date.slice(0, 10) : undefined}
+          max={typeof rules.max_date === 'string' ? rules.max_date.slice(0, 10) : undefined}
         />
       );
     }
     return (
       <Input
+        id={`custom-field-panel-${field.id}`}
         aria-label={field.name}
+        aria-required={field.is_required || undefined}
         value={draft}
         onChange={(e) => setDraft(field.id, e.target.value)}
         disabled={disabled}
@@ -281,26 +342,41 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
               const existing = valuesByFieldId.get(field.id);
               const draft = drafts[field.id] ?? '';
               const original = existing?.value ?? '';
-              const isDirty = draft !== original;
-              const wantsClear = isDirty && !draft.trim() && field.field_type !== 'boolean';
+              // A never-saved field pre-filled from its default is not dirty
+              // until the user actually changes it.
+              const isUntouchedDefault = !existing && draft === (field.default_value ?? '');
+              const isDirty = draft !== original && !isUntouchedDefault;
+              const wantsClear = isDirty && !draft.trim();
               const clearBlocked = wantsClear && (!existing || field.is_required || !canClear);
+              const validationError = getCustomFieldValidationError(field, draft, t);
+              const inputId = `custom-field-panel-${field.id}`;
+              const descriptionId = `custom-field-panel-${field.id}-desc`;
+              const errorId = `custom-field-panel-${field.id}-error`;
               return (
                 <div key={field.id} className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label className="text-sm font-medium">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor={inputId} className="min-w-0 break-words text-sm font-medium">
                       {field.name}
-                      {field.is_required && <span className="ms-1 text-red-500">*</span>}
+                      {field.is_required && (
+                        <>
+                          <span className="ms-1 text-red-500" aria-hidden="true">*</span>
+                          <span className="sr-only"> ({t('required')})</span>
+                        </>
+                      )}
+                      {isDirty && <span className="ms-1 text-primary" aria-hidden="true">•</span>}
                     </Label>
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-[10px] uppercase">
-                        {String(field.field_type)}
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Badge variant="outline" className="text-[10px]">
+                        {{ text: t('textType'), number: t('numberType'), date: t('dateType'), boolean: t('booleanType'), select: t('selectType'), multiselect: t('multiselectType') }[String(field.field_type)] || String(field.field_type)}
                       </Badge>
                       {!readOnly && (
                         <Button
                           size="sm"
                           variant={isDirty ? 'default' : 'ghost'}
                           onClick={() => handleSave(field)}
-                          disabled={savingFieldId !== null || !isDirty || clearBlocked}
+                          disabled={savingFieldId !== null || !isDirty || clearBlocked || !!validationError}
+                          aria-label={`${t('save')} ${field.name}`}
+                          aria-describedby={validationError ? errorId : undefined}
                           className="gap-1"
                         >
                           {savingFieldId === field.id ? (
@@ -314,9 +390,12 @@ export function CustomFieldsPanel({ projectId, entityType, entityId, readOnly = 
                     </div>
                   </div>
                   {field.description && (
-                    <p className="text-xs text-muted-foreground">{field.description}</p>
+                    <p id={descriptionId} className="text-xs text-muted-foreground">{field.description}</p>
                   )}
                   {renderInput(field)}
+                  {!readOnly && validationError && (
+                    <p id={errorId} className="text-xs text-destructive" role="alert">{validationError}</p>
+                  )}
                   {!readOnly && clearBlocked && field.is_required && (
                     <p className="text-xs text-destructive">{t('fieldRequired', { field: field.name })}</p>
                   )}

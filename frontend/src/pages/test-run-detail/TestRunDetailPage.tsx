@@ -62,6 +62,8 @@ import { defectsAPI, environmentsAPI, getApiErrorMessage, sectionsAPI, testCases
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { CustomFieldsPanel } from '@/components/CustomFieldsPanel';
+import { useProjectStore } from '@/stores/projectStore';
+import { isFeatureEnabled } from '@/lib/projectFeatures';
 import { useToast } from '@/hooks/use-toast';
 import { TestResult, TestRun, User as UserRecord } from '@/types/index';
 import { formatDurationSeconds } from '@/utils/timeFormat';
@@ -99,6 +101,12 @@ function RunDetailPage() {
   const currentUser = useAuthStore((state) => state.user);
   const shouldLoadUsers = Boolean(currentUser?.is_superuser) || !isViewerRole(currentUser?.role);
   const { canWrite, canDelete } = useProjectPermissions(parseInt(projectId || '0', 10));
+  const numericRouteProjectId = parseInt(projectId || '0', 10);
+  const projectFeatures = useProjectStore((state) => (
+    state.selectedProject?.id === numericRouteProjectId
+      ? state.selectedProject.features
+      : state.projects.find((project) => project.id === numericRouteProjectId)?.features
+  ));
   const { toast } = useToast();
   const [testRun, setTestRun] = useState<TestRun | null>(null);
   const [testResults, setTestResults] = useState<TestResult[]>([]);
@@ -3091,12 +3099,15 @@ function RunDetailPage() {
         </DialogContent>
       </Dialog>
 
-      {testRun?.project_id && testRun?.id && (
+      {testRun?.project_id && testRun?.id && isFeatureEnabled(projectFeatures, 'custom_fields') && (
         <div className="mt-6">
           <CustomFieldsPanel
             projectId={Number(testRun.project_id)}
             entityType="test_run"
             entityId={Number(testRun.id)}
+            readOnly={!canWrite}
+            canClear={canDelete}
+            hideWhenEmpty
           />
         </div>
       )}
