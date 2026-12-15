@@ -566,7 +566,7 @@ def _normalized_access_level(access_level):
     return access_level or "public"
 
 
-def _serialize_shareable_report(report, content=None):
+def _serialize_shareable_report(report, content=None, include_token=True):
     return {
         "id": report.id,
         "project_id": report.project_id,
@@ -575,7 +575,7 @@ def _serialize_shareable_report(report, content=None):
         "report_content": content if content is not None else (report.report_content or {}),
         "access_level": _normalized_access_level(report.access_level),
         "shared_with": report.shared_with or [],
-        "share_token": report.share_token,
+        "share_token": report.share_token if include_token else "",
         "created_by": report.created_by,
         "created_by_display": _display_user(getattr(report, "creator", None)) or f"User #{report.created_by}",
         "view_count": report.view_count or 0,
@@ -622,7 +622,7 @@ def _parse_optional_datetime(value):
 
 def _shareable_report_payload(db, report, include_token=False):
     content = _legacy_or_live_content(db, report)
-    payload = _serialize_shareable_report(report, content)
+    payload = _serialize_shareable_report(report, content, include_token=include_token)
     if not include_token:
         payload.pop("share_token", None)
     payload["expires_at"] = report.expires_at.isoformat() if report.expires_at else None
@@ -640,6 +640,20 @@ def _user_can_open_restricted_report(current_user, report):
         or str(current_user.id) in recipient_keys
         or (current_user.email or "").strip().lower() in recipient_keys
     )
+
+
+def _may_receive_share_token(current_user, report):
+    """Whether ``current_user`` may be handed the report's public-link token.
+
+    Public/read-only links are shareable by design, so any project reader may
+    receive them. For restricted reports the token is the access grant itself,
+    so only the creator and named recipients may receive it — handing it to
+    every project reader would let anyone mint a public copy of a restricted
+    report.
+    """
+    if _normalized_access_level(report.access_level) != "restricted":
+        return True
+    return _user_can_open_restricted_report(current_user, report)
 
 
 def _optional_user_from_request(request: Request, db: Session):
@@ -1639,7 +1653,10 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         
         reports = get_shareable_reports(db, project_id, created_by, skip, limit)
-        return [_serialize_shareable_report(report) for report in reports]
+        return [
+            _serialize_shareable_report(report, include_token=_may_receive_share_token(current_user, report))
+            for report in reports
+        ]
 
     @app.get("/analytics/shareable-reports/shared/{share_token}")
     def get_shared_report(
@@ -1669,7 +1686,7 @@ def register_analytics_dashboard_routes(app):
         _validate_report_not_expired(report)
         if not rbac.has_permission(current_user, "read", report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-        return _shareable_report_payload(db, report, include_token=True)
+        return _shareable_report_payload(db, report, include_token=_may_receive_share_token(current_user, report))
 
     @app.get(
         "/analytics/shareable-reports/{report_id}/download",
@@ -1713,7 +1730,8 @@ def register_analytics_dashboard_routes(app):
         except Exception as exc:
             logger.warning(f"Failed to write audit for shareable report download: {exc}")
 
-        payload = _shareable_report_payload(db, report, include_token=True)
+        # Never embed the live share token in a downloaded file.
+        payload = _shareable_report_payload(db, report, include_token=False)
         if format == "csv":
             return _csv_response(report, payload["report_content"])
         return _json_download_response(report, payload)
