@@ -568,7 +568,11 @@ def create_test_run(
         project_id=test_run_data['project_id'],
         test_plan_id=test_run_data.get('test_plan_id'),
         milestone_id=test_run_data.get('milestone_id'),
-        status=test_run_data.get('status', 'pending'),
+        # A freshly created run has made no progress yet: its status is
+        # derived from results (pending -> running -> completed), so a
+        # client-supplied status such as "completed" is ignored instead of
+        # producing a completed run full of not-started results.
+        status='pending',
         # environment=test_run_data.get('environment'),  # Temporarily disabled
         environment_id=test_run_data.get('environment_id'),
         assigned_to=test_run_data.get('assigned_to'),
@@ -720,9 +724,9 @@ def get_test_results(db: Session, test_run_id: Optional[int] = None, test_case_i
             (TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))
         ),
     )
-    if test_run_id:
+    if test_run_id is not None:
         query = query.filter(TestResult.test_run_id == test_run_id)
-    if test_case_id:
+    if test_case_id is not None:
         query = query.filter(TestResult.test_case_id == test_case_id)
     return query.order_by(TestResult.id.asc()).offset(skip).limit(limit).all()
 
@@ -774,7 +778,9 @@ def commit_test_run_results(
             run.status = "pending"
             run.started_at = None
             run.completed_at = None
-        if run.status != "pending" and not run.started_at and run.status != prior_status:
+        # Backfill started_at whenever the run is underway and has none (e.g.
+        # legacy/imported rows), not only on the write that flips the status.
+        if run.status != "pending" and not run.started_at:
             run.started_at = min(starts or finished_times) if (starts or finished_times) else None
     safe_commit(db)
     try:

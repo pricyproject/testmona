@@ -229,8 +229,11 @@ def register_run_routes(app):
             if _c < _s:
                 raise HTTPException(status_code=400, detail="completed_at must not be before started_at")
 
-        # Explicit completed_at:null must not suppress the auto-stamp.
-        if changed_fields.get("status") == "completed" and test_run.completed_at is None:
+        # Explicit completed_at:null must not suppress the auto-stamp — but
+        # only stamp on the transition into completed. Re-submitting
+        # status="completed" for an already-completed run (e.g. a rename that
+        # echoes the status back) must not overwrite the original stamp.
+        if became_completed and test_run.completed_at is None:
             test_run.completed_at = datetime.now(timezone.utc)
         elif changed_fields.get("status") in {"pending", "running", "in_progress"} and "completed_at" not in changed_fields:
             test_run.completed_at = None
