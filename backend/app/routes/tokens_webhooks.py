@@ -40,16 +40,27 @@ def register_tokens_and_webhooks_routes(app) -> None:
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
-        if payload.expires_at is not None and payload.expires_at <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=400, detail="expires_at must be in the future")
+        name = payload.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Token name is required")
+
+        expires_at = payload.expires_at
+        if expires_at is not None:
+            # Direct API callers may send a naive datetime; assume UTC (the same
+            # convention api_token_service uses for DB values) instead of crashing
+            # on a naive/aware comparison.
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=400, detail="expires_at must be in the future")
 
         raw_token, prefix, token_hash = api_token_service.generate_token()
         token = models.ApiToken(
             user_id=current_user.id,
-            name=payload.name.strip(),
+            name=name,
             prefix=prefix,
             token_hash=token_hash,
-            expires_at=payload.expires_at,
+            expires_at=expires_at,
         )
         db.add(token)
         db.commit()

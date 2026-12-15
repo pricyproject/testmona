@@ -87,6 +87,26 @@ def test_users_settings_tokens_webhooks_and_audit_routes(client):
     assert recent.status_code == 200, recent.text
 
 
+def test_api_token_create_validation(client):
+    from datetime import datetime, timedelta, timezone
+
+    # Whitespace-only names pass the raw min_length schema check but must not
+    # be stored as an empty, unidentifiable row.
+    blank = client.post("/api-tokens", json={"name": "   "})
+    assert blank.status_code == 400, blank.text
+
+    # A naive (offset-less) future expiry is assumed UTC, not a 500 from an
+    # offset-naive/aware comparison. A naive past expiry is a clean 400.
+    naive_future = (datetime.now(timezone.utc) + timedelta(days=1)).replace(tzinfo=None).isoformat()
+    created = client.post("/api-tokens", json={"name": "Naive expiry", "expires_at": naive_future})
+    assert created.status_code == 201, created.text
+    assert client.delete(f"/api-tokens/{created.json()['id']}").status_code == 204
+
+    naive_past = (datetime.now(timezone.utc) - timedelta(days=1)).replace(tzinfo=None).isoformat()
+    past = client.post("/api-tokens", json={"name": "Past expiry", "expires_at": naive_past})
+    assert past.status_code == 400, past.text
+
+
 def test_notifications_datasets_shared_steps_versioning_and_analytics_routes(client):
     notification = client.post("/notifications/", json={
         "user_id": client.get("/users/me").json()["id"],
