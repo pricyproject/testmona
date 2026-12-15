@@ -14,6 +14,8 @@ field catalog (so the front-end can show available fields and enum choices).
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, FrozenSet, Tuple
@@ -54,6 +56,8 @@ def _literal_str(value: nodes.Value) -> str:
         # Render integers without a trailing ".0" so "id ~ 12" behaves.
         # float() guards against a directly-built AST passing an int (int has no
         # .is_integer() before Python 3.12).
+        if not math.isfinite(float(value.value)):
+            raise TQLError("Expected a text value here.")
         return str(int(value.value)) if float(value.value).is_integer() else str(value.value)
     raise TQLError("Expected a text value here.")
 
@@ -66,10 +70,11 @@ def int_coercer(value: nodes.Value, _ctx: EvalContext) -> int:
     if isinstance(value, nodes.NumberVal) and float(value.value).is_integer():
         return int(value.value)
     if isinstance(value, (nodes.StringVal, nodes.BarewordVal)):
-        try:
-            return int(value.value)
-        except ValueError:
-            pass
+        # Strict digit shape (optional sign): reject float spellings and
+        # Python-only forms int() would otherwise accept, like "1_0".
+        text = value.value.strip()
+        if re.fullmatch(r"[+-]?\d+", text):
+            return int(text)
     raise TQLError("Expected a whole number here.")
 
 
@@ -83,7 +88,7 @@ def enum_coercer(enum_cls):
     by_value = {str(member.value).lower(): member for member in enum_cls}
 
     def coerce(value: nodes.Value, _ctx: EvalContext):
-        token = _literal_str(value).lower()
+        token = _literal_str(value).strip().lower()
         member = by_name.get(token) or by_value.get(token)
         if member is None:
             allowed = ", ".join(sorted(m.value for m in enum_cls))
@@ -103,7 +108,7 @@ def keyword_coercer(choices):
     allowed = {c.lower() for c in choices}
 
     def coerce(value: nodes.Value, _ctx: EvalContext) -> str:
-        token = _literal_str(value).lower()
+        token = _literal_str(value).strip().lower()
         if token not in allowed:
             raise TQLError(
                 f"'{_literal_str(value)}' is not valid here; expected one of: "

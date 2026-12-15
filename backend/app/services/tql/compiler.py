@@ -8,6 +8,7 @@ cannot inject SQL or reach an unregistered column.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -173,9 +174,14 @@ def _field(name: str, registry: dict) -> FieldSpec:
     return spec
 
 
+_OP_DISPLAY = {"eq": "=", "ne": "!=", "gt": ">", "lt": "<", "gte": ">=", "lte": "<=",
+               "contains": "~", "ncontains": "!~"}
+
+
 def _require_op(name: str, op: str, spec: FieldSpec) -> None:
     if op not in spec.ops:
-        raise TQLError(f"Operator not supported on field '{name}'.")
+        allowed = ", ".join(_OP_DISPLAY.get(o, o) for o in sorted(spec.ops))
+        raise TQLError(f"Operator not supported on field '{name}'. Supported operators: {allowed}.")
 
 
 def _compile_comparison(node: nodes.Comparison, registry: dict, ctx: EvalContext) -> ColumnElement:
@@ -251,5 +257,7 @@ def _coerce_text(value: nodes.Value) -> str:
         return value.value
     if isinstance(value, nodes.NumberVal):
         # float() guards against a directly-built AST passing an int.
+        if not math.isfinite(float(value.value)):
+            raise TQLError("Expected a text value here.")
         return str(int(value.value)) if float(value.value).is_integer() else str(value.value)
-    raise TQLError("The ~ operator expects a text value.")
+    raise TQLError("Expected a text value here.")

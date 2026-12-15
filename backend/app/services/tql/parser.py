@@ -15,6 +15,7 @@ reserved; to use one as a literal value, quote it (``status = "in"``).
 
 from __future__ import annotations
 
+import math
 import re
 
 from .errors import TQLError
@@ -140,7 +141,10 @@ def _build():
             return nodes.StringVal(decoded)
 
         def number(self, tok):
-            return nodes.NumberVal(float(tok))
+            value = float(tok)
+            if not math.isfinite(value):
+                raise TQLError("That number is out of range.")
+            return nodes.NumberVal(value)
 
         def bareword(self, tok):
             return nodes.BarewordVal(str(tok))

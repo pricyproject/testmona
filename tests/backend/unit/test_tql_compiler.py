@@ -555,3 +555,27 @@ def test_not_is_null_safe_like_direct_negations():
     # De Morgan: NOT (A AND B) compiles (negated leaves joined by OR).
     demorgan = _sql(compile_tql("NOT (status = OPEN AND priority = HIGH)", DEFECT_REGISTRY, CTX).where)
     assert " OR " in demorgan and "IS NULL" in demorgan
+
+
+def test_coercer_trimming_and_strict_numbers():
+    # Quoted enum/keyword tokens tolerate surrounding whitespace.
+    node = nodes.Comparison("status", "eq", nodes.StringVal(" OPEN "))
+    assert _compile(node) == "defects.status = 'OPEN'"
+    # Python int() quirks (underscores) are rejected.
+    with pytest.raises(TQLError):
+        _compile_node(nodes.Comparison("assignee", "eq", nodes.BarewordVal("1_0")), DEFECT_REGISTRY, CTX)
+    # Non-finite numbers are rejected instead of searching for "inf".
+    with pytest.raises(TQLError):
+        _compile_node(nodes.Comparison("summary", "eq", nodes.NumberVal(float("inf"))), DEFECT_REGISTRY, CTX)
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_huge_exponent_number_rejected_at_parse():
+    with pytest.raises(TQLError):
+        compile_tql("summary = 1e999", DEFECT_REGISTRY, CTX)
+
+
+def test_operator_error_lists_supported_operators():
+    with pytest.raises(TQLError) as exc:
+        _compile_node(nodes.Comparison("priority", "gt", nodes.BarewordVal("HIGH")), DEFECT_REGISTRY, CTX)
+    assert "Supported operators" in str(exc.value)
