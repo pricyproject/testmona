@@ -410,6 +410,10 @@ async def _perform_export(
                     {
                         "id": cf.id,
                         "name": cf.name,
+                        "slug": cf.slug,
+                        "description": cf.description,
+                        "default_value": cf.default_value,
+                        "entity_types": cf.entity_types,
                         "field_type": cf.field_type.value if hasattr(cf.field_type, 'value') else str(cf.field_type) if cf.field_type else "text",
                         "is_required": cf.is_required,
                         "options": cf.options or [],

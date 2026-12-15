@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, date
 from ..database import get_db
 from .. import crud, schemas, auth, rbac
+from ..crud_modules.custom_fields import _canonicalize_custom_field_value
 from ..models import Priority, Status, CustomFieldDefinition, CustomFieldValue, CustomFieldType, TestCase, TestCaseStep, TestSuite, TestCaseSection, Project, User, ImportOperation
 from ..security_utils import validate_file_size, validate_file_extension, MAX_CSV_IMPORT_SIZE
 from ..services.import_export_utils import (
@@ -426,10 +427,14 @@ async def _perform_import(
                                 db,
                                 field=schemas.CustomFieldDefinitionCreate(
                                     name=cf_data['name'],
+                                    slug=cf_data.get('slug'),
+                                    description=cf_data.get('description'),
+                                    default_value=cf_data.get('default_value'),
+                                    entity_types=cf_data.get('entity_types'),
                                     field_type=cf_data['field_type'],
                                     is_required=cf_data['is_required'],
-                                    options=cf_data.get('options'),
-                                    validation_rules=cf_data.get('validation_rules'),
+                                    options=cf_data.get('options') or None,
+                                    validation_rules=cf_data.get('validation_rules') or None,
                                     project_id=project_id
                                 )
                             )
@@ -501,7 +506,11 @@ async def _perform_import(
 
                                         # Import custom field values, remapping the
                                         # field definition id from the export file.
+                                        # Values are validated against the imported
+                                        # definition (and de-duplicated per case)
+                                        # instead of being stored verbatim.
                                         if 'custom_field_values' in tc_data:
+                                            seen_field_ids = set()
                                             for cfv_data in tc_data['custom_field_values']:
                                                 try:
                                                     old_field_id = cfv_data.get('field_definition_id')
@@ -512,10 +521,30 @@ async def _perform_import(
                                                             f"(no imported field definition for id {old_field_id})"
                                                         )
                                                         continue
+                                                    if mapped_field_id in seen_field_ids:
+                                                        errors.append(
+                                                            f"Row {row_num}: Skipped duplicate custom field "
+                                                            f"value for field id {old_field_id}"
+                                                        )
+                                                        continue
+                                                    seen_field_ids.add(mapped_field_id)
+                                                    field_def = db.query(CustomFieldDefinition).filter(
+                                                        CustomFieldDefinition.id == mapped_field_id
+                                                    ).first()
+                                                    raw_value = cfv_data.get('value')
+                                                    if field_def is not None:
+                                                        validation_error = crud.validate_custom_field_value(raw_value, field_def)
+                                                        if validation_error:
+                                                            errors.append(
+                                                                f"Row {row_num}: Skipped invalid custom field "
+                                                                f"value for '{field_def.name}': {validation_error}"
+                                                            )
+                                                            continue
+                                                        raw_value = _canonicalize_custom_field_value(raw_value, field_def)
                                                     db.add(CustomFieldValue(
                                                         field_definition_id=mapped_field_id,
                                                         test_case_id=new_case.id,
-                                                        value=cfv_data['value']
+                                                        value=raw_value
                                                     ))
                                                     db.commit()
                                                 except Exception as cfv_error:
