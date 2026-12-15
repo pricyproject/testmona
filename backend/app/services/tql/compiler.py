@@ -194,6 +194,14 @@ def _compile_comparison(node: nodes.Comparison, registry: dict, ctx: EvalContext
         clause = column.ilike(_like_pattern(text), escape="\\")
         return _negate(column, clause) if node.op == "ncontains" else clause
 
+    # Case-insensitive fields (system keys like DEF-1): exact match via ILIKE
+    # with the value escaped so %/_ stay literal.
+    if spec.case_insensitive and node.op in ("eq", "ne"):
+        text = _coerce_text(node.value)
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clause = column.ilike(escaped, escape="\\")
+        return _negate(column, clause) if node.op == "ne" else clause
+
     # On a comma-delimited field, eq/ne mean "is (not) one of the tags".
     if spec.multivalue and node.op in ("eq", "ne"):
         clause = _multivalue_member(column, _coerce_text(node.value))
@@ -226,6 +234,13 @@ def _compile_in(node: nodes.InList, registry: dict, ctx: EvalContext) -> ColumnE
     # On a comma-delimited field, IN means "shares any of these tags".
     if spec.multivalue:
         clause = or_(*[_multivalue_member(spec.column, _coerce_text(v)) for v in node.values])
+    elif spec.case_insensitive:
+        clause = or_(*[
+            spec.column.ilike(
+                _coerce_text(v).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"),
+                escape="\\")
+            for v in node.values
+        ])
     else:
         clause = spec.column.in_([spec.coerce(v, ctx) for v in node.values])
     return _negate(spec.column, clause) if node.negate else clause

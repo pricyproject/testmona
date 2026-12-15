@@ -43,6 +43,7 @@ class FieldSpec:
     choices: Tuple[str, ...] = ()   # allowed values for enum/keyword fields — UI hint only
     suggest: bool = False       # offer live value autocomplete from existing data
     multivalue: bool = False    # column holds comma-delimited values (e.g. tags)
+    case_insensitive: bool = False  # eq/ne/IN compare case-insensitively (key fields)
 
 
 # --- coercer factories ------------------------------------------------------
@@ -180,8 +181,9 @@ def keyword_field(column, choices) -> FieldSpec:
                      choices=tuple(choices))
 
 
-def text_field(column, suggest: bool = False) -> FieldSpec:
-    return FieldSpec(column, _TEXT, text_coercer, kind="text", suggest=suggest)
+def text_field(column, suggest: bool = False, case_insensitive: bool = False) -> FieldSpec:
+    return FieldSpec(column, _TEXT, text_coercer, kind="text", suggest=suggest,
+                     case_insensitive=case_insensitive)
 
 
 def tag_field(column) -> FieldSpec:
@@ -199,6 +201,23 @@ def date_field(column) -> FieldSpec:
 
 def int_field(column) -> FieldSpec:
     return FieldSpec(column, _ORDERED, int_coercer, kind="number")
+
+
+def _synthetic_key(prefix: str, seq_column, id_column):
+    """Column expression for keys synthesized at serialization time
+    (``TC-{project_seq}`` etc.), mirroring serializers in entities.py so the
+    displayed key is itself queryable."""
+    from sqlalchemy import String as SAString
+    from sqlalchemy import cast, func, literal
+
+    number = func.coalesce(seq_column, id_column) if seq_column is not None else id_column
+    return literal(f"{prefix}-").concat(cast(number, SAString))
+
+
+def key_field(column) -> FieldSpec:
+    """A system-generated key (DEF-1, TC-12, …): exact match, but typed keys
+    are conventionally uppercase while users type them lowercase."""
+    return text_field(column, suggest=True, case_insensitive=True)
 
 
 # --- registry builders ------------------------------------------------------
@@ -221,7 +240,7 @@ def _build_defect_registry() -> Dict[str, FieldSpec]:
         "tags": tag_field(Defect.tags),
         "environment": text_field(Defect.environment, suggest=True),
         "resolution": text_field(Defect.resolution),
-        "key": text_field(Defect.defect_id, suggest=True),
+        "key": key_field(Defect.defect_id),
         "fix_version": text_field(Defect.fix_version, suggest=True),
         "found_in_version": text_field(Defect.found_in_version, suggest=True),
         "created": date_field(Defect.created_at),
@@ -245,7 +264,7 @@ def _build_requirement_registry() -> Dict[str, FieldSpec]:
         "description": text_field(Requirement.description),
         "acceptance_criteria": text_field(Requirement.acceptance_criteria),
         "tags": tag_field(Requirement.tags),
-        "key": text_field(Requirement.requirement_id, suggest=True),
+        "key": key_field(Requirement.requirement_id),
         "created": date_field(Requirement.created_at),
         "updated": date_field(Requirement.updated_at),
     }
@@ -256,6 +275,7 @@ def _build_testplan_registry() -> Dict[str, FieldSpec]:
 
     return {
         "id": int_field(TestPlan.project_seq),
+        "key": key_field(_synthetic_key("TP", TestPlan.project_seq, TestPlan.id)),
         "status": enum_field(TestPlan.status, TestStatus),
         "creator": user_field(TestPlan.created_by),
         "summary": text_field(TestPlan.title),
@@ -295,6 +315,7 @@ def _build_testexecution_registry() -> Dict[str, FieldSpec]:
 
     return {
         "id": int_field(TestResult.id),
+        "key": key_field(_synthetic_key("EX", None, TestResult.id)),
         "status": FieldSpec(
             status_normalized, _TEXT, result_status_coercer, kind="keyword",
             choices=status_choices, suggest=True,
@@ -313,6 +334,7 @@ def _build_doc_registry() -> Dict[str, FieldSpec]:
 
     return {
         "id": int_field(Doc.project_seq),
+        "key": key_field(_synthetic_key("DOC", Doc.project_seq, Doc.id)),
         "status": enum_field(Doc.status, DocStatus),
         "creator": user_field(Doc.created_by),
         "summary": text_field(Doc.title),
@@ -344,6 +366,7 @@ def _build_testcase_registry() -> Dict[str, FieldSpec]:
 
     return {
         "id": int_field(TestCase.project_seq),
+        "key": key_field(_synthetic_key("TC", TestCase.project_seq, TestCase.id)),
         "status": keyword_field(keyword_column(TestCase.status),
                                 ("active", "inactive", "archived", "draft", "pending_review")),
         "priority": keyword_field(keyword_column(TestCase.priority), ("low", "medium", "high", "critical")),

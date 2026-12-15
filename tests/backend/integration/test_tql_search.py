@@ -365,3 +365,28 @@ def test_testcase_keyword_fields_cover_stored_values_and_case():
     assert keys("type = regression") == keys("status = active")
     assert len(keys("type = smoke")) == 1
     assert len(keys("status = pending_review")) == 1
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_key_field_queryable_and_case_insensitive_on_all_entities():
+    from app import models
+
+    db = _fresh_db()
+    db.add(models.User(id=1, username="u", email="u@x.com", hashed_password="x", full_name="U"))
+    db.add(models.Project(id=1, name="P1", owner_id=1))
+    db.add(models.TestSuite(id=1, name="S1", project_id=1))
+    db.add(models.Defect(id=1, title="d", defect_id="DEF-7", project_id=1, reported_by=1))
+    db.add(models.TestCase(id=1, title="tc", test_suite_id=1, project_id=1, project_seq=3))
+    db.add(models.TestPlan(id=1, title="tp", project_id=1, project_seq=2, created_by=1))
+    db.add(models.TestRun(id=1, name="run", project_id=1))
+    db.add(models.TestResult(id=9, test_case_id=1, test_run_id=1, status="pass"))
+    db.commit()
+
+    def keys(ent, tql):
+        return [r["key"] for r in execute_search(db, ent, 1, tql, CTX)["results"]]
+
+    assert keys("defects", "key = def-7") == ["DEF-7"]
+    assert keys("defects", "key IN (def-1, DEF-7)") == ["DEF-7"]
+    assert keys("test_cases", "key = tc-3") == ["TC-3"]
+    assert keys("test_plans", "key = TP-2") == ["TP-2"]
+    assert keys("test_executions", "key = ex-9") == ["EX-9"]

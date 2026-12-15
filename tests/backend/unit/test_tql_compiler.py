@@ -420,7 +420,9 @@ def test_end_to_end_parse_and_compile():
 @pytest.mark.skipif(not _have_lark(), reason="lark not installed")
 def test_unquoted_hyphenated_key_parses():
     compiled = compile_tql("key = DEF-2", DEFECT_REGISTRY, CTX)
-    assert _sql(compiled.where) == "defects.defect_id = 'DEF-2'"
+    sql = _sql(compiled.where)
+    # Keys match case-insensitively (ILIKE with the literal value).
+    assert "defects.defect_id" in sql and "DEF-2" in sql and "LIKE" in sql
 
 
 @pytest.mark.skipif(not _have_lark(), reason="lark not installed")
@@ -576,6 +578,18 @@ def test_coercer_trimming_and_strict_numbers():
 def test_huge_exponent_number_rejected_at_parse():
     with pytest.raises(TQLError):
         compile_tql("summary = 1e999", DEFECT_REGISTRY, CTX)
+
+
+def test_every_registry_exposes_a_case_insensitive_key_field():
+    from app.services.tql import (
+        DEFECT_REGISTRY, DOC_REGISTRY, REQUIREMENT_REGISTRY, TESTCASE_REGISTRY,
+        TESTEXECUTION_REGISTRY, TESTPLAN_REGISTRY,
+    )
+    for reg in (DEFECT_REGISTRY, REQUIREMENT_REGISTRY, TESTCASE_REGISTRY,
+                TESTPLAN_REGISTRY, TESTEXECUTION_REGISTRY, DOC_REGISTRY):
+        assert "key" in reg
+        spec = reg["key"]
+        assert spec.case_insensitive and spec.suggest
 
 
 def test_operator_error_lists_supported_operators():
