@@ -309,3 +309,35 @@ def test_not_matches_null_rows_like_direct_negations():
     assert keys("NOT (status IN (OPEN))") == ["DEF-2"]
     assert keys('NOT summary ~ "open"') == keys('summary !~ "open"')
     assert keys("NOT environment = staging") == ["DEF-2"]
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_tag_membership_is_exact_token_matching():
+    from app import models
+
+    db = _fresh_db()
+    db.add(models.User(id=1, username="u", email="u@x.com", hashed_password="x", full_name="U"))
+    db.add(models.Project(id=1, name="P1", owner_id=1))
+    db.add(models.Defect(id=1, title="spaced tag", defect_id="DEF-1", project_id=1,
+                         reported_by=1, tags="a b, x"))
+    db.add(models.Defect(id=2, title="joined tag", defect_id="DEF-2", project_id=1,
+                         reported_by=1, tags="ab,y"))
+    db.add(models.Defect(id=3, title="two tags", defect_id="DEF-3", project_id=1,
+                         reported_by=1, tags="a,b"))
+    db.add(models.Defect(id=4, title="empty", defect_id="DEF-4", project_id=1,
+                         reported_by=1, tags=""))
+    db.add(models.Defect(id=5, title="trailing comma", defect_id="DEF-5", project_id=1,
+                         reported_by=1, tags="a,"))
+    db.commit()
+
+    def keys(tql):
+        return sorted(r["key"] for r in execute_search(db, "defects", 1, tql, CTX)["results"])
+
+    # Spaces inside a token are significant: "a b" != "ab".
+    assert keys('tags = "a b"') == ["DEF-1"]
+    assert keys('tags = "ab"') == ["DEF-2"]
+    # A comma-bearing token spans two stored tags and must not match.
+    assert keys('tags = "a,b"') == []
+    # Empty token == IS EMPTY (blank), not dangling-comma rows.
+    assert keys('tags = ""') == ["DEF-4"]
+    assert keys('tags IN ("ab", "a b")') == ["DEF-1", "DEF-2"]

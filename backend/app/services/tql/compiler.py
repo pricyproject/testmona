@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from sqlalchemy import Enum as SAEnum, String as SAString, and_, func, literal, not_, or_
+from sqlalchemy import Enum as SAEnum, String as SAString, and_, false, func, literal, not_, or_
 from sqlalchemy.sql.elements import ColumnElement
 
 from . import nodes
@@ -84,13 +84,27 @@ def _multivalue_member(column, raw: str) -> ColumnElement:
     """Match ``raw`` as a member of a comma-delimited column (e.g. tags).
 
     ``tags = "security"`` must hit a row stored as ``"security,login"``. We
-    normalize both sides (lowercase, strip spaces), wrap the column in delimiters,
-    and look for ``,token,`` — exact token membership, tolerant of ``a, b`` vs
-    ``a,b`` spacing, and portable across SQLite/Postgres.
+    lowercase/trim the column, normalize only the whitespace *around* commas
+    (``a, b`` vs ``a,b``), wrap it in delimiters, and look for ``,token,`` —
+    exact token membership, portable across SQLite/Postgres. Spaces *inside*
+    a token are significant: ``"a b"`` and ``"ab"`` are different tags.
+
+    A token containing a comma can never be a single stored tag (commas are
+    the delimiter), so it matches nothing rather than spanning two tokens.
+    An empty token matches unset columns (NULL or blank), like IS EMPTY.
     """
-    token = raw.strip().lower().replace(" ", "")
+    token = raw.strip().lower()
+    if not token:
+        if _is_textual(column):
+            return or_(column.is_(None), func.trim(column) == "")
+        return column.is_(None)
+    if "," in token:
+        return false()
     escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    haystack = literal(",").concat(func.replace(func.lower(column), " ", "")).concat(literal(","))
+    normalized = func.trim(func.lower(column))
+    for sep in (", ", " ,", ",\t", "\t,"):
+        normalized = func.replace(normalized, sep, ",")
+    haystack = literal(",").concat(normalized).concat(literal(","))
     return haystack.like(f"%,{escaped},%", escape="\\")
 
 
