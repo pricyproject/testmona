@@ -266,8 +266,11 @@ def _display_user(user):
 
 def _trend(current, previous):
     if previous == 0:
-        # No baseline period: don't fabricate an improvement trend.
-        return {"current": current, "trend": "stable", "change": 0}
+        if current == 0:
+            return {"current": current, "trend": "stable", "change": 0}
+        # Movement away from a zero baseline is real signal, not fabrication:
+        # report the direction and the full change instead of masking it as stable.
+        return {"current": current, "trend": "up" if current > 0 else "down", "change": round(current - previous, 1)}
     change = round(current - previous, 1)
     return {
         "current": current,
@@ -600,7 +603,7 @@ def _legacy_or_live_content(db, report):
             report.project_id,
             report.report_type,
             report.title,
-            "system",
+            content.get("generated_by") or "system",
             time_range=content.get("time_range", "30d"),
             period_start=period_start,
             period_end=period_end,

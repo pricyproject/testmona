@@ -215,7 +215,7 @@ def build_coverage_report(db: Session, project_id: int, generated: bool = False)
         }
 
     return {
-        "id": f"COV-{datetime.now().strftime('%Y%m%d%H%M%S')}" if generated else "COV-DYNAMIC",
+        "id": f"COV-{datetime.now().strftime('%Y%m%d%H%M%S%f')}" if generated else "COV-DYNAMIC",
         "title": f"Coverage Report - {datetime.now().strftime('%Y-%m-%d')}" if generated else "Current Coverage Report",
         "generated_at": datetime.now().isoformat(),
         "coverage_percentage": round(coverage_percentage, 2),
@@ -225,11 +225,13 @@ def build_coverage_report(db: Session, project_id: int, generated: bool = False)
         "executed_tests": executed_test_cases,
         "report_data": {
             "by_priority": priority_coverage,
+            # All statuses share the total-cases denominator so the breakdown
+            # composes to 100% instead of mixing executed/total bases.
             "by_status": {
-                "passed": round((passed_test_cases / executed_test_cases * 100) if executed_test_cases else 0, 2),
-                "failed": round((failed_test_cases / executed_test_cases * 100) if executed_test_cases else 0, 2),
-                "blocked": round((blocked_test_cases / executed_test_cases * 100) if executed_test_cases else 0, 2),
-                "skipped": round((skipped_test_cases / executed_test_cases * 100) if executed_test_cases else 0, 2),
+                "passed": round((passed_test_cases / total_test_cases * 100) if total_test_cases else 0, 2),
+                "failed": round((failed_test_cases / total_test_cases * 100) if total_test_cases else 0, 2),
+                "blocked": round((blocked_test_cases / total_test_cases * 100) if total_test_cases else 0, 2),
+                "skipped": round((skipped_test_cases / total_test_cases * 100) if total_test_cases else 0, 2),
                 "not_started": round((not_started_cases / total_test_cases * 100) if total_test_cases else 0, 2),
             },
             "blocked_count": blocked_test_cases,

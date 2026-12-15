@@ -1181,8 +1181,9 @@ def generate_dashboard_analytics(db: Session, project_id: int, time_period: str 
     # Calculate trends
     def calculate_trend(current: int | float, previous: int | float) -> dict[str, int | float | str]:
         if previous == 0:
-            # No baseline period: don't fabricate an improvement trend.
-            return {"current": current, "trend": "stable", "change": 0}
+            if current == 0:
+                return {"current": current, "trend": "stable", "change": 0}
+            return {"current": current, "trend": "up" if current > 0 else "down", "change": round(current - previous, 2)}
         change = round(current - previous, 2)
         trend = "up" if change > 0 else "down" if change < 0 else "stable"
         return {"current": current, "trend": trend, "change": change}
@@ -1215,12 +1216,8 @@ def generate_dashboard_analytics(db: Session, project_id: int, time_period: str 
         TestResult.executed_at >= current_period_start,
         TestResult.executed_by.isnot(None)
     ).distinct().count()
-    if active_testers == 0:
-        active_testers = db.query(TestRun.assigned_to).filter(
-            TestRun.project_id == project_id,
-            TestRun.created_at >= current_period_start,
-            TestRun.assigned_to.isnot(None)
-        ).distinct().count()
+    # No fallback to run assignees: people who executed nothing are not
+    # "active testers", and counting them would inflate the KPI.
     
     # Get upcoming items
     scheduled_runs = db.query(TestRun).filter(
