@@ -3,12 +3,13 @@ import { useParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Loader2, AlertCircle, Printer, ShieldCheck } from 'lucide-react';
+import { Loader2, AlertCircle, Download, Printer, ShieldCheck } from 'lucide-react';
 import { analyticsAPI } from '@/lib/api';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useAuthStore } from '@/stores/authStore';
 import { reportPeriodLabel } from '@/components/reports/reportsUtils';
+import { formatNumber } from '@/utils/datetime';
 
 type SharedReportError = 'reports_sharedMissingToken' | 'reports_sharedNotFound' | 'reports_sharedExpired'
   | 'reports_sharedRestricted' | 'reports_sharedLoadFailed';
@@ -29,13 +30,28 @@ export function SharedReportViewer() {
 }
 
 function SharedReportContent({ token }: { token: string | undefined }) {
-  const { t, isRTL } = useTranslation();
+  const { t, isRTL, language } = useTranslation();
+  const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 1 });
   const { formatDate, formatDateTime } = useDateFormat();
   const { isAuthenticated } = useAuthStore();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<SharedReportError | null>(null);
   const [report, setReport] = useState<any>(null);
   const [retryCount, setRetryCount] = useState(0);
+
+  const downloadJsonReportFile = () => {
+    if (!report) return;
+    const safeName = String(report.title || 'shared-report').replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, '_');
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const signIn = () => {
     window.location.href = `/login?next=${encodeURIComponent(window.location.pathname)}`;
@@ -87,7 +103,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
             <AlertCircle className="h-10 w-10 text-red-500 mb-3" />
             <p role="alert" className="text-gray-700 dark:text-gray-200">{t(error ?? 'reports_sharedUnavailable')}</p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
-              {token && (
+              {token && error !== 'reports_sharedNotFound' && error !== 'reports_sharedExpired' && (
                 <Button variant="outline" onClick={() => setRetryCount((c) => c + 1)}>
                   {t('retry')}
                 </Button>
@@ -126,6 +142,10 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                 {t('reports_sharedSignIn')}
               </Button>
             )}
+            <Button variant="outline" onClick={downloadJsonReportFile}>
+              <Download className="h-4 w-4 mr-2" />
+              {t('downloadJsonReport')}
+            </Button>
             <Button variant="outline" onClick={() => window.print()}>
               <Printer className="h-4 w-4 mr-2" />
               {t('reports_printPdf')}
@@ -143,7 +163,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                 <Badge variant="outline"><ShieldCheck className="h-3 w-3 mr-1" />{t(`reports_access_${accessLevel}`)}</Badge>
                 <Badge variant="outline">{periodLabel}</Badge>
                 <Badge variant="outline">{t(`reports_snapshotMode_${snapshotMode}`)}</Badge>
-                <Badge variant="outline">{t('reports_viewsCount', { count: report.view_count || 0 })}</Badge>
+                <Badge variant="outline">{t('reports_viewsCount', { count: fmtNum(report.view_count || 0) })}</Badge>
               </div>
             </div>
           </CardHeader>
@@ -155,7 +175,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                   {' · '}
                 </>
               ) : null}
-              {t('reports_previewGeneratedBy', { user: content.generated_by || 'system' })}
+              {t('reports_previewGeneratedBy', { user: content.generated_by || t('notAvailable') })}
               {content.generated_at ? t('reports_previewGeneratedAt', { time: formatDateTime(content.generated_at) }) : ''}
               {report.expires_at ? ` · ${t('reports_expiresLabel')} ${formatDate(report.expires_at)}` : ''}
             </p>
@@ -180,7 +200,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                   <div key={key} className="rounded-lg border dark:border-gray-700 p-3">
                     <div className="text-xs text-gray-500">{t(label)}</div>
                     <div className="text-2xl font-semibold">
-                      {kpis[key] ?? 0}
+                      {fmtNum(kpis[key] ?? 0)}
                       {unit}
                     </div>
                   </div>
@@ -209,7 +229,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                     className="flex justify-between border-b border-gray-100 dark:border-gray-800 py-1.5"
                   >
                     <span className="text-gray-600 dark:text-gray-300">{t(label)}</span>
-                    <span className="font-semibold">{summary[key] ?? 0}</span>
+                    <span className="font-semibold">{fmtNum(summary[key] ?? 0)}</span>
                   </div>
                 ))}
               </div>
@@ -230,7 +250,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                   ['defects_found', '', 'reports_activityDefectsFound'],
                 ] as [string, string, string][]).map(([key, legacyKey, label]) => (
                   <div key={key} className="rounded-lg border dark:border-gray-700 p-3">
-                    <div className="text-2xl font-semibold">{activityValue(recent, key, legacyKey)}</div>
+                    <div className="text-2xl font-semibold">{fmtNum(activityValue(recent, key, legacyKey))}</div>
                     <div className="text-xs text-gray-500">{t(label)}</div>
                   </div>
                 ))}
@@ -259,7 +279,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                     <div key={key} className="flex items-center justify-between rounded-lg border dark:border-gray-700 px-3 py-2">
                       <span className="text-gray-600 dark:text-gray-300">{t(label)}</span>
                       <span className="font-semibold">
-                        {trend.current ?? 0}{unit} · {t(`reports_trend_${trend.trend || 'stable'}`)} {trend.change ?? 0}
+                        {fmtNum(trend.current ?? 0)}{unit} · {t(`reports_trend_${trend.trend || 'stable'}`)} {fmtNum(trend.change ?? 0)}
                       </span>
                     </div>
                   );
@@ -282,7 +302,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                   ['productivity_score', 'reports_teamProductivityScore'],
                 ] as [string, string][]).map(([key, label]) => (
                   <div key={key} className="rounded-lg border dark:border-gray-700 p-3">
-                    <div className="text-2xl font-semibold">{content.team_performance[key] ?? 0}</div>
+                    <div className="text-2xl font-semibold">{fmtNum(content.team_performance[key] ?? 0)}</div>
                     <div className="text-xs text-gray-500">{t(label)}</div>
                   </div>
                 ))}
@@ -294,9 +314,9 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                       <span className="truncate font-medium">{member.name}</span>
                       <span className="text-gray-600 dark:text-gray-300">
                         {t('reports_teamMemberStats', {
-                          executed: member.executed,
-                          passed: member.passed,
-                          failed: member.failed,
+                          executed: fmtNum(member.executed),
+                          passed: fmtNum(member.passed),
+                          failed: fmtNum(member.failed),
                         })}
                       </span>
                     </div>
@@ -322,8 +342,8 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                   <div key={item.key} className="rounded-lg border dark:border-gray-700 p-3">
                     <div className="text-2xl font-semibold">
                       {item.key === 'release_deadline'
-                        ? (content.upcoming[item.key] ?? 'N/A')
-                        : upcomingCount(content.upcoming, item.key, item.listKey || '')}
+                        ? (content.upcoming[item.key] && content.upcoming[item.key] !== 'N/A' ? content.upcoming[item.key] : t('notAvailable'))
+                        : fmtNum(upcomingCount(content.upcoming, item.key, item.listKey || ''))}
                     </div>
                     <div className="text-xs text-gray-500">{t(item.label)}</div>
                   </div>
@@ -333,7 +353,7 @@ function SharedReportContent({ token }: { token: string | undefined }) {
                 <p className="mt-3 text-sm text-gray-600 dark:text-gray-300">
                   {t('reports_upcomingMilestone', {
                     title: content.upcoming.milestone.title,
-                    date: content.upcoming.milestone.target_date ? formatDate(content.upcoming.milestone.target_date) : 'N/A',
+                    date: content.upcoming.milestone.target_date ? formatDate(content.upcoming.milestone.target_date) : t('notAvailable'),
                   })}
                 </p>
               )}
