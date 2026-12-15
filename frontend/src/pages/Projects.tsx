@@ -565,12 +565,19 @@ export function Projects() {
     setSelectedProjects(newSelection);
   };
 
+  // Select-all is scoped to the visible page. Selecting every project the
+  // user cannot see (filtered out or on other pages) made bulk delete/archive
+  // act on hidden items whose names never appeared in the confirmation.
   const toggleAllProjects = () => {
-    if (selectedProjects.size === projects.length) {
-      setSelectedProjects(new Set());
+    const pageIds = paginatedProjects.map(p => p.id);
+    const allPageSelected = pageIds.length > 0 && pageIds.every(id => selectedProjects.has(id));
+    const nextSelection = new Set(selectedProjects);
+    if (allPageSelected) {
+      pageIds.forEach(id => nextSelection.delete(id));
     } else {
-      setSelectedProjects(new Set(projects.map(p => p.id)));
+      pageIds.forEach(id => nextSelection.add(id));
     }
+    setSelectedProjects(nextSelection);
   };
 
   // Type-to-confirm token, digit-localized but tolerant of Latin digits in the input.
@@ -601,7 +608,8 @@ export function Projects() {
 
     setIsBulkDeleting(true);
     setIsRetrying(true);
-    const deleteMethods = Array.from(selectedProjects).map(id => () => projectsAPI.delete(id));
+    const selectedIds = Array.from(selectedProjects);
+    const deleteMethods = selectedIds.map(id => () => projectsAPI.delete(id));
     const bulkResult = await enhancedBulkApiCall(deleteMethods, {
       maxRetries: 3,
       retryDelay: 1000,
@@ -614,8 +622,9 @@ export function Projects() {
 
     if (bulkResult.successCount > 0) {
       const successfullyDeletedIds = bulkResult.results
-        .map((result, index) => result.data ? Array.from(selectedProjects)[index] : null)
+        .map((result, index) => result.data ? selectedIds[index] : null)
         .filter(id => id !== null) as number[];
+      const failedIds = selectedIds.filter(id => !successfullyDeletedIds.includes(id));
 
       const updatedProjects = projects.filter(p => !successfullyDeletedIds.includes(p.id));
       setProjects(updatedProjects);
@@ -627,17 +636,20 @@ export function Projects() {
           description: t('bulkDeletePartial', { success: bulkResult.successCount, total: bulkResult.results.length, failed: bulkResult.failureCount }),
           variant: "default",
         });
+        // Keep the banner (set via onPartialSuccess) and keep only the failed
+        // projects selected so the user can retry exactly those.
+        setSelectedProjects(new Set(failedIds));
       } else {
         toast({
           title: t('success'),
           description: t('bulkDeleteSuccess', { count: bulkResult.successCount }),
         });
+        setSelectedProjects(new Set());
+        setPartialFailure(null);
       }
 
-      setSelectedProjects(new Set());
       setIsBulkDeleteDialogOpen(false);
       setBulkConfirmationText('');
-      setPartialFailure(null);
     } else {
       console.error('Error bulk deleting projects:', bulkResult.results[0]?.error);
       toast({
@@ -662,7 +674,8 @@ export function Projects() {
 
     setIsBulkArchiving(true);
     setIsRetrying(true);
-    const archiveMethods = Array.from(selectedProjects).map(id => () =>
+    const selectedIds = Array.from(selectedProjects);
+    const archiveMethods = selectedIds.map(id => () =>
       projectsAPI.update(id, { status: 'archived' })
     );
     const bulkResult = await enhancedBulkApiCall(archiveMethods, {
@@ -677,8 +690,9 @@ export function Projects() {
 
     if (bulkResult.successCount > 0) {
       const successfullyArchivedIds = bulkResult.results
-        .map((result, index) => result.data ? Array.from(selectedProjects)[index] : null)
+        .map((result, index) => result.data ? selectedIds[index] : null)
         .filter(id => id !== null) as number[];
+      const failedIds = selectedIds.filter(id => !successfullyArchivedIds.includes(id));
 
       const archivedNow = projects
         .filter(p => successfullyArchivedIds.includes(p.id))
@@ -696,16 +710,18 @@ export function Projects() {
           description: t('bulkArchivePartial', { success: bulkResult.successCount, total: bulkResult.results.length, failed: bulkResult.failureCount }),
           variant: "default",
         });
+        // Keep the banner and only the failed projects selected for retry.
+        setSelectedProjects(new Set(failedIds));
       } else {
         toast({
           title: t('success'),
           description: t('bulkArchiveSuccess', { count: bulkResult.successCount }),
         });
+        setSelectedProjects(new Set());
+        setPartialFailure(null);
       }
 
-      setSelectedProjects(new Set());
       setIsBulkArchiveDialogOpen(false);
-      setPartialFailure(null);
     } else {
       console.error('Error bulk archiving projects:', bulkResult.results[0]?.error);
       toast({
@@ -1092,6 +1108,10 @@ export function Projects() {
       }
     });
 
+  const selectedProjectNames = [...projects, ...archivedProjects]
+    .filter((project) => selectedProjects.has(project.id))
+    .map((project) => project.name);
+
   const totalPages = Math.max(1, Math.ceil(filteredProjects.length / PAGE_SIZE));
   const safePage = Math.min(Math.max(1, currentPage), totalPages);
   const paginatedProjects = filteredProjects.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
@@ -1266,7 +1286,10 @@ export function Projects() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setIsBulkMode(!isBulkMode)}
+                  onClick={() => {
+                    if (isBulkMode) setSelectedProjects(new Set());
+                    setIsBulkMode(!isBulkMode);
+                  }}
                   disabled={!isOnline}
                   className="border-border bg-background/80 text-foreground hover:bg-accent hover:text-accent-foreground"
                 >
@@ -1351,11 +1374,17 @@ export function Projects() {
             <div className="flex flex-wrap items-center gap-4">
               <div className="flex items-center gap-2 rounded-full bg-card px-3 py-2 shadow-xs">
                 <Checkbox
-                  checked={selectedProjects.size === projects.length}
+                  checked={
+                    paginatedProjects.length > 0 && paginatedProjects.every(p => selectedProjects.has(p.id))
+                      ? true
+                      : paginatedProjects.some(p => selectedProjects.has(p.id))
+                        ? "indeterminate"
+                        : false
+                  }
                   onCheckedChange={toggleAllProjects}
                 />
-                <span className="text-sm font-semibold text-foreground">
-                  {n(selectedProjects.size)} {t('selectedOf')} {n(projects.length)}
+                <span className="text-sm font-semibold text-foreground" aria-live="polite">
+                  {n(selectedProjects.size)} {t('selectedOf')} {n(filteredProjects.length)}
                 </span>
               </div>
               {selectedProjects.size > 0 && (
@@ -2274,6 +2303,13 @@ export function Projects() {
                     <li>{t('bulkDeleteItem7')}</li>
                   </ul>
                 </div>
+                {selectedProjectNames.length > 0 && (
+                  <ul className="max-h-32 overflow-y-auto rounded-md border border-border p-3 text-xs space-y-1 mb-3">
+                    {selectedProjectNames.map((name) => (
+                      <li key={name} className="truncate">{name}</li>
+                    ))}
+                  </ul>
+                )}
                 <p className="text-red-600 dark:text-red-400 font-semibold mb-2">
                   {t('cannotUndo')}
                 </p>
@@ -2348,6 +2384,13 @@ export function Projects() {
                     <li>{t('bulkArchiveItem4')}</li>
                   </ul>
                 </div>
+                {selectedProjectNames.length > 0 && (
+                  <ul className="max-h-32 overflow-y-auto rounded-md border border-border p-3 text-xs space-y-1 mb-3">
+                    {selectedProjectNames.map((name) => (
+                      <li key={name} className="truncate">{name}</li>
+                    ))}
+                  </ul>
+                )}
                 <p className="text-yellow-600 dark:text-yellow-400 font-semibold mb-2">
                   {t('archivedCanRestore')}
                 </p>
