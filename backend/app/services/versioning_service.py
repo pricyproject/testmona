@@ -442,18 +442,30 @@ class VersioningService:
             CustomFieldValue.test_case_id == test_case_id
         ).all()
         
-        snapshot = {}
+        entries = []
         for value in values:
             field_def = self.db.query(CustomFieldDefinition).filter(
                 CustomFieldDefinition.id == value.field_definition_id
             ).first()
             if field_def:
-                snapshot[field_def.name] = {
-                    "value": value.value,
-                    "type": field_def.field_type.value,
-                    "field_id": value.field_definition_id
-                }
-        
+                entries.append((field_def, value))
+
+        # Key by name for readable diffs, but disambiguate duplicate names
+        # (two fields can share a name across entity types) so entries do
+        # not silently overwrite each other in the snapshot.
+        from collections import Counter
+        name_counts = Counter(field_def.name for field_def, _ in entries)
+        snapshot = {}
+        for field_def, value in entries:
+            key = field_def.name
+            if name_counts[key] > 1:
+                key = f"{field_def.name} ({field_def.id})"
+            snapshot[key] = {
+                "value": value.value,
+                "type": field_def.field_type.value,
+                "field_id": value.field_definition_id
+            }
+
         return snapshot
     
     def _update_custom_fields_from_version(self, test_case_id: int, custom_fields_data: Dict[str, Any]):
@@ -466,9 +478,16 @@ class VersioningService:
             CustomFieldValue.test_case_id == test_case_id
         ).delete(synchronize_session=False)
 
+        # Resolve the case's project so snapshot entries pointing at another
+        # project's definitions (tampered/legacy snapshots) cannot attach.
+        from ..models import TestCase as _TestCase
+        case_row = self.db.query(_TestCase).filter(_TestCase.id == test_case_id).first()
+        case_project_id = getattr(case_row, "project_id", None)
+
         # Re-create from the snapshot. A field deleted since the snapshot was
         # taken, or a value the current rules reject, is skipped with a warning
         # instead of failing the whole rollback on an FK/integrity error.
+        restored_field_ids = set()
         for field_name, field_data in (custom_fields_data or {}).items():
             field_def = self.db.query(CustomFieldDefinition).filter(
                 CustomFieldDefinition.id == field_data.get("field_id")
@@ -476,6 +495,12 @@ class VersioningService:
             if field_def is None:
                 logger.warning(
                     "Skipped restoring custom field %r: definition %s no longer exists",
+                    field_name, field_data.get("field_id"),
+                )
+                continue
+            if case_project_id is not None and field_def.project_id != case_project_id:
+                logger.warning(
+                    "Skipped restoring custom field %r: definition %s belongs to another project",
                     field_name, field_data.get("field_id"),
                 )
                 continue
@@ -488,6 +513,23 @@ class VersioningService:
                 field_definition_id=field_def.id,
                 value=field_data.get("value"),
             ))
+            restored_field_ids.add(field_def.id)
+
+        # Surface (do not hide) cases where the rollback leaves a required
+        # test-case field without a value, e.g. its definition was deleted
+        # or its snapshot value no longer validates.
+        if case_project_id is not None:
+            required_defs = self.db.query(CustomFieldDefinition).filter(
+                CustomFieldDefinition.project_id == case_project_id,
+                CustomFieldDefinition.is_required.is_(True),
+            ).all()
+            for required_def in required_defs:
+                targets = required_def.entity_types or ["test_case"]
+                if "test_case" in targets and required_def.id not in restored_field_ids:
+                    logger.error(
+                        "Version restore for test case %s left required custom field %r (%s) without a value",
+                        test_case_id, required_def.name, required_def.id,
+                    )
     
     def _perform_detailed_comparison(
         self, 
