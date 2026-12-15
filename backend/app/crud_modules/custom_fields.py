@@ -101,7 +101,7 @@ def create_custom_field_definition(db: Session, field: CustomFieldDefinitionCrea
         import re
         slug = field_dict['name'].lower()
         slug = re.sub(r'[^a-z0-9]+', '_', slug)
-        slug = slug.strip('_')
+        slug = slug.strip('_') or 'field'
         field_dict['slug'] = slug
 
     _assert_definition_unique(db, field_dict['project_id'], field_dict['name'], field_dict.get('slug'))
@@ -147,18 +147,35 @@ def update_custom_field_definition(db: Session, field_id: int, field: CustomFiel
         # options without a field_type, which the schema cannot check on its own.
         merged_type = update_data.get('field_type', db_field.field_type)
         merged_rules = update_data.get('validation_rules', db_field.validation_rules)
-        merged_options = update_data.get('options', db_field.options)
+        # Only normalize when options were actually sent: re-normalizing stored
+        # legacy options on unrelated updates could reject edits that don't
+        # touch options at all.
+        if 'options' in update_data:
+            merged_options = schemas.normalize_options(merged_type, update_data.get('options'))
+        else:
+            merged_options = db_field.options
+        if merged_type in (CustomFieldType.SELECT, CustomFieldType.MULTISELECT) and not merged_options:
+            raise ValueError(f"options are required for {merged_type.value} fields")
         schemas.validate_rules_for_field_type(merged_type, merged_rules)
-        merged_options = schemas.normalize_options(merged_type, merged_options)
 
         new_name = update_data.get('name', db_field.name)
         new_slug = update_data.get('slug', db_field.slug)
         _assert_definition_unique(db, db_field.project_id, new_name, new_slug, exclude_id=field_id)
 
-        # Check if is_required is being changed from False to True
+        # The slug is an external identifier (import mappings, URLs) — a rename
+        # must not silently repoint it.
+        if (
+            'slug' in update_data and update_data['slug'] and db_field.slug
+            and update_data['slug'].strip().lower() != db_field.slug.strip().lower()
+        ):
+            raise ValueError("Slug cannot be changed once set; it is used by import mappings and external references")
+
+        # Check if is_required is being changed from False to True, evaluated
+        # against the entity types in this same update (merged state).
         if 'is_required' in update_data and update_data['is_required'] == True and db_field.is_required == False:
             # Every entity this field targets must already carry a value.
-            missing = _missing_required_owners(db, db_field)
+            merged_entity_types = update_data.get('entity_types', db_field.entity_types)
+            missing = _missing_required_owners(db, db_field, entity_types=merged_entity_types)
             if missing:
                 detail = ", ".join(f"{count} {entity_type}(s)" for entity_type, count in sorted(missing.items()))
                 raise ValueError(
@@ -179,18 +196,32 @@ def update_custom_field_definition(db: Session, field_id: int, field: CustomFiel
         ):
             _assert_existing_values_valid(db, db_field, merged_type, merged_options, merged_rules)
 
-        # The slug is an external identifier (import mappings, URLs) — a rename
-        # must not silently repoint it.
         if 'options' in update_data:
             update_data['options'] = merged_options
 
-        for key, value in update_data.items():
-            setattr(db_field, key, value)
-
-        if db_field.default_value is not None:
-            error = validate_custom_field_value(db_field.default_value, db_field)
+        # Validate the merged default BEFORE mutating the ORM object, so a
+        # rejected update never leaves the session dirty.
+        merged_default = update_data.get('default_value', db_field.default_value)
+        if merged_default is not None:
+            candidate = CustomFieldDefinition(
+                id=db_field.id,
+                name=new_name,
+                slug=new_slug,
+                field_type=merged_type,
+                description=update_data.get('description', db_field.description),
+                project_id=db_field.project_id,
+                is_required=update_data.get('is_required', db_field.is_required),
+                default_value=merged_default,
+                options=merged_options,
+                validation_rules=merged_rules,
+                entity_types=update_data.get('entity_types', db_field.entity_types),
+            )
+            error = validate_custom_field_value(merged_default, candidate)
             if error:
                 raise ValueError(error)
+
+        for key, value in update_data.items():
+            setattr(db_field, key, value)
 
         safe_commit(db)
         db.refresh(db_field)
@@ -302,23 +333,28 @@ def _entity_owner_ids(db: Session, entity_type: str, project_id: int) -> set:
 
 
 def _valued_owner_ids(db: Session, field_definition_id: int) -> dict:
-    """Map entity type -> set of owner ids that already hold a value."""
+    """Map entity type -> set of owner ids that already hold a non-empty value."""
     entity_types = list(_CUSTOM_FIELD_ENTITY_COLUMNS)
     columns = [getattr(CustomFieldValue, _CUSTOM_FIELD_ENTITY_COLUMNS[t]) for t in entity_types]
-    rows = db.query(*columns).filter(
+    rows = db.query(*columns, CustomFieldValue.value).filter(
         CustomFieldValue.field_definition_id == field_definition_id
     ).all()
     return {
-        entity_type: {row[index] for row in rows if row[index] is not None}
+        entity_type: {
+            row[index] for row in rows
+            if row[index] is not None and row[-1] is not None and str(row[-1]).strip() != ""
+        }
         for index, entity_type in enumerate(entity_types)
     }
 
 
-def _missing_required_owners(db: Session, field_definition: CustomFieldDefinition) -> dict:
+def _missing_required_owners(db: Session, field_definition: CustomFieldDefinition, entity_types=None) -> dict:
     """Per entity type, how many targeted entities still lack a value."""
     valued = _valued_owner_ids(db, field_definition.id)
     missing = {}
-    for entity_type in _applied_entity_types(field_definition):
+    targets = entity_types if entity_types is not None else _applied_entity_types(field_definition)
+    targets = [t for t in targets if t in _CUSTOM_FIELD_ENTITY_COLUMNS] or ["test_case"]
+    for entity_type in targets:
         gap = len(_entity_owner_ids(db, entity_type, field_definition.project_id) - valued.get(entity_type, set()))
         if gap:
             missing[entity_type] = gap
@@ -488,6 +524,9 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
     value_str = "" if value is None else str(value)
     normalized_value = value_str.strip()
 
+    if len(value_str) > 10000:
+        return f"Field '{field_definition.name}' value is too long (max 10000 characters)"
+
     # For boolean fields, "true"/"false" are both valid explicit values.
     if field_definition.field_type == CustomFieldType.BOOLEAN:
         if normalized_value == "":
@@ -501,20 +540,46 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
 
     field_type = field_definition.field_type
 
+    # Basic type parsing applies even when the field defines no rules:
+    # a number field must hold a number, a date field a date.
+    parsed_number = None
+    parsed_date = None
+    if field_type == CustomFieldType.NUMBER:
+        import math as _math
+        if '_' in normalized_value:
+            return f"Field '{field_definition.name}' must be a valid number"
+        try:
+            parsed_number = float(normalized_value)
+        except (ValueError, TypeError, OverflowError):
+            return f"Field '{field_definition.name}' must be a valid number"
+        if not _math.isfinite(parsed_number):
+            return f"Field '{field_definition.name}' must be a valid number"
+    elif field_type == CustomFieldType.DATE:
+        try:
+            parsed_date = _as_utc(datetime.fromisoformat(normalized_value))
+        except (ValueError, TypeError):
+            return f"Field '{field_definition.name}' must be a valid date in ISO format (YYYY-MM-DD)"
+
     # Option membership is a property of the options list, not of the rule set,
     # so it is checked even for fields that define no validation rules.
     if field_type in (CustomFieldType.SELECT, CustomFieldType.MULTISELECT) and field_definition.options:
+        # Legacy rows may still hold {"values": [...]} / {"options": [...]} dicts;
+        # membership must test the option list, not the dict keys.
+        raw_options = field_definition.options
+        if isinstance(raw_options, dict):
+            raw_options = raw_options.get('values') or raw_options.get('options') or []
+        valid_options = [str(o).strip() for o in raw_options] if isinstance(raw_options, list) else []
         selected_values = (
-            [v.strip() for v in value_str.split(',') if v.strip()]
+            list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip()))
             if field_type == CustomFieldType.MULTISELECT
-            else [value_str]
+            else [normalized_value]
         )
-        invalid_values = [v for v in selected_values if v not in field_definition.options]
+        invalid_values = [v for v in selected_values if v not in valid_options]
         if invalid_values:
             return (
                 f"Invalid option{'s' if len(invalid_values) > 1 else ''} for field "
                 f"'{field_definition.name}': {', '.join(invalid_values)}. "
-                f"Valid options: {field_definition.options}"
+                f"Valid options: {valid_options}"
             )
 
     # Apply validation rules
@@ -526,25 +591,33 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
             max_length = rules.get('max_length')
             regex_pattern = rules.get('regex_pattern')
             
-            if min_length and len(value_str) < min_length:
+            if isinstance(min_length, int) and not isinstance(min_length, bool) and len(normalized_value) < min_length:
                 return f"Field '{field_definition.name}' too short. Minimum length: {min_length}"
-            
-            if max_length and len(value_str) > max_length:
+
+            if isinstance(max_length, int) and not isinstance(max_length, bool) and len(normalized_value) > max_length:
                 return f"Field '{field_definition.name}' too long. Maximum length: {max_length}"
-            
+
             if regex_pattern:
                 try:
-                    if not re.match(regex_pattern, value_str):
+                    if not re.fullmatch(regex_pattern, normalized_value):
                         return f"Field '{field_definition.name}' does not match required pattern"
-                except re.error:
-                    pass  # Pattern validation already done at definition level
+                except (re.error, TypeError):
+                    return f"Field '{field_definition.name}' has an invalid validation pattern"
         
         elif field_type == CustomFieldType.NUMBER:
             try:
-                num_value = float(value_str)
+                import math as _math
+                num_value = parsed_number
                 min_value = rules.get('min_value')
                 max_value = rules.get('max_value')
                 integer_only = rules.get('integer_only', False)
+
+                for bound in (min_value, max_value):
+                    if bound is not None and (
+                        not isinstance(bound, (int, float)) or isinstance(bound, bool)
+                        or not _math.isfinite(float(bound))
+                    ):
+                        return f"Field '{field_definition.name}' has invalid validation rules"
 
                 # float(...).is_integer() so 1.0, " 5", "+3" and 1e3 are accepted.
                 if integer_only and not num_value.is_integer():
@@ -552,15 +625,15 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
 
                 if min_value is not None and num_value < min_value:
                     return f"Field '{field_definition.name}' too small. Minimum value: {min_value}"
-                
+
                 if max_value is not None and num_value > max_value:
                     return f"Field '{field_definition.name}' too large. Maximum value: {max_value}"
-            except ValueError:
+            except (ValueError, TypeError, OverflowError):
                 return f"Field '{field_definition.name}' must be a valid number"
         
         elif field_type == CustomFieldType.DATE:
             try:
-                date_value = _as_utc(datetime.fromisoformat(value_str))
+                date_value = parsed_date
                 min_date = rules.get('min_date')
                 max_date = rules.get('max_date')
                 future_only = rules.get('future_only', False)
@@ -580,7 +653,7 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
 
                 if past_only and date_value >= now:
                     return f"Field '{field_definition.name}' must be a past date"
-            except ValueError:
+            except (ValueError, TypeError):
                 return f"Field '{field_definition.name}' must be a valid date in ISO format (YYYY-MM-DD)"
         
         elif field_type in [CustomFieldType.SELECT, CustomFieldType.MULTISELECT]:
@@ -589,18 +662,33 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
             min_length = rules.get('min_length')
             max_length = rules.get('max_length')
             selected_count = (
-                len([v for v in value_str.split(',') if v.strip()])
+                len(list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip())))
                 if field_type == CustomFieldType.MULTISELECT
                 else 1
             )
 
-            if field_type == CustomFieldType.MULTISELECT:
-                if min_length and selected_count < min_length:
-                    return f"Field '{field_definition.name}' needs at least {min_length} option(s)"
-                if max_length and selected_count > max_length:
-                    return f"Field '{field_definition.name}' allows at most {max_length} option(s)"
+            if isinstance(min_length, int) and not isinstance(min_length, bool) and selected_count < min_length:
+                return f"Field '{field_definition.name}' needs at least {min_length} option(s)"
+            if isinstance(max_length, int) and not isinstance(max_length, bool) and selected_count > max_length:
+                return f"Field '{field_definition.name}' allows at most {max_length} option(s)"
     
     return None
+
+
+def _canonicalize_custom_field_value(raw_value, field_definition: CustomFieldDefinition):
+    """Return the stored form: trimmed select, lower-cased boolean,
+    de-duplicated multiselect tokens. Other types keep their raw string."""
+    if raw_value is None:
+        return None
+    text = str(raw_value)
+    if field_definition.field_type == CustomFieldType.BOOLEAN:
+        return text.strip().lower() or None
+    if field_definition.field_type == CustomFieldType.MULTISELECT:
+        tokens = list(dict.fromkeys(t.strip() for t in text.split(',') if t.strip()))
+        return ', '.join(tokens) or None
+    if field_definition.field_type == CustomFieldType.SELECT:
+        return text.strip() or None
+    return text
 
 
 def create_custom_field_value(db: Session, value: CustomFieldValueCreate, user_id: Optional[int] = None):
@@ -640,11 +728,27 @@ def create_custom_field_value(db: Session, value: CustomFieldValueCreate, user_i
             "Update the existing value instead of adding another."
         )
 
+    # An omitted/empty value falls back to the definition default; with no
+    # default, creating an empty row is rejected (it would block any later
+    # real value via the duplicate check above and count as "present").
+    effective_value = value.value
+    if effective_value is None or str(effective_value).strip() == "":
+        if field_definition.default_value is not None and str(field_definition.default_value).strip() != "":
+            effective_value = field_definition.default_value
+        elif not field_definition.is_required:
+            raise ValueError(
+                f"Custom field '{field_definition.name}' value must not be empty. "
+                "Delete the existing value instead to clear it."
+            )
+
+    effective_value = _canonicalize_custom_field_value(effective_value, field_definition)
+
     # Validate value against field definition rules
-    validation_error = validate_custom_field_value(value.value, field_definition)
+    validation_error = validate_custom_field_value(effective_value, field_definition)
     if validation_error:
         raise ValueError(validation_error)
 
+    value.value = effective_value
     db_value = CustomFieldValue(**value.model_dump(exclude_none=True))
     db.add(db_value)
     safe_commit(db)
@@ -692,6 +796,11 @@ def update_custom_field_value(db: Session, value_id: int, value: CustomFieldValu
     # against the new entity and delete the old one.
     value_data = value.model_dump(exclude_unset=True)
     if "value" in value_data:
+        canonical = _canonicalize_custom_field_value(value_data.get("value"), field_definition)
+        # Only canonicalize non-empty values; an explicit clear (None/"")
+        # keeps its current semantics and is validated below.
+        if canonical is not None:
+            value_data["value"] = canonical
         validation_error = validate_custom_field_value(value_data.get("value"), field_definition)
         if validation_error:
             raise ValueError(validation_error)
