@@ -29,11 +29,14 @@ export function Settings({ adminMode = false, projectId, singleTab }: { adminMod
   // can't render a hidden panel. Test types/priorities/step templates are
   // per-project (singleTab='test-management'); cross-project admin settings live
   // under /administrator; per-user preferences + AI manager stay on /settings.
+  const admin = isAdminUser(user);
   const allowedTabs = singleTab
     ? [singleTab]
     : adminMode
     ? ['general', 'integrations', 'users', 'audit']
-    : ['general', 'ai-manager'];
+    : admin
+    ? ['general', 'ai-manager']
+    : ['general'];
   const rawTab = singleTab || searchParams.get('tab') || 'general';
   const activeTab = allowedTabs.includes(rawTab) ? rawTab : allowedTabs[0];
 
@@ -46,14 +49,11 @@ export function Settings({ adminMode = false, projectId, singleTab }: { adminMod
     }, { replace: true });
   };
 
-  const admin = isAdminUser(user);
-
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold">{t('manageSettings')}</h1>
-          <p className="text-muted-foreground">{t('manageSettings')}</p>
         </div>
       </div>
 
