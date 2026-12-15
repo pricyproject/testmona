@@ -265,6 +265,16 @@ def clean_date_string(date_str: str) -> Optional[str]:
     if not date_str:
         return None
 
+    # Accept ISO dates/datetimes first (values exported from the API may be
+    # full ISO datetimes, which none of the strptime formats below match).
+    try:
+        raw = date_str.strip()
+        if raw.endswith(('Z', 'z')):
+            raw = raw[:-1] + '+00:00'
+        return datetime.fromisoformat(raw).date().isoformat()
+    except ValueError:
+        pass
+
     date_formats = [
         '%Y-%m-%d',
         '%m/%d/%Y',

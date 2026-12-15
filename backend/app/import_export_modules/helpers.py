@@ -204,6 +204,13 @@ def clean_data(row: Dict[str, Any]) -> DataCleaningResult:
     return result
 
 
+def _field_applies_to_entity(field_def: CustomFieldDefinition, entity_type: str) -> bool:
+    """Legacy NULL/empty entity_types means test-case-only (mirrors CRUD)."""
+    if not field_def.entity_types:
+        return entity_type == "test_case"
+    return entity_type in field_def.entity_types
+
+
 def validate_required_fields(row: Dict[str, Any], custom_fields: List[CustomFieldDefinition] = None) -> ValidationResult:
     """Validate required fields including custom fields"""
     result = ValidationResult()
@@ -230,11 +237,17 @@ def validate_required_fields(row: Dict[str, Any], custom_fields: List[CustomFiel
             except DataValidationError as exc:
                 result.invalid_fields.append(f"{date_field}: {str(exc)}")
 
-    # Validate custom fields if provided
+    # Validate custom fields if provided. Test-case imports only carry
+    # fields that apply to test cases; a configured default satisfies a
+    # required field whose column is absent/empty.
     if custom_fields:
         for custom_field in custom_fields:
+            if not _field_applies_to_entity(custom_field, "test_case"):
+                continue
             field_name = custom_field.name
             field_value = row.get(field_name, '') or row.get(custom_field.slug or '', '')
+            if not str(field_value).strip() and custom_field.default_value:
+                field_value = custom_field.default_value
 
             if custom_field.is_required and not str(field_value).strip():
                 result.missing_fields.append(f"Missing required custom field: {field_name}")
@@ -254,8 +267,10 @@ def validate_custom_field_type(value: str, field_def: CustomFieldDefinition) -> 
 
     if field_def.field_type == CustomFieldType.NUMBER:
         try:
-            float(value_str)
-        except ValueError:
+            import math as _math
+            if '_' in value_str or not _math.isfinite(float(value_str)):
+                raise ValueError("not a finite number")
+        except (ValueError, TypeError, OverflowError):
             return f"Invalid number for field '{field_def.name}': {value_str}"
 
     elif field_def.field_type == CustomFieldType.DATE:
@@ -275,12 +290,14 @@ def validate_custom_field_type(value: str, field_def: CustomFieldDefinition) -> 
     elif field_def.field_type == CustomFieldType.MULTISELECT:
         options = get_custom_field_options(field_def)
         if options:
-            selected_values = [v.strip() for v in value_str.split(',') if v.strip()]
+            selected_values = list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip()))
             invalid_values = [v for v in selected_values if v not in options]
             if invalid_values:
                 return f"Invalid options for field '{field_def.name}': {invalid_values}. Valid options: {options}"
 
-    # Apply validation rules
+    # Apply validation rules, with the same semantics as the core CRUD
+    # validator: text length is measured trimmed, select/multiselect
+    # min/max_length count selected options (not string length).
     if field_def.validation_rules:
         rules = field_def.validation_rules
 
@@ -289,72 +306,106 @@ def validate_custom_field_type(value: str, field_def: CustomFieldDefinition) -> 
             max_length = rules.get('max_length')
             regex_pattern = rules.get('regex_pattern')
 
-            if min_length and len(value_str) < min_length:
-                return f"Field '{field_def.name}' too short. Minimum length: {min_length}"
-
-            if max_length and len(value_str) > max_length:
-                return f"Field '{field_def.name}' too long. Maximum length: {max_length}"
-
-            if regex_pattern and field_def.field_type == CustomFieldType.TEXT:
-                try:
-                    if not re.match(regex_pattern, value_str):
-                        return f"Field '{field_def.name}' does not match required pattern"
-                except re.error:
-                    pass  # Pattern validation already done at definition level
+            if field_def.field_type == CustomFieldType.TEXT:
+                if isinstance(min_length, int) and not isinstance(min_length, bool) and len(value_str) < min_length:
+                    return f"Field '{field_def.name}' too short. Minimum length: {min_length}"
+                if isinstance(max_length, int) and not isinstance(max_length, bool) and len(value_str) > max_length:
+                    return f"Field '{field_def.name}' too long. Maximum length: {max_length}"
+                if regex_pattern:
+                    try:
+                        if not re.fullmatch(regex_pattern, value_str):
+                            return f"Field '{field_def.name}' does not match required pattern"
+                    except (re.error, TypeError):
+                        return f"Field '{field_def.name}' has an invalid validation pattern"
+            else:
+                selected_count = (
+                    len(list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip())))
+                    if field_def.field_type == CustomFieldType.MULTISELECT
+                    else 1
+                )
+                if isinstance(min_length, int) and not isinstance(min_length, bool) and selected_count < min_length:
+                    return f"Field '{field_def.name}' needs at least {min_length} option(s)"
+                if isinstance(max_length, int) and not isinstance(max_length, bool) and selected_count > max_length:
+                    return f"Field '{field_def.name}' allows at most {max_length} option(s)"
 
         elif field_def.field_type == CustomFieldType.NUMBER:
             try:
+                import math as _math
                 num_value = float(value_str)
-                min_value = rules.get('min_value')
-                max_value = rules.get('max_value')
-                integer_only = rules.get('integer_only', False)
+                if not _math.isfinite(num_value):
+                    pass  # Already caught above
+                else:
+                    min_value = rules.get('min_value')
+                    max_value = rules.get('max_value')
+                    integer_only = rules.get('integer_only', False)
 
-                if integer_only and not value_str.isdigit() and not (value_str.startswith('-') and value_str[1:].isdigit()):
-                    return f"Field '{field_def.name}' must be an integer"
+                    if integer_only and not num_value.is_integer():
+                        return f"Field '{field_def.name}' must be an integer"
 
-                if min_value is not None and num_value < min_value:
-                    return f"Field '{field_def.name}' too small. Minimum value: {min_value}"
+                    if isinstance(min_value, (int, float)) and not isinstance(min_value, bool) and num_value < min_value:
+                        return f"Field '{field_def.name}' too small. Minimum value: {min_value}"
 
-                if max_value is not None and num_value > max_value:
-                    return f"Field '{field_def.name}' too large. Maximum value: {max_value}"
-            except ValueError:
+                    if isinstance(max_value, (int, float)) and not isinstance(max_value, bool) and num_value > max_value:
+                        return f"Field '{field_def.name}' too large. Maximum value: {max_value}"
+            except (ValueError, TypeError):
                 pass  # Already caught above
 
         elif field_def.field_type == CustomFieldType.DATE:
             try:
-                from datetime import datetime
-                date_value = datetime.fromisoformat(value_str)
+                from datetime import datetime, timezone
+                raw_value = value_str[:-1] + '+00:00' if value_str.endswith(('Z', 'z')) else value_str
+                try:
+                    date_value = datetime.fromisoformat(raw_value)
+                except ValueError:
+                    # CSV dates may use formats clean_date_string accepts;
+                    # use the cleaned ISO date for range comparisons.
+                    cleaned = clean_date_string(value_str)
+                    if not cleaned:
+                        raise
+                    date_value = datetime.fromisoformat(cleaned)
+                date_value = (
+                    date_value.astimezone(timezone.utc) if date_value.tzinfo
+                    else date_value.replace(tzinfo=timezone.utc)
+                )
                 min_date = rules.get('min_date')
                 max_date = rules.get('max_date')
                 future_only = rules.get('future_only', False)
                 past_only = rules.get('past_only', False)
+                now = datetime.now(timezone.utc)
 
-                if min_date:
-                    min_dt = datetime.fromisoformat(min_date)
-                    if date_value < min_dt:
-                        return f"Field '{field_def.name}' must be after {min_date}"
+                def _as_utc(raw):
+                    parsed = datetime.fromisoformat(raw[:-1] + '+00:00' if isinstance(raw, str) and raw.endswith(('Z', 'z')) else raw)
+                    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
-                if max_date:
-                    max_dt = datetime.fromisoformat(max_date)
-                    if date_value > max_dt:
-                        return f"Field '{field_def.name}' must be before {max_date}"
+                if isinstance(min_date, str) and date_value < _as_utc(min_date):
+                    return f"Field '{field_def.name}' must be after {min_date}"
 
-                if future_only and date_value <= datetime.now():
+                if isinstance(max_date, str) and date_value > _as_utc(max_date):
+                    return f"Field '{field_def.name}' must be before {max_date}"
+
+                if future_only and date_value <= now:
                     return f"Field '{field_def.name}' must be a future date"
 
-                if past_only and date_value >= datetime.now():
+                if past_only and date_value >= now:
                     return f"Field '{field_def.name}' must be a past date"
-            except ValueError:
-                pass  # Already caught above
+            except (ValueError, TypeError):
+                pass  # Already caught above / not ISO-shaped; basic check rejected it
 
     return None
 
 
-def get_custom_fields_for_project(db: Session, project_id: int) -> List[CustomFieldDefinition]:
-    """Get custom field definitions for a project"""
-    return db.query(CustomFieldDefinition).filter(
+def get_custom_fields_for_project(
+    db: Session, project_id: int, entity_type: Optional[str] = None
+) -> List[CustomFieldDefinition]:
+    """Get custom field definitions for a project, optionally only those
+    applying to one entity type (test-case import/export passes 'test_case'
+    so defect/run/requirement-only fields never leak into test-case files)."""
+    fields = db.query(CustomFieldDefinition).filter(
         CustomFieldDefinition.project_id == project_id
     ).all()
+    if entity_type is None:
+        return fields
+    return [f for f in fields if _field_applies_to_entity(f, entity_type)]
 
 
 def get_test_suite_or_404(db: Session, test_suite_id: int) -> TestSuite:
@@ -402,11 +453,13 @@ def create_custom_field_values(
         seen_field_ids.add(custom_value.field_definition_id)
 
         field_def = custom_fields_by_id.get(custom_value.field_definition_id)
-        if not field_def:
+        if not field_def or not _field_applies_to_entity(field_def, "test_case"):
             errors.append(f"Custom field {custom_value.field_definition_id} is not available for this project")
             continue
 
         value = str(custom_value.value or '').strip()
+        if not value and field_def.default_value:
+            value = str(field_def.default_value).strip()
         if not value:
             if field_def.is_required:
                 errors.append(f"Missing required custom field: {field_def.name}")
@@ -596,7 +649,7 @@ def transform_custom_field_value(value: str, field_def: CustomFieldDefinition) -
         }
         return boolean_map.get(value_str.lower(), value_str)
     elif field_def.field_type == CustomFieldType.MULTISELECT:
-        values = [v.strip() for v in value_str.split(',') if v.strip()]
+        values = list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip()))
         return ', '.join(values)
     return value_str
 

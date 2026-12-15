@@ -122,7 +122,7 @@ async def import_test_cases(
         project_id = test_suite.project_id
         custom_fields = []
         if project_id and validate_custom_fields:
-            custom_fields = get_custom_fields_for_project(db, project_id)
+            custom_fields = get_custom_fields_for_project(db, project_id, entity_type="test_case")
 
         from .. import crud
         crud.ensure_default_priority_and_test_type_definitions(db, project_id, current_user.id)
@@ -264,12 +264,21 @@ async def import_test_cases(
                     apply_imported_timestamps(updated_case, cleaned_data.get('created_at'), cleaned_data.get('updated_at'))
                     if custom_fields and validate_custom_fields:
                         for custom_field in custom_fields:
+                            # A column present-but-empty clears the stored value;
+                            # an absent column leaves it untouched.
+                            column_present = custom_field.name in cleaned_data or (
+                                bool(custom_field.slug) and custom_field.slug in cleaned_data
+                            )
+                            if not column_present:
+                                continue
                             field_value = cleaned_data.get(custom_field.name, '') or cleaned_data.get(custom_field.slug or '', '')
+                            if not str(field_value).strip() and custom_field.default_value:
+                                field_value = custom_field.default_value
+                            db.query(CustomFieldValue).filter(
+                                CustomFieldValue.test_case_id == updated_case.id,
+                                CustomFieldValue.field_definition_id == custom_field.id,
+                            ).delete(synchronize_session=False)
                             if field_value:
-                                db.query(CustomFieldValue).filter(
-                                    CustomFieldValue.test_case_id == updated_case.id,
-                                    CustomFieldValue.field_definition_id == custom_field.id,
-                                ).delete(synchronize_session=False)
                                 db.add(CustomFieldValue(
                                     field_definition_id=custom_field.id,
                                     test_case_id=updated_case.id,
@@ -289,6 +298,8 @@ async def import_test_cases(
                 if custom_fields and validate_custom_fields:
                     for custom_field in custom_fields:
                         field_value = cleaned_data.get(custom_field.name, '') or cleaned_data.get(custom_field.slug or '', '')
+                        if not str(field_value).strip() and custom_field.default_value:
+                            field_value = custom_field.default_value
                         if field_value:
                             db.add(CustomFieldValue(
                                 field_definition_id=custom_field.id,
@@ -429,7 +440,7 @@ async def import_previewed_test_cases(
         )
 
     try:
-        custom_fields = get_custom_fields_for_project(db, test_suite.project_id)
+        custom_fields = get_custom_fields_for_project(db, test_suite.project_id, entity_type="test_case")
         custom_fields_by_id = normalize_custom_field_lookup(custom_fields)
 
         if not payload.dry_run:
@@ -525,10 +536,25 @@ async def import_previewed_test_cases(
 
                 required_custom_field_ids = {field.id for field in custom_fields if field.is_required}
                 provided_custom_field_ids = {value.field_definition_id for value in effective_custom_field_values if str(value.value or '').strip()}
-                missing_required_custom_fields = required_custom_field_ids - provided_custom_field_ids
+                # A configured default satisfies a required field with no provided value.
+                defaulted_ids = {field.id for field in custom_fields if field.default_value}
+                missing_required_custom_fields = required_custom_field_ids - provided_custom_field_ids - defaulted_ids
                 if missing_required_custom_fields:
                     missing_names = [custom_fields_by_id[field_id].name for field_id in missing_required_custom_fields if field_id in custom_fields_by_id]
                     custom_value_errors.append(f"Missing required custom fields: {', '.join(missing_names)}")
+
+                # Type-validate provided values BEFORE the dry-run branch below,
+                # so preview/validate-only report the same errors as a real import.
+                for custom_value in effective_custom_field_values:
+                    raw_value = str(custom_value.value or '').strip()
+                    if not raw_value:
+                        continue
+                    field_def = custom_fields_by_id.get(custom_value.field_definition_id)
+                    if field_def is None:
+                        continue
+                    type_error = validate_custom_field_type(raw_value, field_def)
+                    if type_error:
+                        custom_value_errors.append(type_error)
 
                 if custom_value_errors:
                     error = f"{row_label}: {'; '.join(custom_value_errors)}"
@@ -716,7 +742,7 @@ def export_test_cases(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to export test cases for this project")
     if section_id is not None and (test_suite_id is None or unsectioned):
         raise HTTPException(status_code=400, detail="A section export requires its test suite and cannot be unsectioned")
-    project_custom_fields = get_custom_fields_for_project(db, project_id)
+    project_custom_fields = get_custom_fields_for_project(db, project_id, entity_type="test_case")
 
     query = (
         db.query(TestCase)
@@ -885,7 +911,7 @@ async def validate_import_file(
         project_id = test_suite.project_id
         custom_fields = []
         if project_id and validate_custom_fields:
-            custom_fields = get_custom_fields_for_project(db, project_id)
+            custom_fields = get_custom_fields_for_project(db, project_id, entity_type="test_case")
 
         if apply_corrections:
             rows = apply_bulk_corrections(rows)
@@ -980,7 +1006,7 @@ def get_import_template(
 
     custom_fields = []
     if include_custom_fields and project_id:
-        custom_fields = get_custom_fields_for_project(db, project_id)
+        custom_fields = get_custom_fields_for_project(db, project_id, entity_type="test_case")
         fieldnames.extend([cf.name for cf in custom_fields])
 
     sample_data = {
