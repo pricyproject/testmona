@@ -42,9 +42,15 @@ def compile_tql(text: str, registry: dict, context: Optional[EvalContext] = None
     Raises :class:`TQLError` for any syntax, field, operator, or value problem.
     """
     ctx = context or EvalContext()
-    query = parse(text)
-    where = _compile_node(query.where, registry, ctx) if query.where is not None else None
-    order_by = [_compile_order(key, registry) for key in query.order_by]
+    try:
+        query = parse(text)
+        where = _compile_node(query.where, registry, ctx) if query.where is not None else None
+        order_by = [_compile_order(key, registry) for key in query.order_by]
+    except RecursionError as exc:
+        # Parser/compiler recursion on deeply nested input (e.g. hundreds of
+        # parentheses fits the route length limit) must surface as a user
+        # error, not a 500.
+        raise TQLError("The query is nested too deeply.") from exc
     return CompiledTQL(where=where, order_by=order_by)
 
 

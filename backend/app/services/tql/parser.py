@@ -221,6 +221,8 @@ def parse(text: str) -> nodes.Query:
     try:
         tree = parser.parse(text)
         return transformer.transform(tree)
+    except RecursionError as exc:
+        raise TQLError("The query is nested too deeply.") from exc
     except LarkError as exc:
         raise TQLError(_friendly(exc, text)) from exc
 

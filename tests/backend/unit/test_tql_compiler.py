@@ -475,3 +475,27 @@ def test_missing_lark_raises_tqlerror_not_importerror():
         pytest.skip("lark installed; cannot exercise the missing-dependency path")
     with pytest.raises(TQLError):
         compile_tql("status = OPEN", DEFECT_REGISTRY, CTX)
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_deeply_nested_query_raises_tqlerror_not_recursionerror():
+    # 400 parens is ~800 chars — inside the route's 2000-char limit, so this
+    # must be a clean TQLError, not a RecursionError/500.
+    q = "(" * 400 + "status = OPEN" + ")" * 400
+    with pytest.raises(TQLError):
+        compile_tql(q, DEFECT_REGISTRY, CTX)
+    with pytest.raises(TQLError):
+        compile_tql("NOT " * 800 + "status = OPEN", DEFECT_REGISTRY, CTX)
+
+
+def test_huge_relative_date_raises_tqlerror_not_overflow():
+    node = nodes.Comparison("created", "gte", nodes.RelDateVal(-999999999, "d"))
+    with pytest.raises(TQLError):
+        _compile_node(node, DEFECT_REGISTRY, CTX)
+
+
+def test_aware_date_literal_normalized_to_utc():
+    from datetime import timezone as _tz
+    from app.services.tql.registry import date_coercer
+    val = nodes.StringVal("2026-06-09T13:20:00+05:00")
+    assert date_coercer(val, EvalContext()) == datetime(2026, 6, 9, 8, 20, tzinfo=_tz.utc)

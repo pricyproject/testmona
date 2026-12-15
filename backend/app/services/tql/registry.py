@@ -133,19 +133,30 @@ def date_coercer(value: nodes.Value, ctx: EvalContext) -> datetime:
         return ctx.now
     if isinstance(value, nodes.RelDateVal):
         unit = {"d": "days", "w": "weeks", "h": "hours", "m": "minutes"}[value.unit]
-        return ctx.now + timedelta(**{unit: value.amount})
+        try:
+            return ctx.now + timedelta(**{unit: value.amount})
+        except OverflowError as exc:
+            raise TQLError("That relative date is out of range.") from exc
     if isinstance(value, (nodes.StringVal, nodes.BarewordVal)):
         text = value.value.strip().replace("Z", "+00:00")
         try:
             parsed = datetime.fromisoformat(text)
         except ValueError as exc:
             raise TQLError(f"'{value.value}' is not a valid date (use ISO format or -7d).") from exc
-        if parsed.tzinfo is None:
-            # A literal with no explicit zone is the user's local wall-clock time
-            # (e.g. ``2026-06-09`` means local midnight that day). Shift it to UTC by
-            # the client offset so it lines up with the UTC-stored, locally-displayed
-            # timestamps. With the default offset of 0 this is a plain UTC reading.
-            parsed = (parsed + timedelta(minutes=ctx.tz_offset_minutes)).replace(tzinfo=timezone.utc)
+        try:
+            if parsed.tzinfo is None:
+                # A literal with no explicit zone is the user's local wall-clock time
+                # (e.g. ``2026-06-09`` means local midnight that day). Shift it to UTC by
+                # the client offset so it lines up with the UTC-stored, locally-displayed
+                # timestamps. With the default offset of 0 this is a plain UTC reading.
+                parsed = (parsed + timedelta(minutes=ctx.tz_offset_minutes)).replace(tzinfo=timezone.utc)
+            else:
+                # Normalize aware literals to UTC: SQLite's DATETIME storage drops
+                # tzinfo without converting, so ``13:20+05:00`` must become 08:20 UTC
+                # before binding or it compares as naive 13:20.
+                parsed = parsed.astimezone(timezone.utc)
+        except OverflowError as exc:
+            raise TQLError("That date is out of range.") from exc
         return parsed
     raise TQLError("Expected a date here (ISO string, -7d, or now()).")
 
