@@ -400,6 +400,26 @@ def test_testcase_keyword_fields_cover_stored_values_and_case():
 
 
 @pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_executions_exclude_deleted_test_cases():
+    from app import models
+
+    db = _fresh_db()
+    db.add(models.User(id=1, username="u", email="u@x.com", hashed_password="x", full_name="U"))
+    db.add(models.Project(id=1, name="P1", owner_id=1))
+    db.add(models.TestSuite(id=1, name="S1", project_id=1))
+    db.add(models.TestCase(id=1, title="alive", test_suite_id=1, project_id=1))
+    db.add(models.TestCase(id=2, title="deleted", test_suite_id=1, project_id=1, is_deleted=True))
+    db.add(models.TestRun(id=1, name="R1", project_id=1, project_seq=4))
+    db.add(models.TestResult(id=1, test_case_id=1, test_run_id=1, status="pass"))
+    db.add(models.TestResult(id=2, test_case_id=2, test_run_id=1, status="pass"))
+    db.commit()
+
+    res = execute_search(db, "test_executions", 1, "", CTX)
+    assert [r["key"] for r in res["results"]] == ["EX-1"]
+    assert res["results"][0]["test_run_seq"] == 4
+
+
 def test_pagination_stable_when_ordering_ties():
     from app import models
 

@@ -133,10 +133,12 @@ def _build_entities() -> Dict[str, EntitySpec]:
     def execution_scope(q: Query, project_id: int) -> Query:
         # Executions are TestResult rows, reaching a project through their run.
         # Join the test case too so its title is both queryable and eager-loaded.
+        # Executions of soft-deleted cases are excluded, like testcase_scope.
         return (
             q.join(TestRun, TestResult.test_run_id == TestRun.id)
             .join(TestCase, TestResult.test_case_id == TestCase.id)
-            .filter(TestRun.project_id == project_id)
+            .filter(TestRun.project_id == project_id,
+                    ((TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False))))
         )
 
     def execution_row(r: TestResult) -> dict:
@@ -195,9 +197,9 @@ def _build_entities() -> Dict[str, EntitySpec]:
             key="test_executions", label="Test Executions", registry=TESTEXECUTION_REGISTRY,
             model=TestResult, scope=execution_scope,
             default_order=lambda: [TestResult.executed_at.desc()], serialize=execution_row,
-            # test_case is already joined by execution_scope; populate it from
-            # those columns (no extra query) so the serializer's title read is free.
-            options=lambda: (contains_eager(TestResult.test_case),),
+            # test_case/test_run are already joined by execution_scope; populate
+            # them from those columns (no extra queries) for the serializer.
+            options=lambda: (contains_eager(TestResult.test_case), contains_eager(TestResult.test_run)),
         ),
         "docs": EntitySpec(
             key="docs", label="Docs", registry=DOC_REGISTRY, model=Doc,
