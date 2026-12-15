@@ -13,6 +13,7 @@ import enum
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Query, Session, contains_eager
 
 from .compiler import compile_tql
@@ -255,9 +256,14 @@ def value_suggestions(
     split into individual tokens. Raises :class:`TQLError` for an unknown entity.
     """
     spec = get_entity(entity_key)
-    field = spec.registry.get(field_name)
-    if field is None or not field.suggest:
+    field = spec.registry.get(field_name) or spec.registry.get(field_name.lower())
+    if field is None:
+        available = ", ".join(sorted(spec.registry.keys()))
+        raise TQLError(f"Unknown field '{field_name}'. Available fields: {available}.")
+    if not field.suggest:
         return []
+    if limit < 1:
+        raise TQLError("limit must be at least 1.")
 
     column = field.column
     base = spec.scope(db.query(column), project_id).filter(column.isnot(None))
@@ -279,8 +285,21 @@ def value_suggestions(
     if needle:
         escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         base = base.filter(column.ilike(f"%{escaped}%", escape="\\"))
-    values = {str(v) for (v,) in base.distinct().limit(limit) if v is not None and str(v).strip()}
-    return sorted(values)
+    # Order in SQL *before* limiting so the limit keeps the alphabetically
+    # first values (limiting an unordered DISTINCT returned whichever rows
+    # the DB happened to visit first). GROUP BY de-distincts the query so
+    # ORDER BY lower(col) is valid on Postgres as well as SQLite.
+    seen: set = set()
+    values: List[str] = []
+    for (v,) in base.group_by(column).order_by(func.lower(column)).limit(limit):
+        if v is None or not str(v).strip():
+            continue
+        text = str(v)
+        if text.lower() in seen:
+            continue
+        seen.add(text.lower())
+        values.append(text)
+    return sorted(values, key=str.lower)
 
 
 def entity_catalog() -> List[dict]:

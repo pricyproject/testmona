@@ -135,6 +135,38 @@ def test_value_suggestions_ignores_non_suggest_fields(values_db):
     assert value_suggestions(values_db, "defects", "description", 1, "x") == []
 
 
+def test_value_suggestions_limit_applies_after_sorting():
+    from app import models
+
+    db = _fresh_db()
+    db.add(models.User(id=1, username="u", email="u@x.com", hashed_password="x", full_name="U"))
+    db.add(models.Project(id=1, name="P1", owner_id=1))
+    # Inserted reverse-alphabetically: an unordered LIMIT would keep env19..env15.
+    for i in range(20):
+        db.add(models.Defect(id=100 + i, title=f"t{i}", defect_id=f"DEF-{100 + i}",
+                             project_id=1, reported_by=1, environment=f"env{19 - i:02d}"))
+    db.commit()
+    assert value_suggestions(db, "defects", "environment", 1, "", limit=5) == \
+        ["env00", "env01", "env02", "env03", "env04"]
+    # Field names are case-insensitive here too.
+    assert value_suggestions(db, "defects", "ENVIRONMENT", 1, "env1", limit=3) == \
+        ["env10", "env11", "env12"]
+
+
+def test_value_suggestions_unknown_field_raises(values_db):
+    with pytest.raises(TQLError):
+        value_suggestions(values_db, "defects", "bogus", 1, "")
+
+
+def test_value_suggestions_dedups_case_variants(values_db):
+    from app import models
+    values_db.add(models.Defect(id=50, title="case", defect_id="DEF-50", project_id=1,
+                                reported_by=1, environment="Prod"))
+    values_db.commit()
+    result = value_suggestions(values_db, "defects", "environment", 1, "")
+    assert [v.lower() for v in result] == ["prod", "staging"]
+
+
 # ---------------------------------------------------------------------------
 # Tag membership (requires full query round-trip)
 # ---------------------------------------------------------------------------
