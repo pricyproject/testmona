@@ -3857,6 +3857,13 @@ export const ar = {
   apiTokenNotCopiedTitle: 'لم يتم نسخ الرمز بعد',
   apiTokenNotCopiedBody: 'سيؤدي إغلاق هذه النافذة إلى فقدان سر الرمز نهائيًا — لا يمكن عرضه مرة أخرى. انسخه الآن، أو أغلق على أي حال وأنشئ رمزًا جديدًا.',
   closeWithoutCopying: 'أغلق دون نسخ',
+  apiTokenStatus: 'الحالة',
+  apiTokenActive: 'نشط',
+  apiTokenExpired: 'منتهي',
+  apiTokenSearchPlaceholder: 'ابحث بالاسم أو البادئة…',
+  apiTokenNoMatches: 'لا توجد رموز تطابق بحثك.',
+  apiTokenViewerEmpty: 'لا توجد رموز API بعد.',
+  apiTokenAlreadyRevoked: 'تم إلغاء الرمز بالفعل — تم تحديث القائمة',
 
   // Saved filters
   savedFilters: 'الفلاتر المحفوظة',

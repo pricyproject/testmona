@@ -4018,6 +4018,13 @@ export const en = {
   apiTokenNotCopiedTitle: 'Token not copied yet',
   apiTokenNotCopiedBody: 'Closing this dialog will permanently lose the token secret — it cannot be shown again. Copy it now, or close anyway and create a new token.',
   closeWithoutCopying: 'Close without copying',
+  apiTokenStatus: 'Status',
+  apiTokenActive: 'Active',
+  apiTokenExpired: 'Expired',
+  apiTokenSearchPlaceholder: 'Search by name or prefix…',
+  apiTokenNoMatches: 'No tokens match your search.',
+  apiTokenViewerEmpty: 'No API tokens yet.',
+  apiTokenAlreadyRevoked: 'Token was already revoked — list refreshed',
 
   // Saved filters
   savedFilters: 'Saved filters',

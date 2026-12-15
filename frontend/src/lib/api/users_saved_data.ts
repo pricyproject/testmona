@@ -181,8 +181,8 @@ export const bulkAPI = {
 
 // API tokens (personal)
 export const apiTokensAPI = {
-  list: async () => {
-    const response = await api.get('/api-tokens');
+  list: async (signal?: AbortSignal) => {
+    const response = await api.get('/api-tokens', { signal });
     return response.data;
   },
   create: async (payload: { name: string; expires_at?: string | null }) => {

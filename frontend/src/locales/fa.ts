@@ -3830,6 +3830,13 @@ export const fa = {
   apiTokenNotCopiedTitle: 'توکن هنوز کپی نشده است',
   apiTokenNotCopiedBody: 'بستن این پنجره باعث از دست رفتن همیشگی راز توکن می‌شود — دیگر قابل نمایش نیست. همین حالا آن را کپی کنید، یا به هر حال ببندید و توکن جدیدی بسازید.',
   closeWithoutCopying: 'بستن بدون کپی',
+  apiTokenStatus: 'وضعیت',
+  apiTokenActive: 'فعال',
+  apiTokenExpired: 'منقضی',
+  apiTokenSearchPlaceholder: 'جستجو بر اساس نام یا پیشوند…',
+  apiTokenNoMatches: 'هیچ توکنی با جستجوی شما مطابقت ندارد.',
+  apiTokenViewerEmpty: 'هنوز هیچ توکن API وجود ندارد.',
+  apiTokenAlreadyRevoked: 'توکن قبلاً لغو شده بود — فهرست به‌روز شد',
 
   // Saved filters
   savedFilters: 'فیلترهای ذخیره‌شده',

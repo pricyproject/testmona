@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Copy, KeyRound, Loader2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, Copy, KeyRound, Loader2, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -33,6 +33,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { usePermissions } from '@/hooks/usePermissions';
 import { copyToClipboard } from '@/utils/clipboard';
+import { parseServerDate } from '@/utils/datetime';
 
 interface TokenRow {
   id: number;
@@ -45,9 +46,16 @@ interface TokenRow {
 }
 
 export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { formatDateTime } = useDateFormat();
-  const formatWhen = (value?: string | null, fallback = '-'): string => (value ? formatDateTime(value) || fallback : fallback);
+  // Unparseable dates render as '-' rather than masquerading as the column's
+  // fallback (e.g. an invalid expires_at must not read as "never expires").
+  const formatWhen = (value?: string | null, fallback = '-'): string =>
+    value ? formatDateTime(value) || '-' : fallback;
+  const isExpiredToken = (row: TokenRow): boolean => {
+    const expires = parseServerDate(row.expires_at);
+    return expires !== null && expires.getTime() <= Date.now();
+  };
   const { toast } = useToast();
   const { canWrite } = usePermissions();
   const [tokens, setTokens] = useState<TokenRow[]>([]);
@@ -65,24 +73,30 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
 
   const [revokeTarget, setRevokeTarget] = useState<TokenRow | null>(null);
   const [isRevoking, setIsRevoking] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const creatingRef = useRef(false);
 
-  const load = async () => {
+  const load = async (signal?: AbortSignal) => {
     setIsLoading(true);
     setError(null);
     try {
-      const rows = await apiTokensAPI.list();
+      const rows = await apiTokensAPI.list(signal);
+      if (signal?.aborted) return;
       setTokens(Array.isArray(rows) ? rows : []);
     } catch (err) {
+      if (signal?.aborted || (err as { code?: string })?.code === 'ERR_CANCELED') return;
       setError(getApiErrorMessage(err, t('failedToLoadApiTokens')));
     } finally {
-      setIsLoading(false);
+      if (!signal?.aborted) setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    load();
-
-  }, []);
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+    // Re-run on language change so entries re-render with fresh strings/dates.
+  }, [language]);
 
   const handleCreate = async () => {
     const name = newName.trim();
@@ -94,10 +108,18 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
       });
       return;
     }
+    if (creatingRef.current) return;
+    creatingRef.current = true;
     setIsCreating(true);
     try {
       const expiresIso = newExpires ? new Date(newExpires).toISOString() : null;
       const created = await apiTokensAPI.create({ name, expires_at: expiresIso });
+      if (!created?.token) {
+        // The token may exist server-side; resync so its prefix row shows.
+        toast({ title: t('error'), description: t('failedToCreateApiToken'), variant: 'destructive' });
+        void load();
+        return;
+      }
       setCreatedToken(created.token);
       setHasCopiedSecret(false);
       setSecretCloseWarning(false);
@@ -122,6 +144,7 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
         variant: 'destructive',
       });
     } finally {
+      creatingRef.current = false;
       setIsCreating(false);
     }
   };
@@ -135,11 +158,27 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
       toast({ title: t('success'), description: t('apiTokenRevoked') });
       setRevokeTarget(null);
     } catch (err) {
-      toast({
-        title: t('error'),
-        description: getApiErrorMessage(err, t('failedToRevokeApiToken')),
-        variant: 'destructive',
-      });
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 404) {
+        // Already revoked elsewhere (e.g. another tab): sync instead of trapping.
+        setTokens((prev) => prev.filter((row) => row.id !== revokeTarget.id));
+        setRevokeTarget(null);
+        toast({ title: t('success'), description: t('apiTokenAlreadyRevoked') });
+      } else if (status === 401 || status === 403) {
+        setRevokeTarget(null);
+        void load();
+        toast({
+          title: t('error'),
+          description: getApiErrorMessage(err, t('failedToRevokeApiToken')),
+          variant: 'destructive',
+        });
+      } else {
+        toast({
+          title: t('error'),
+          description: getApiErrorMessage(err, t('failedToRevokeApiToken')),
+          variant: 'destructive',
+        });
+      }
     } finally {
       setIsRevoking(false);
     }
@@ -178,6 +217,15 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const displayedTokens = normalizedSearch
+    ? tokens.filter(
+        (row) =>
+          row.name.toLowerCase().includes(normalizedSearch) ||
+          row.prefix.toLowerCase().includes(normalizedSearch),
+      )
+    : tokens;
+
   return (
     <div className={embedded ? 'space-y-6' : 'p-6 space-y-6'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -187,26 +235,51 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
             <p className="text-sm text-muted-foreground">{t('apiTokensSubtitle')}</p>
           </div>
         )}
-        {canWrite && (
-          <Button onClick={() => setCreateOpen(true)} className="shrink-0 gap-2 whitespace-nowrap">
-            <Plus className="h-4 w-4" />
-            {t('createApiToken')}
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="outline" onClick={() => void load()} disabled={isLoading} className="gap-2 whitespace-nowrap">
+            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+            {t('refresh')}
           </Button>
-        )}
+          {canWrite && (
+            <Button onClick={() => setCreateOpen(true)} className="gap-2 whitespace-nowrap">
+              <Plus className="h-4 w-4" />
+              {t('createApiToken')}
+            </Button>
+          )}
+        </div>
       </div>
 
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle className="text-base flex items-center gap-2">
             <KeyRound className="h-4 w-4" />
             {t('yourTokens')}
           </CardTitle>
+          {tokens.length > 0 && (
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground rtl:left-auto rtl:right-2.5" />
+              <Input
+                id="api-token-search"
+                aria-label={t('search')}
+                placeholder={t('apiTokenSearchPlaceholder')}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-8 rtl:pl-3 rtl:pr-8"
+              />
+            </div>
+          )}
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="p-0" aria-busy={isLoading}>
           {error ? (
-            <div className="p-6 text-sm text-destructive flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4" />
-              {error}
+            <div role="alert" className="flex flex-wrap items-center gap-3 p-6 text-sm text-destructive">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {error}
+              </span>
+              <Button size="sm" variant="outline" onClick={() => void load()} disabled={isLoading} className="gap-2">
+                <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+                {t('retry')}
+              </Button>
             </div>
           ) : isLoading ? (
             <div className="p-6 text-sm text-muted-foreground flex items-center gap-2">
@@ -214,7 +287,9 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
               {t('loading')}
             </div>
           ) : tokens.length === 0 ? (
-            <div className="p-6 text-sm text-muted-foreground text-center">{t('noApiTokensYet')}</div>
+            <div className="p-6 text-sm text-muted-foreground text-center">
+              {canWrite ? t('noApiTokensYet') : t('apiTokenViewerEmpty')}
+            </div>
           ) : (
             <Table>
               <TableHeader>
@@ -223,12 +298,13 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
                   <TableHead>{t('apiTokenPrefix')}</TableHead>
                   <TableHead>{t('apiTokenLastUsed')}</TableHead>
                   <TableHead>{t('apiTokenExpires')}</TableHead>
+                  <TableHead>{t('apiTokenStatus')}</TableHead>
                   <TableHead>{t('created')}</TableHead>
-                  <TableHead className="text-end">{t('actions')}</TableHead>
+                  {canWrite && <TableHead className="text-end">{t('actions')}</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {tokens.map((row) => (
+                {displayedTokens.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell className="font-medium">{row.name}</TableCell>
                     <TableCell>
@@ -236,19 +312,35 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">{formatWhen(row.last_used_at, t('apiTokenNeverUsed'))}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{formatWhen(row.expires_at, t('apiTokenNoExpiry'))}</TableCell>
-                    <TableCell className="text-sm text-muted-foreground">{formatWhen(row.created_at)}</TableCell>
-                    <TableCell className="text-end">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="text-destructive hover:text-destructive"
-                        onClick={() => setRevokeTarget(row)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                    <TableCell>
+                      {isExpiredToken(row) ? (
+                        <Badge variant="destructive">{t('apiTokenExpired')}</Badge>
+                      ) : (
+                        <Badge variant="secondary">{t('apiTokenActive')}</Badge>
+                      )}
                     </TableCell>
+                    <TableCell className="text-sm text-muted-foreground">{formatWhen(row.created_at)}</TableCell>
+                    {canWrite && (
+                      <TableCell className="text-end">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-destructive hover:text-destructive"
+                          onClick={() => setRevokeTarget(row)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
+                {displayedTokens.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={canWrite ? 7 : 6} className="text-center text-sm text-muted-foreground">
+                      {t('apiTokenNoMatches')}
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           )}
