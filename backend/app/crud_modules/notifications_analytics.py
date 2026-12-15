@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session, joinedload, noload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
-from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
@@ -943,10 +943,41 @@ def get_shareable_report_by_token(db: Session, share_token: str):
 
 
 def record_shareable_report_view(db: Session, report: ShareableReport):
-    if report:
-        report.view_count = (report.view_count or 0) + 1
-        report.last_viewed = func.now()
-        safe_commit(db)
+    """Increment the view counter atomically; never fail the public view for it.
+
+    The previous read-modify-write (``report.view_count + 1``) raced under
+    concurrent opens of the same shared link (e.g. a double-mounted viewer):
+    both transactions read the same count and the loser's commit failed with
+    MySQL 1020 "Record has changed since last read", turning a tracking
+    write into a 500 for the viewer. A single atomic UPDATE serializes on
+    the row lock instead, and any residual serialization failure is retried
+    once and then logged — view tracking must not break the report itself.
+    """
+    if not report:
+        return report
+    statement = (
+        update(ShareableReport)
+        .where(ShareableReport.id == report.id)
+        .values(
+            view_count=func.coalesce(ShareableReport.view_count, 0) + 1,
+            last_viewed=func.now(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    for attempt in range(2):
+        try:
+            db.execute(statement)
+            db.commit()
+            break
+        except OperationalError:
+            db.rollback()
+            if attempt == 1:
+                logger.warning(
+                    "Failed to record shareable report view for report %s after retry",
+                    report.id, exc_info=True,
+                )
+                return report
+    db.expire(report)
     return report
 
 

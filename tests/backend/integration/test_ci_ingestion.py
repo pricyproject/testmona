@@ -593,6 +593,45 @@ def test_shareable_report_period_uses_db_clock(mem_db):
     assert content["recent_activity"]["test_runs_started"] == 1
 
 
+def test_record_shareable_report_view_is_atomic_under_stale_read(mem_db):
+    """Concurrent opens of one shared link must not lose increments or fail:
+    a session holding a stale view_count still increments the latest value."""
+    from sqlalchemy.orm import sessionmaker
+
+    from app import models
+    from app.crud_modules.notifications_analytics import record_shareable_report_view
+
+    _seed(mem_db)
+    report = models.ShareableReport(
+        project_id=PROJECT_ID, title="t", report_type="executive",
+        report_content={}, share_token="tok123", created_by=1, view_count=0,
+    )
+    mem_db.add(report)
+    mem_db.commit()
+
+    session_factory = sessionmaker(bind=mem_db.get_bind(), expire_on_commit=False)
+    stale_session = session_factory()
+    other_session = session_factory()
+    try:
+        stale = stale_session.query(models.ShareableReport).filter_by(id=report.id).one()
+        assert stale.view_count == 0
+        # A concurrent viewer (separate session/transaction) commits first.
+        concurrent = other_session.query(models.ShareableReport).filter_by(id=report.id).one()
+        concurrent.view_count = 41
+        other_session.commit()
+        # The stale session's object still reads 0; recording must increment
+        # the latest stored value (42) instead of overwriting it with 1 or
+        # failing the transaction.
+        record_shareable_report_view(stale_session, stale)
+        mem_db.refresh(report)
+        assert report.view_count == 42
+        assert report.last_viewed is not None
+        assert stale.view_count == 42  # expired on commit, reloads fresh
+    finally:
+        stale_session.close()
+        other_session.close()
+
+
 def test_import_results_rejects_oversized_build_fields(http_client):
     payload = _junit_bytes(("[TC-007] login works", False))
     resp = http_client.post(
