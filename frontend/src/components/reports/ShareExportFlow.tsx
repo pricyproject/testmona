@@ -213,7 +213,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
   const reportUrl = (report: any) => `${window.location.origin}/shared-reports/${report.share_token}`;
 
   const handleCopyLink = async (report: any) => {
-    if (!report.share_token) return;
+    if (busy || !report.share_token) return;
     const url = reportUrl(report);
     try {
       if (navigator.clipboard?.writeText) {
@@ -365,7 +365,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                 {canWrite && <TabsTrigger value="create" disabled={busy}>{t('reports_shareCreateTab')}</TabsTrigger>}
               </TabsList>
 
-              <TabsContent value="manage" className="max-h-[62vh] overflow-y-auto pr-1">
+              <TabsContent value="manage">
                 {isLoading && (
                   <div className="flex items-center justify-center py-8">
                     <Loader2 className="h-6 w-6 animate-spin text-blue-600 me-2" />
@@ -404,7 +404,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                           <CardHeader className="pb-2">
                             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                               <div className="min-w-0">
-                                <CardTitle className="truncate text-base">{report.title}</CardTitle>
+                                <CardTitle className="truncate text-base" title={report.title}>{report.title}</CardTitle>
                                 <p className="text-sm text-gray-600">
                                   {t('reports_sharedByUser', { user: report.created_by_display || (report.created_by != null ? `#${report.created_by}` : t('notAvailable')), views: report.view_count || 0 })}
                                 </p>
@@ -484,8 +484,8 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                 )}
               </TabsContent>
 
-              <TabsContent value="create" className="max-h-[62vh] overflow-y-auto pr-1">
-                <div className="grid gap-4">
+              <TabsContent value="create">
+                <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void handleCreateReport(); }}>
                   {formError && (
                     <Alert ref={formErrorRef} tabIndex={-1} variant="destructive" className="focus:outline-none">
                       <AlertCircle className="h-4 w-4" />
@@ -513,7 +513,6 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                         onValueChange={(value) => setNewReport({
                           ...newReport,
                           report_type: value,
-                          include_sections: reportTypeSections[value] || defaultReport.include_sections,
                         })}
                       >
                         <SelectTrigger id={`${formId}-type`}><SelectValue /></SelectTrigger>
@@ -618,13 +617,13 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
                   </div>
 
                   <div className="flex justify-end gap-2">
-                    <Button variant="outline" disabled={creating} onClick={() => { setNewReport({ ...defaultReport }); setFormError(''); }}>{t('reports_reset')}</Button>
-                    <Button onClick={handleCreateReport} disabled={busy || !selectedProject}>
+                    <Button type="button" variant="outline" disabled={creating} onClick={() => { setNewReport({ ...defaultReport }); setFormError(''); }}>{t('reports_reset')}</Button>
+                    <Button type="submit" disabled={busy || !selectedProject}>
                       {creating ? <Loader2 className="h-4 w-4 me-2 animate-spin" /> : <Share2 className="h-4 w-4 me-2" />}
                       {creating ? t('creating') : t('createReport')}
                     </Button>
                   </div>
-                </div>
+                </form>
               </TabsContent>
             </Tabs>
           </div>
