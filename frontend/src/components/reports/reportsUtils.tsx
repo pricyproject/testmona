@@ -147,17 +147,27 @@ export function reportPeriodLabel(
   formatDate: (value: Date, options?: Intl.DateTimeFormatOptions) => string,
 ): string {
   const { time_range: range, period } = content;
-  if (range === 'custom') {
+  const formatRange = (start: Date, end: Date) => {
+    const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeZone: 'UTC' };
+    const firstDay = formatDate(start, options);
+    const lastDay = formatDate(new Date(end.getTime() - 1), options);
+    return firstDay === lastDay ? firstDay : `${firstDay} – ${lastDay}`;
+  };
+  const parseRange = () => {
     const start = parseServerDate(period?.start);
     const end = parseServerDate(period?.end);
-    if (start && end && end > start) {
-      const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeZone: 'UTC' };
-      const firstDay = formatDate(start, options);
-      const lastDay = formatDate(new Date(end.getTime() - 1), options);
-      return firstDay === lastDay ? firstDay : `${firstDay} – ${lastDay}`;
-    }
+    return start && end && end > start ? { start, end } : null;
+  };
+  if (range === 'custom') {
+    const bounds = parseRange();
+    if (bounds) return formatRange(bounds.start, bounds.end);
     return period?.label || translate('reports_periodCustom');
   }
   const key = range ? periodLabels[range] : undefined;
-  return key ? translate(key) : period?.label || translate('reports_periodLast30d');
+  if (key) return translate(key);
+  // Unknown/legacy range: show the actual stored bounds instead of confidently
+  // claiming "Last 30 days".
+  const bounds = parseRange();
+  if (bounds) return formatRange(bounds.start, bounds.end);
+  return period?.label || translate('reports_periodLast30d');
 }

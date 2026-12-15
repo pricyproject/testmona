@@ -25,6 +25,7 @@ export function SectionNav({ ctx }: { ctx: ReportsData }) {
         return (
           <Link
             key={section.key}
+            title={section.label}
             to={{ pathname: `/projects/${projectId}/reports/${section.key}`, search }}
             aria-current={active ? 'page' : undefined}
             className={`rounded-lg border p-3 text-start transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:p-4 ${
@@ -34,9 +35,9 @@ export function SectionNav({ ctx }: { ctx: ReportsData }) {
             }`}
           >
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 font-semibold">
-                <Icon className="h-4 w-4" />
-                <span>{section.label}</span>
+              <div className="flex min-w-0 items-center gap-2 font-semibold">
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{section.label}</span>
               </div>
               {loading && <Loader2 className="h-4 w-4 animate-spin text-blue-500" />}
             </div>

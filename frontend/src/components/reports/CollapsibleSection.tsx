@@ -47,7 +47,7 @@ export function CollapsibleSection({
               onClick={() => setOpen(!isOpen)}
               aria-expanded={isOpen}
               aria-controls={panelId}
-              className="flex min-w-0 items-start gap-2 text-start text-xl font-semibold"
+              className="flex min-w-0 items-start gap-2 rounded text-start text-xl font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
             >
               {isOpen
                 ? <ChevronDown className="mt-1 h-5 w-5 shrink-0 text-gray-500" aria-hidden />
