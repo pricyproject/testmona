@@ -26,6 +26,10 @@ from app.services.tql.compiler import _compile_node
 from app.services.tql import nodes
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 
+from conftest import make_http_client
+
+client = make_http_client()
+
 
 CTX = EvalContext(current_user_id=42, now=datetime(2026, 6, 3, tzinfo=timezone.utc))
 
@@ -471,3 +475,13 @@ def test_key_field_queryable_and_case_insensitive_on_all_entities():
     assert keys("test_cases", "key = tc-3") == ["TC-3"]
     assert keys("test_plans", "key = TP-2") == ["TP-2"]
     assert keys("test_executions", "key = ex-9") == ["EX-9"]
+
+
+def test_export_of_empty_result_is_header_only_csv(client):
+    resp = client.get("/advanced-search/export", params={
+        "project_id": client.project_id, "entity": "defects", "tql": "status = CLOSED",
+    })
+    assert resp.status_code == 200, resp.text
+    lines = resp.text.strip().splitlines()
+    assert len(lines) == 1
+    assert "key" in lines[0] and "title" in lines[0]

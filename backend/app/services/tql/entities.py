@@ -40,6 +40,7 @@ class EntitySpec:
     default_order: Callable[[], list]             # default ordering clauses
     serialize: Callable[[object], dict]           # ORM row -> compact result dict
     options: Callable[[], tuple] = tuple          # eager-load options (avoid N+1)
+    result_fields: tuple = ()                     # serialized keys, for empty-export headers
 
 
 def _evalue(value):
@@ -177,21 +178,29 @@ def _build_entities() -> Dict[str, EntitySpec]:
             key="defects", label="Defects", registry=DEFECT_REGISTRY, model=Defect,
             scope=defect_scope, default_order=lambda: [Defect.created_at.desc()],
             serialize=defect_row,
+            result_fields=("id", "project_seq", "key", "title", "status", "severity",
+                           "priority", "assignee_id", "created_at", "updated_at"),
         ),
         "requirements": EntitySpec(
             key="requirements", label="Requirements", registry=REQUIREMENT_REGISTRY,
             model=Requirement, scope=requirement_scope,
             default_order=lambda: [Requirement.created_at.desc()], serialize=requirement_row,
+            result_fields=("id", "project_seq", "key", "title", "status", "priority",
+                           "assignee_id", "created_at", "updated_at"),
         ),
         "test_cases": EntitySpec(
             key="test_cases", label="Test Cases", registry=TESTCASE_REGISTRY,
             model=TestCase, scope=testcase_scope,
             default_order=lambda: [TestCase.created_at.desc()], serialize=testcase_row,
+            result_fields=("id", "project_seq", "key", "title", "status", "priority",
+                           "type", "test_suite_id", "created_at", "updated_at"),
         ),
         "test_plans": EntitySpec(
             key="test_plans", label="Test Plans", registry=TESTPLAN_REGISTRY,
             model=TestPlan, scope=testplan_scope,
             default_order=lambda: [TestPlan.created_at.desc()], serialize=testplan_row,
+            result_fields=("id", "project_seq", "key", "title", "status",
+                           "created_at", "updated_at"),
         ),
         "test_executions": EntitySpec(
             key="test_executions", label="Test Executions", registry=TESTEXECUTION_REGISTRY,
@@ -200,10 +209,14 @@ def _build_entities() -> Dict[str, EntitySpec]:
             # test_case/test_run are already joined by execution_scope; populate
             # them from those columns (no extra queries) for the serializer.
             options=lambda: (contains_eager(TestResult.test_case), contains_eager(TestResult.test_run)),
+            result_fields=("id", "key", "title", "status", "executor_id", "test_run_id",
+                           "test_run_seq", "test_case_seq", "created_at"),
         ),
         "docs": EntitySpec(
             key="docs", label="Docs", registry=DOC_REGISTRY, model=Doc,
             scope=doc_scope, default_order=lambda: [Doc.created_at.desc()], serialize=doc_row,
+            result_fields=("id", "project_seq", "key", "title", "status", "tags",
+                           "created_at", "updated_at"),
         ),
     }
 

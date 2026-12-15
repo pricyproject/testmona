@@ -70,9 +70,14 @@ _CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _csv_safe(value):
-    """Defang CSV formula injection by prefixing risky leading characters."""
-    if isinstance(value, str) and value and value[0] in _CSV_FORMULA_TRIGGERS:
-        return "'" + value
+    """Defang CSV formula injection by prefixing risky leading characters.
+
+    Leading spaces/tabs are skipped for the check: several spreadsheet
+    parsers trim them before deciding a cell is a formula."""
+    if isinstance(value, str) and value:
+        stripped = value.lstrip(" \t")
+        if stripped and stripped[0] in _CSV_FORMULA_TRIGGERS:
+            return "'" + value
     return value
 
 
@@ -331,8 +336,12 @@ def register_advanced_search_routes(app) -> None:
             raise HTTPException(status_code=400, detail=str(exc))
 
         buffer = io.StringIO()
-        if rows:
-            writer = csv.DictWriter(buffer, fieldnames=list(rows[0].keys()))
+        # Always emit a header row — an empty result is a header-only CSV,
+        # not a 0-byte file. Field names come from the entity spec when
+        # there are no rows to infer them from.
+        fieldnames = list(rows[0].keys()) if rows else list(get_entity(entity_key).result_fields)
+        if fieldnames:
+            writer = csv.DictWriter(buffer, fieldnames=fieldnames)
             writer.writeheader()
             writer.writerows({k: _csv_safe(v) for k, v in row.items()} for row in rows)
         return Response(

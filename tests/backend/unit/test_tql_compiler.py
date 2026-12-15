@@ -395,6 +395,10 @@ def test_csv_export_neutralizes_formula_injection():
     assert _csv_safe("Login broken") == "Login broken"
     assert _csv_safe(42) == 42
     assert _csv_safe(None) is None
+    # Leading whitespace must not smuggle a formula past the guard.
+    assert _csv_safe(" =cmd") == "' =cmd"
+    assert _csv_safe("\t=cmd") == "'\t=cmd"
+    assert _csv_safe("  harmless") == "  harmless"
 
 
 # ---------------------------------------------------------------------------
