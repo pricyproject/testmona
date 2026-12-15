@@ -102,13 +102,50 @@ def _compile_node(node: nodes.BoolNode, registry: dict, ctx: EvalContext) -> Col
     if isinstance(node, nodes.Or):
         return or_(*[_compile_node(p, registry, ctx) for p in node.parts])
     if isinstance(node, nodes.Not):
-        return not_(_compile_node(node.node, registry, ctx))
+        return _compile_negated(node.node, registry, ctx)
     if isinstance(node, nodes.Comparison):
         return _compile_comparison(node, registry, ctx)
     if isinstance(node, nodes.InList):
         return _compile_in(node, registry, ctx)
     if isinstance(node, nodes.EmptyCheck):
         return _compile_empty(node, registry)
+    raise TQLError("Unsupported expression.")
+
+
+_FLIPPED_OP = {
+    "eq": "ne", "ne": "eq",
+    "contains": "ncontains", "ncontains": "contains",
+    "gt": "lte", "lte": "gt", "lt": "gte", "gte": "lt",
+}
+
+
+def _compile_negated(node: nodes.BoolNode, registry: dict, ctx: EvalContext) -> ColumnElement:
+    """Compile ``NOT node`` with the same NULL semantics as the direct negated
+    operators (``!=`` / ``NOT IN`` / ``!~`` / ``IS NOT EMPTY``): an unset field
+    satisfies a negation. Plain ``not_(clause)`` would evaluate to NULL and
+    drop such rows, so negation is pushed to the leaves (De Morgan) where each
+    flip already carries the NULL-safe form."""
+    if isinstance(node, nodes.And):
+        return or_(*[_compile_negated(p, registry, ctx) for p in node.parts])
+    if isinstance(node, nodes.Or):
+        return and_(*[_compile_negated(p, registry, ctx) for p in node.parts])
+    if isinstance(node, nodes.Not):
+        return _compile_node(node.node, registry, ctx)
+    if isinstance(node, nodes.EmptyCheck):
+        return _compile_empty(nodes.EmptyCheck(field=node.field, negate=not node.negate), registry)
+    if isinstance(node, nodes.InList):
+        return _compile_in(nodes.InList(field=node.field, values=node.values, negate=not node.negate), registry, ctx)
+    if isinstance(node, nodes.Comparison):
+        flipped = _FLIPPED_OP.get(node.op)
+        if flipped is None:
+            raise TQLError(f"Operator '{node.op}' is not supported.")
+        clause = _compile_comparison(
+            nodes.Comparison(field=node.field, op=flipped, value=node.value), registry, ctx)
+        if flipped in ("gt", "lt", "gte", "lte"):
+            # Ordered flips have no NULL-safe form of their own (unlike the
+            # eq/contains flips above, which route through _negate already).
+            return _negate(_field(node.field, registry).column, clause)
+        return clause
     raise TQLError("Unsupported expression.")
 
 

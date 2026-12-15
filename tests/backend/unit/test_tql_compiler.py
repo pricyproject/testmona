@@ -536,3 +536,22 @@ def test_string_escapes_decode_distinctly():
 def test_field_names_are_case_insensitive():
     for q in ("STATUS = OPEN", "Status = OPEN", "status = OPEN order by CREATED desc"):
         compile_tql(q, DEFECT_REGISTRY, CTX)
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_not_is_null_safe_like_direct_negations():
+    # NOT x = OPEN must agree with x != OPEN, including NULL rows.
+    not_sql = _sql(compile_tql("NOT status = OPEN", DEFECT_REGISTRY, CTX).where)
+    ne_sql = _sql(compile_tql("status != OPEN", DEFECT_REGISTRY, CTX).where)
+    assert not_sql == ne_sql
+    not_in = _sql(compile_tql("NOT (status IN (OPEN))", DEFECT_REGISTRY, CTX).where)
+    notin = _sql(compile_tql("status NOT IN (OPEN)", DEFECT_REGISTRY, CTX).where)
+    assert not_in == notin
+    ncontains = _sql(compile_tql('NOT summary ~ "x"', DEFECT_REGISTRY, CTX).where)
+    assert "IS NULL" in ncontains
+    # Double negation round-trips to the plain comparison.
+    assert _sql(compile_tql("NOT NOT status = OPEN", DEFECT_REGISTRY, CTX).where) == \
+        _sql(compile_tql("status = OPEN", DEFECT_REGISTRY, CTX).where)
+    # De Morgan: NOT (A AND B) compiles (negated leaves joined by OR).
+    demorgan = _sql(compile_tql("NOT (status = OPEN AND priority = HIGH)", DEFECT_REGISTRY, CTX).where)
+    assert " OR " in demorgan and "IS NULL" in demorgan

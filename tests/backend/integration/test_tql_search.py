@@ -280,3 +280,32 @@ def test_is_empty_counts_empty_string_and_ne_keeps_null_rows():
     # != and NOT IN must agree: the unset-environment row "is not staging".
     assert keys("environment != staging") == ["DEF-2", "DEF-3"]
     assert keys("environment NOT IN (staging)") == ["DEF-2", "DEF-3"]
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_not_matches_null_rows_like_direct_negations():
+    from app import models
+
+    db = _fresh_db()
+    db.add(models.User(id=1, username="u", email="u@x.com", hashed_password="x", full_name="U"))
+    db.add(models.Project(id=1, name="P1", owner_id=1))
+    db.add(models.Defect(id=1, title="open", defect_id="DEF-1", project_id=1,
+                         reported_by=1, status=models.DefectStatus.OPEN, environment="staging"))
+    db.add(models.Defect(id=2, title="unset", defect_id="DEF-2", project_id=1,
+                         reported_by=1, status=None, environment=None,
+                         description=None))
+    db.commit()
+    # The Python-side column default turns status=None into OPEN on flush;
+    # force a real NULL the way legacy rows could have one.
+    from sqlalchemy import text
+    db.execute(text("UPDATE defects SET status = NULL WHERE id = 2"))
+    db.commit()
+    db.expire_all()
+
+    def keys(tql):
+        return sorted(r["key"] for r in execute_search(db, "defects", 1, tql, CTX)["results"])
+
+    assert keys("NOT status = OPEN") == keys("status != OPEN") == ["DEF-2"]
+    assert keys("NOT (status IN (OPEN))") == ["DEF-2"]
+    assert keys('NOT summary ~ "open"') == keys('summary !~ "open"')
+    assert keys("NOT environment = staging") == ["DEF-2"]
