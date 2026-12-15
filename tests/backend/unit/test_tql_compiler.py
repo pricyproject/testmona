@@ -499,3 +499,21 @@ def test_aware_date_literal_normalized_to_utc():
     from app.services.tql.registry import date_coercer
     val = nodes.StringVal("2026-06-09T13:20:00+05:00")
     assert date_coercer(val, EvalContext()) == datetime(2026, 6, 9, 8, 20, tzinfo=_tz.utc)
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_uppercase_relative_units_and_lowercase_datetime_separators():
+    upper = _sql(compile_tql("created >= -7D", DEFECT_REGISTRY, CTX).where)
+    lower = _sql(compile_tql("created >= -7d", DEFECT_REGISTRY, CTX).where)
+    assert upper == lower
+    compile_tql("created > 2026-06-09t13:20:00z", DEFECT_REGISTRY, CTX)
+    compile_tql('created > "2026-06-09T00:00:00z"', DEFECT_REGISTRY, CTX)
+
+
+@pytest.mark.skipif(not _have_lark(), reason="lark not installed")
+def test_single_quoted_strings_and_unicode_barewords():
+    single = _sql(compile_tql("summary ~ 'login'", DEFECT_REGISTRY, CTX).where)
+    double = _sql(compile_tql('summary ~ "login"', DEFECT_REGISTRY, CTX).where)
+    assert single == double
+    compiled = compile_tql("summary = café", DEFECT_REGISTRY, CTX)
+    assert compiled.where is not None

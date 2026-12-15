@@ -42,6 +42,7 @@ _GRAMMAR = r"""
     list: "(" value ("," value)* ")"
 
     ?value: ESCAPED_STRING            -> string
+          | SQ_STRING                 -> string
           | RELDATE                   -> reldate
           | DATE                      -> date_value
           | SIGNED_NUMBER             -> number
@@ -65,15 +66,18 @@ _GRAMMAR = r"""
     ASC.5:   /\basc\b/i
     DESC.5:  /\bdesc\b/i
 
-    RELDATE.4: /[+-]\d+[dwhm]\b/
+    RELDATE.4: /[+-]\d+[dwhmDWHM]\b/
     // Unquoted ISO date (date, or date+time): `2026-06-09`, `2026-06-09T13:20:00`.
     // Higher priority than SIGNED_NUMBER so `2026-06-09` lexes as one date token
     // rather than the number `2026` followed by an unparseable `-06-09`.
-    DATE.6: /\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?/
+    DATE.6: /\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?)?/
     NAME: /[a-zA-Z_][a-zA-Z0-9_]*/
-    // Unquoted value: starts with a letter/underscore, may contain hyphens,
-    // dots, slashes, colons — so keys like DEF-2 / REQ-10 / feature/x need no quotes.
-    VALUE_TOKEN: /[a-zA-Z_][a-zA-Z0-9_.\-\/:]*/
+    // Single-quoted string literal (same value semantics as ESCAPED_STRING).
+    SQ_STRING: /'(?:\\.|[^'\\])*'/s
+    // Unquoted value: starts with a letter/underscore (Unicode letters too, so
+    // `café` needs no quotes), may contain hyphens, dots, slashes, colons —
+    // so keys like DEF-2 / REQ-10 / feature/x need no quotes.
+    VALUE_TOKEN: /[^\W\d][\w.\-\/:]*/
 
     %import common.ESCAPED_STRING
     %import common.SIGNED_NUMBER
@@ -132,7 +136,7 @@ def _build():
 
         def reldate(self, tok):
             text = str(tok)
-            return nodes.RelDateVal(amount=int(text[:-1]), unit=text[-1])
+            return nodes.RelDateVal(amount=int(text[:-1]), unit=text[-1].lower())
 
         def date_value(self, tok):
             # Unquoted ISO date literal. Kept as a string so the date coercer

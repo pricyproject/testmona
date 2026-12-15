@@ -138,7 +138,9 @@ def date_coercer(value: nodes.Value, ctx: EvalContext) -> datetime:
         except OverflowError as exc:
             raise TQLError("That relative date is out of range.") from exc
     if isinstance(value, (nodes.StringVal, nodes.BarewordVal)):
-        text = value.value.strip().replace("Z", "+00:00")
+        text = value.value.strip()
+        if text[-1:] in ("Z", "z"):
+            text = text[:-1] + "+00:00"
         try:
             parsed = datetime.fromisoformat(text)
         except ValueError as exc:
