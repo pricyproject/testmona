@@ -3722,6 +3722,8 @@ export const ar = {
   reports_toast_loadDataFirst: 'حمّل البيانات لهذه التبويب قبل التصدير.',
   reports_toast_exportReady: 'التصدير جاهز',
   reports_toast_exportReadyDesc: 'تم تنزيل {filename}.',
+  reports_toast_exportFailed: 'فشل التصدير',
+  reports_toast_exportFailedDesc: 'تعذر تجهيز التقرير. حاول مرة أخرى.',
   reports_toast_reportCreated: 'تم إنشاء التقرير',
   reports_toast_reportCreatedDesc: '"{title}" متاح الآن للمشاركة.',
   reports_toast_couldNotCreateReport: 'تعذر إنشاء التقرير',

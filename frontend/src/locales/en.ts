@@ -3883,6 +3883,8 @@ export const en = {
   reports_toast_loadDataFirst: 'Load data for this tab before exporting.',
   reports_toast_exportReady: 'Export ready',
   reports_toast_exportReadyDesc: '{filename} has been downloaded.',
+  reports_toast_exportFailed: 'Export failed',
+  reports_toast_exportFailedDesc: 'The report could not be prepared. Please try again.',
   reports_toast_reportCreated: 'Report created',
   reports_toast_reportCreatedDesc: '"{title}" is now available to share.',
   reports_toast_couldNotCreateReport: 'Could not create report',

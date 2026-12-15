@@ -3695,6 +3695,8 @@ export const fa = {
   reports_toast_loadDataFirst: 'قبل از خروجی گرفتن، داده‌های این تب را بارگیری کنید.',
   reports_toast_exportReady: 'خروجی آماده',
   reports_toast_exportReadyDesc: '{filename} دانلود شد.',
+  reports_toast_exportFailed: 'خروجی ناموفق بود',
+  reports_toast_exportFailedDesc: 'گزارش آماده نشد. دوباره تلاش کنید.',
   reports_toast_reportCreated: 'گزارش ایجاد شد',
   reports_toast_reportCreatedDesc: '«{title}» اکنون قابل اشتراک‌گذاری است.',
   reports_toast_couldNotCreateReport: 'ایجاد گزارش ناموفق',

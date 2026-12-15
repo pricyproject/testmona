@@ -270,7 +270,7 @@ export function ShareExportFlow({ ctx, open, onOpenChange, restoreFocus }: Props
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
       await loadShareableReports();
       toast({ title: t('reports_toast_downloadReady'), description: t('reports_toast_downloadReadyDesc', { filename: `${safeName}.${format}` }) });
     } catch {

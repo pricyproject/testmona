@@ -465,10 +465,11 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
 
   // Build an export payload for the current section. Returns null when there's
   // nothing to export.
+  const exportStamp = `${new Date().toISOString().slice(0, 10)}-${timeRange}`;
   const buildExport = (section: SectionKey): { data: any; filename: string } | null => {
     if (section === 'overview') {
       if (!dashboardAnalytics && !analyticsTimeSeries) return null;
-      return { data: { dashboard: dashboardAnalytics, timeSeries: analyticsTimeSeries }, filename: 'overview-analytics.json' };
+      return { data: { dashboard: dashboardAnalytics, timeSeries: analyticsTimeSeries }, filename: `overview-analytics-project-${selectedProject}-${exportStamp}.json` };
     }
     if (section === 'coverage-risk') {
       const hasData = coverageReports.length || traceabilityData || granularInsights || testExecutionStatus;
@@ -480,19 +481,19 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
           granular_insights: granularInsights,
           test_execution_status: testExecutionStatus,
         },
-        filename: 'coverage-and-risk.json',
+        filename: `coverage-and-risk-project-${selectedProject}-${exportStamp}.json`,
       };
     }
     if (section === 'activity') {
       if (!activityStats && !testActivity) return null;
-      return { data: { activity: activityStats, test_activity: testActivity }, filename: 'activity-report.json' };
+      return { data: { activity: activityStats, test_activity: testActivity }, filename: `activity-report-project-${selectedProject}-${exportStamp}.json` };
     }
     return null;
   };
 
-  const handleExportReport = () => {
+  const handleExportReport = async () => {
     if (sectionLoading(activeSection)) return;
-    const entry = buildExport(activeSection);
+    let entry = buildExport(activeSection);
     if (!entry) {
       toast({
         title: t('reports_toast_nothingToExport'),
@@ -501,15 +502,45 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       });
       return;
     }
-    const blob = new Blob([JSON.stringify(entry.data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = entry.filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    try {
+      // The coverage export must contain the whole filtered matrix, not just
+      // the page currently on screen.
+      const matched = traceabilityData?.matched_requirements as number | undefined;
+      if (activeSection === 'coverage-risk' && selectedProject != null && typeof matched === 'number' && matched > TRACEABILITY_PAGE_SIZE) {
+        const requirements = [...(traceabilityData.requirements || [])];
+        const pages = Math.min(Math.ceil(matched / TRACEABILITY_PAGE_SIZE), 40);
+        for (let page = 1; page < pages; page += 1) {
+          const data = await analyticsAPI.getTraceabilityMatrix(selectedProject, {
+            priority: traceabilityFilters.priority === 'all' ? undefined : traceabilityFilters.priority,
+            coverage_status: traceabilityFilters.coverage_status === 'all' ? undefined : traceabilityFilters.coverage_status,
+            test_status: traceabilityFilters.test_status === 'all' ? undefined : traceabilityFilters.test_status,
+            search: traceabilityFilters.search.trim() || undefined,
+            skip: page * TRACEABILITY_PAGE_SIZE,
+            limit: TRACEABILITY_PAGE_SIZE,
+          });
+          requirements.push(...(data?.requirements || []));
+        }
+        entry = { ...entry, data: { ...entry.data, traceability: { ...traceabilityData, requirements } } };
+      }
+      const blob = new Blob([JSON.stringify(entry.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = entry.filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      // Revoking synchronously can cancel the download in some browsers.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      console.error('Failed to prepare report export:', err);
+      toast({
+        title: t('reports_toast_exportFailed'),
+        description: t('reports_toast_exportFailedDesc'),
+        variant: 'destructive',
+      });
+      return;
+    }
     toast({
       title: t('reports_toast_exportReady'),
       description: t('reports_toast_exportReadyDesc', { filename: entry.filename }),
