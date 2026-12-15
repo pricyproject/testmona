@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Activity, AlertCircle, BarChart3, Loader2, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
+import { Activity, AlertCircle, BarChart3, Download, Loader2, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
 import { ReportsData } from '@/hooks/useReportsData';
 import { formatNumber } from '@/utils/datetime';
 import { TraceabilityMatrixPanel } from '@/components/reports/TraceabilityMatrixPanel';
@@ -16,7 +16,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
   const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 1 });
   const { formatDateTime } = useDateFormat();
   const {
-    coverageReports, testExecutionStatus, handleGenerateCoverageReport, errorByTab,
+    coverageReports, testExecutionStatus, handleGenerateCoverageReport, handleExportReport, errorByTab,
     setTraceabilityFilters, setTraceabilityPage, setSearchQuery,
     granularInsights, granularFilter, setGranularFilter, loadGranularInsights, timeRange, setTimeRange,
   } = ctx;
@@ -25,7 +25,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
 
   const matrixRef = useRef<HTMLDivElement>(null);
   const latestCoverage = coverageReports[coverageReports.length - 1];
-  const [coverageOpen, setCoverageOpen] = useState(false);
+  const [coverageOpen, setCoverageOpen] = useState(true);
   const [matrixOpen, setMatrixOpen] = useState(false);
   const [granularOpen, setGranularOpen] = useState(false);
 
@@ -77,6 +77,12 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
 
   return (
     <div className="space-y-8">
+      <div className="flex justify-end">
+        <Button variant="outline" onClick={handleExportReport} disabled={coverageLoading || granularLoading || !!ctx.loadingByTab.traceability}>
+          <Download className="h-4 w-4 me-2" />
+          {t('reportsExportReport')}
+        </Button>
+      </div>
       <CollapsibleSection
         title={t('reportsTabCoverage')}
         open={coverageOpen}
@@ -94,7 +100,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
         {coverageLoading && (
           <div className="flex items-center justify-center py-8">
             <Loader2 className="h-8 w-8 animate-spin text-blue-600 me-2" />
-            <span className="text-gray-600">{t('reports_loadingCoverage')}</span>
+            <span className="text-gray-600 dark:text-gray-400">{t('reports_loadingCoverage')}</span>
           </div>
         )}
 
@@ -115,7 +121,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                         d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                       />
                       <path
-                        className="text-blue-600 stroke-current transition-[stroke-dasharray] duration-700 ease-out"
+                        className="text-blue-600 stroke-current transition-[stroke-dasharray] duration-700 ease-out motion-reduce:transition-none"
                         strokeWidth="3"
                         strokeDasharray={`${ringReady ? coveragePct : 0}, 100`}
                         strokeLinecap="round"
@@ -276,7 +282,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
         onOpenChange={setGranularOpen}
         actions={(
           <div className="flex items-center gap-2">
-            <Select value={timeRange} onValueChange={(v) => { setGranularOpen(true); setTimeRange(v); }}>
+            <Select value={timeRange} onValueChange={(v) => { setGranularOpen(true); setTimeRange(v); }} disabled={granularLoading}>
               <SelectTrigger className="w-32" aria-label={t('reports_periodLabel')}>
                 <SelectValue />
               </SelectTrigger>
@@ -287,7 +293,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                 <SelectItem value="90d">{t('reports_timeLast90d')}</SelectItem>
               </SelectContent>
             </Select>
-            <Select value={granularFilter} onValueChange={(v) => { setGranularOpen(true); setGranularFilter(v as 'all' | 'failed' | 'slow'); }}>
+            <Select value={granularFilter} onValueChange={(v) => { setGranularOpen(true); setGranularFilter(v as 'all' | 'failed' | 'slow'); }} disabled={granularLoading}>
               <SelectTrigger className="w-40" aria-label={t('reportsTabGranular')}>
                 <SelectValue />
               </SelectTrigger>
@@ -307,7 +313,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
         {granularLoading && (
           <div className="flex items-center justify-center py-8">
             <Loader2 className="h-8 w-8 animate-spin text-blue-600 me-2" />
-            <span className="text-gray-600">{t('reports_loadingGranular')}</span>
+            <span className="text-gray-600 dark:text-gray-400">{t('reports_loadingGranular')}</span>
           </div>
         )}
 

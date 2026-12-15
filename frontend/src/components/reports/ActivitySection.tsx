@@ -6,7 +6,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
-  Activity, Edit3, FileText, Info, Loader2, Minus, Package, Play, Plus, RefreshCw,
+  Activity, Download, Edit3, FileText, Info, Loader2, Minus, Package, Play, Plus, RefreshCw,
   Settings, ShieldOff, Users,
 } from 'lucide-react';
 import {
@@ -69,7 +69,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
   const isAdmin = isAdminUser(useAuthStore((s) => s.user));
   const {
     activityStats, testActivity, timeRange, setTimeRange,
-    loadActivityStatistics, loadTestActivity,
+    loadActivityStatistics, loadTestActivity, handleExportReport,
   } = ctx;
   const statsLoading = !!ctx.loadingByTab.activity;
   const chartLoading = !!ctx.loadingByTab['test-activity'];
@@ -93,7 +93,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
     const total = Number(activityStats?.total_activities || 0);
     const maxAction = Math.max(1, ...activityCounts.map((a) => Number(a.count || 0)));
     const maxEntity = Math.max(1, ...entityCounts.map((e) => Number(e.count || 0)));
-    const contributors = Number(activityStats?.total_contributors || 0) > 0 ? Number(activityStats.total_contributors) : new Set(topUsers.map((u) => u.user_id)).size;
+    const contributors = Number(activityStats?.total_contributors || 0);
 
     const countOf = (...actions: string[]) =>
       activityCounts
@@ -153,7 +153,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
         <p className="mt-0.5 text-sm text-gray-500 dark:text-gray-400">{t('reports_activitySubtitle')}</p>
       </div>
       <div className="flex items-center gap-2">
-        <Select value={timeRange} onValueChange={setTimeRange}>
+        <Select value={timeRange} onValueChange={setTimeRange} disabled={loading}>
           <SelectTrigger className="w-[150px]" aria-label={t('reports_activityRangeLabel')}>
             <SelectValue />
           </SelectTrigger>
@@ -163,6 +163,10 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
             ))}
           </SelectContent>
         </Select>
+        <Button variant="outline" onClick={handleExportReport} disabled={loading} className="gap-2">
+          <Download className="h-4 w-4" />
+          {t('reportsExportReport')}
+        </Button>
         <Button variant="outline" onClick={refresh} disabled={loading} className="gap-2">
           <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
           {t('reports_refresh')}
@@ -438,7 +442,7 @@ function KpiTile({
         <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', tones[tone])}>{icon}</span>
         <div className="min-w-0">
           <p className="text-2xl font-semibold leading-none tracking-tight">{value}</p>
-          <p className="mt-1 truncate text-xs text-gray-500 dark:text-gray-400" title={hint || label}>{label}</p>
+          <p className="mt-1 text-xs leading-tight text-gray-500 dark:text-gray-400" title={hint || label}>{label}</p>
         </div>
       </CardContent>
     </Card>
