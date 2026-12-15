@@ -1452,6 +1452,7 @@ export const ar = {
     exitBulkMode: 'الخروج من وضع الدفعة',
     selectedOf: 'محدد',
     archive: 'أرشفة',
+    archiving: 'جارٍ الأرشفة...',
     clearSelection: 'مسح التحديد',
     loadingProjects: 'جاري تحميل المشاريع...',
     searchProjects: 'البحث في المشاريع...',

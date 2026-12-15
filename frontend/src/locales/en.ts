@@ -1248,6 +1248,7 @@ export const en = {
   exitBulkMode: 'Exit Bulk Mode',
   selectedOf: 'selected',
   archive: 'Archive',
+  archiving: 'Archiving...',
   clearSelection: 'Clear Selection',
   loadingProjects: 'Loading projects...',
   searchProjects: 'Search projects...',

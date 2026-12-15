@@ -76,6 +76,9 @@ export function Projects() {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [isDeletingProject, setIsDeletingProject] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const [isBulkArchiving, setIsBulkArchiving] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
   const [deleteConfirmationName, setDeleteConfirmationName] = useState('');
   const [projectName, setProjectName] = useState('');
@@ -425,7 +428,7 @@ export function Projects() {
   };
 
   const handleDeleteProject = async () => {
-    if (!projectToDelete) return;
+    if (!projectToDelete || isDeletingProject) return;
     if (!isOnline) {
       toast({
         title: t('offlineMode'),
@@ -445,6 +448,7 @@ export function Projects() {
       return;
     }
 
+    setIsDeletingProject(true);
     setIsRetrying(true);
     const result = await enhancedApiCall(
       () => projectsAPI.delete(projectToDelete.id),
@@ -457,6 +461,7 @@ export function Projects() {
       }
     );
     setIsRetrying(false);
+    setIsDeletingProject(false);
 
     if (result.data) {
       const updatedProjects = projects.filter(p => p.id !== projectToDelete.id);
@@ -574,7 +579,7 @@ export function Projects() {
     toLatinDigits(bulkConfirmationText.trim()) === toLatinDigits(bulkDeleteExpected);
 
   const handleBulkDelete = async () => {
-    if (selectedProjects.size === 0) return;
+    if (selectedProjects.size === 0 || isBulkDeleting) return;
 
     if (!isOnline) {
       toast({
@@ -594,6 +599,7 @@ export function Projects() {
       return;
     }
 
+    setIsBulkDeleting(true);
     setIsRetrying(true);
     const deleteMethods = Array.from(selectedProjects).map(id => () => projectsAPI.delete(id));
     const bulkResult = await enhancedBulkApiCall(deleteMethods, {
@@ -604,6 +610,7 @@ export function Projects() {
       },
     });
     setIsRetrying(false);
+    setIsBulkDeleting(false);
 
     if (bulkResult.successCount > 0) {
       const successfullyDeletedIds = bulkResult.results
@@ -632,17 +639,17 @@ export function Projects() {
       setBulkConfirmationText('');
       setPartialFailure(null);
     } else {
-      console.error('Error bulk deleting projects:', bulkResult.results[0].error);
+      console.error('Error bulk deleting projects:', bulkResult.results[0]?.error);
       toast({
         title: t('error'),
-        description: getApiErrorMessage(bulkResult.results[0].error, t('failedToBulkDelete')),
+        description: getApiErrorMessage(bulkResult.results[0]?.error, t('failedToBulkDelete')),
         variant: "destructive",
       });
     }
   };
 
   const handleBulkArchive = async () => {
-    if (selectedProjects.size === 0) return;
+    if (selectedProjects.size === 0 || isBulkArchiving) return;
 
     if (!isOnline) {
       toast({
@@ -653,6 +660,7 @@ export function Projects() {
       return;
     }
 
+    setIsBulkArchiving(true);
     setIsRetrying(true);
     const archiveMethods = Array.from(selectedProjects).map(id => () =>
       projectsAPI.update(id, { status: 'archived' })
@@ -665,6 +673,7 @@ export function Projects() {
       },
     });
     setIsRetrying(false);
+    setIsBulkArchiving(false);
 
     if (bulkResult.successCount > 0) {
       const successfullyArchivedIds = bulkResult.results
@@ -698,10 +707,10 @@ export function Projects() {
       setIsBulkArchiveDialogOpen(false);
       setPartialFailure(null);
     } else {
-      console.error('Error bulk archiving projects:', bulkResult.results[0].error);
+      console.error('Error bulk archiving projects:', bulkResult.results[0]?.error);
       toast({
         title: t('error'),
-        description: getApiErrorMessage(bulkResult.results[0].error, t('failedToBulkArchive')),
+        description: getApiErrorMessage(bulkResult.results[0]?.error, t('failedToBulkArchive')),
         variant: "destructive",
       });
     }
@@ -2233,7 +2242,7 @@ export function Projects() {
       </Dialog>
 
       {/* Bulk Delete Confirmation Dialog */}
-      <AlertDialog open={isBulkDeleteDialogOpen} onOpenChange={setIsBulkDeleteDialogOpen}>
+      <AlertDialog open={isBulkDeleteDialogOpen} onOpenChange={(open) => { if (open || !isBulkDeleting) setIsBulkDeleteDialogOpen(open); }}>
         <AlertDialogContent
           isRTL={isRTL}
           onKeyDown={(e) => handleSubmitOnEnter(e, handleBulkDelete, isBulkDeleteConfirmed())}
@@ -2284,26 +2293,33 @@ export function Projects() {
               </div>
             </div>
           </AlertDialogHeader>
+          {/* Plain Buttons, not AlertDialogAction: Radix closes the dialog on
+              Action click, which hid failures and in-flight state. The
+              handlers close the dialog themselves once the result is known. */}
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => {
-              setIsBulkDeleteDialogOpen(false);
-              setBulkConfirmationText('');
-            }}>
-              {t('cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleBulkDelete}
-              disabled={!isBulkDeleteConfirmed()}
-              className="bg-red-600 hover:bg-red-700 focus:ring-red-600"
+            <Button
+              variant="outline"
+              disabled={isBulkDeleting}
+              onClick={() => {
+                setIsBulkDeleteDialogOpen(false);
+                setBulkConfirmationText('');
+              }}
             >
-              {t('deleteCountProjects', { count: selectedProjects.size })}
-            </AlertDialogAction>
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleBulkDelete}
+              disabled={!isBulkDeleteConfirmed() || isBulkDeleting}
+            >
+              {isBulkDeleting ? t('deleting') : t('deleteCountProjects', { count: selectedProjects.size })}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
       {/* Bulk Archive Confirmation Dialog */}
-      <AlertDialog open={isBulkArchiveDialogOpen} onOpenChange={setIsBulkArchiveDialogOpen}>
+      <AlertDialog open={isBulkArchiveDialogOpen} onOpenChange={(open) => { if (open || !isBulkArchiving) setIsBulkArchiveDialogOpen(open); }}>
         <AlertDialogContent
           isRTL={isRTL}
           onKeyDown={(e) => handleSubmitOnEnter(e, handleBulkArchive, selectedProjects.size > 0)}
@@ -2339,21 +2355,22 @@ export function Projects() {
             </div>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setIsBulkArchiveDialogOpen(false)}>
+            <Button variant="outline" disabled={isBulkArchiving} onClick={() => setIsBulkArchiveDialogOpen(false)}>
               {t('cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
+            </Button>
+            <Button
               onClick={handleBulkArchive}
+              disabled={isBulkArchiving}
               className="bg-yellow-600 hover:bg-yellow-700 focus:ring-yellow-600"
             >
-              {t('archiveCountProjects', { count: selectedProjects.size })}
-            </AlertDialogAction>
+              {isBulkArchiving ? t('archiving') : t('archiveCountProjects', { count: selectedProjects.size })}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+      <AlertDialog open={isDeleteDialogOpen} onOpenChange={(open) => { if (open || !isDeletingProject) setIsDeleteDialogOpen(open); }}>
         <AlertDialogContent
           isRTL={isRTL}
           onKeyDown={(e) => handleSubmitOnEnter(e, handleDeleteProject, deleteConfirmationName === projectToDelete?.name)}
@@ -2409,20 +2426,24 @@ export function Projects() {
             </div>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => {
-              setIsDeleteDialogOpen(false);
-              setProjectToDelete(null);
-              setDeleteConfirmationName('');
-            }}>
-              {t('cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDeleteProject}
-              disabled={deleteConfirmationName !== projectToDelete?.name}
-              className="bg-red-600 hover:bg-red-700 focus:ring-red-600"
+            <Button
+              variant="outline"
+              disabled={isDeletingProject}
+              onClick={() => {
+                setIsDeleteDialogOpen(false);
+                setProjectToDelete(null);
+                setDeleteConfirmationName('');
+              }}
             >
-              {t('deleteProject')}
-            </AlertDialogAction>
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleDeleteProject}
+              disabled={deleteConfirmationName !== projectToDelete?.name || isDeletingProject}
+            >
+              {isDeletingProject ? t('deleting') : t('deleteProject')}
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

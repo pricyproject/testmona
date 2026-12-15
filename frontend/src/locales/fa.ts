@@ -1483,6 +1483,7 @@ export const fa = {
     exitBulkMode: 'خروج از حالت دسته‌ای',
     selectedOf: 'انتخاب شده',
     archive: 'بایگانی',
+    archiving: 'در حال بایگانی...',
     clearSelection: 'پاک کردن انتخاب',
     loadingProjects: 'در حال بارگذاری پروژه‌ها...',
     searchProjects: 'جستجوی پروژه‌ها...',
