@@ -122,6 +122,7 @@ export function Projects() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const [partialFailure, setPartialFailure] = useState<{ successCount: number; totalCount: number } | null>(null);
+  const [showSlowConnection, setShowSlowConnection] = useState(true);
 
   // Enhanced error handling hooks
   const { isOnline, wasOffline, isSlowConnection } = useNetworkStatus();
@@ -1390,14 +1391,23 @@ export function Projects() {
       )}
 
       {/* Slow Connection Warning */}
-      {isOnline && isSlowConnection && (
+      {isOnline && isSlowConnection && showSlowConnection && (
         <Card className="border-blue-200 bg-blue-50 dark:border-blue-800 dark:bg-blue-900/20">
           <CardContent className="pt-4 pb-4">
             <div className="flex items-center space-x-2 rtl:space-x-reverse">
               <Clock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-              <p className="text-sm text-blue-700 dark:text-blue-300">
+              <p className="flex-1 text-sm text-blue-700 dark:text-blue-300">
                 {t('slowConnection')}
               </p>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0 text-blue-700 hover:bg-blue-100 dark:text-blue-300 dark:hover:bg-blue-900/30"
+                onClick={() => setShowSlowConnection(false)}
+                aria-label={t('dismiss')}
+              >
+                <X className="h-4 w-4" />
+              </Button>
             </div>
           </CardContent>
         </Card>
@@ -1569,7 +1579,7 @@ export function Projects() {
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 className="text-2xl font-bold tracking-tight text-foreground">{t('projectPortfolio')}</h2>
-            <p className="text-sm text-muted-foreground">{t('projectPortfolioDesc', { count: projects.length })}</p>
+            <p className="text-sm text-muted-foreground">{t('projectPortfolioDesc', { count: filteredProjects.length })}</p>
           </div>
           {selectedProject && !isBulkMode && (
             <Badge variant="outline" className="w-fit border-primary/30 bg-primary/10 px-3 py-1 text-primary">
@@ -1607,7 +1617,7 @@ export function Projects() {
               <div className="flex items-center gap-2">
                 <Filter className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <Select value={statusFilter} onValueChange={setStatusFilter}>
-                  <SelectTrigger className="w-[150px]" aria-label={t('filterByStatus')}>
+                  <SelectTrigger className="w-[180px] max-w-full" aria-label={t('filterByStatus')}>
                     <SelectValue placeholder={t('filterByStatus')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1620,7 +1630,7 @@ export function Projects() {
               <div className="flex items-center gap-2">
                 <ArrowUpDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <Select value={sortBy} onValueChange={setSortBy}>
-                  <SelectTrigger className="w-[170px]" aria-label={t('sortByLabel')}>
+                  <SelectTrigger className="w-[200px] max-w-full" aria-label={t('sortByLabel')}>
                     <SelectValue placeholder={t('sortByLabel')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1674,11 +1684,7 @@ export function Projects() {
             return (
             <Card
               key={project.id}
-              role="button"
-              tabIndex={0}
-              aria-label={t('openProjectAria', { name: project.name })}
-              aria-pressed={selectedProject?.id === project.id}
-              className={`group relative cursor-pointer overflow-hidden rounded-[1.75rem] shadow-xs transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl hover:shadow-muted/70 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
+              className={`group relative cursor-pointer overflow-hidden rounded-[1.75rem] shadow-xs transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl hover:shadow-muted/70 ${
                 isInactiveProject ? 'border-dashed border-muted-foreground/40 bg-muted/30 hover:border-muted-foreground/60' : 'border-border bg-card hover:border-primary/30'
               } ${
                 selectedProject?.id === project.id ? 'ring-2 ring-primary shadow-xl shadow-muted' : ''
@@ -1686,16 +1692,6 @@ export function Projects() {
                 selectedProjects.has(project.id) ? 'ring-2 ring-primary/70 shadow-xl shadow-muted' : ''
               }`}
               onClick={() => {
-                if (isBulkMode) {
-                  toggleProjectSelection(project.id);
-                } else {
-                  handleSelectProject(project);
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter' && e.key !== ' ') return;
-                if (e.target !== e.currentTarget) return;
-                e.preventDefault();
                 if (isBulkMode) {
                   toggleProjectSelection(project.id);
                 } else {
@@ -1721,12 +1717,29 @@ export function Projects() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <CardTitle className="truncate text-base font-bold tracking-tight text-foreground">{project.name}</CardTitle>
+                      <CardTitle className="truncate text-base font-bold tracking-tight text-foreground">
+                        <button
+                          type="button"
+                          title={project.name}
+                          aria-label={t('openProjectAria', { name: project.name })}
+                          className="max-w-full truncate text-start focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary rounded-sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isBulkMode) {
+                              toggleProjectSelection(project.id);
+                            } else {
+                              handleSelectProject(project);
+                            }
+                          }}
+                        >
+                          {project.name}
+                        </button>
+                      </CardTitle>
                       {selectedProject?.id === project.id && !isBulkMode && (
                         <ChevronRight className={`h-4 w-4 shrink-0 text-primary ${isRTL ? 'rotate-180' : ''}`} />
                       )}
                     </div>
-                    <p className="mt-0.5 line-clamp-1 text-xs leading-5 text-muted-foreground">
+                    <p className="mt-0.5 line-clamp-1 text-xs leading-5 text-muted-foreground" title={project.description || undefined}>
                       {project.description || t('noDescription')}
                     </p>
                   </div>
@@ -1738,7 +1751,7 @@ export function Projects() {
                   {(project.owner_name || project.owner_id) && (
                     <Badge variant="outline" className="flex items-center gap-1 border-border bg-muted px-2 py-0 text-[11px] text-muted-foreground">
                       <UserIcon className="h-3 w-3 shrink-0" />
-                      <span className="max-w-[120px] truncate">{project.owner_name || t('ownerIdLabel', { id: project.owner_id })}</span>
+                      <span className="max-w-[120px] truncate" title={project.owner_name || undefined}>{project.owner_name || t('ownerIdLabel', { id: project.owner_id })}</span>
                     </Badge>
                   )}
                 </div>
@@ -1750,7 +1763,7 @@ export function Projects() {
                     type="button"
                     onClick={(e) => { e.stopPropagation(); handleViewTestSuites(project); }}
                     title={t('suites')}
-                    className="flex flex-col items-center gap-0.5 rounded-lg bg-muted/70 py-2 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    className="flex flex-col items-center gap-0.5 rounded-lg bg-muted/70 py-2 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
                   >
                     <TestTube className={`h-3.5 w-3.5 ${isInactiveProject ? 'text-muted-foreground' : 'text-primary'}`} />
                     <span className="text-lg font-bold leading-none text-foreground">{n(project.test_suites_count ?? 0)}</span>
@@ -1795,6 +1808,7 @@ export function Projects() {
                         setIsStatusDialogOpen(true);
                       }}
                       title={t('changeProjectStatus')}
+                      aria-label={t('changeProjectStatus')}
                       className="h-8 w-8 rounded-lg p-0"
                     >
                       <Settings className="h-3.5 w-3.5" />
@@ -1809,6 +1823,7 @@ export function Projects() {
                         handleOpenEditDialog(project);
                       }}
                       title={t('editProject')}
+                      aria-label={t('editProject')}
                       className="h-8 w-8 rounded-lg p-0"
                     >
                       <Edit className="h-3.5 w-3.5" />
@@ -1823,6 +1838,7 @@ export function Projects() {
                         navigate(`/projects/${project.id}/members`);
                       }}
                       title={t('manageMembers')}
+                      aria-label={t('manageMembers')}
                       className="h-8 w-8 rounded-lg p-0"
                     >
                       <Users className="h-3.5 w-3.5" />
@@ -1839,6 +1855,7 @@ export function Projects() {
                         setIsCloneDialogOpen(true);
                       }}
                       title={t('cloneProject')}
+                      aria-label={t('cloneProject')}
                       className="h-8 w-8 rounded-lg p-0"
                     >
                       <Copy className="h-3.5 w-3.5" />
@@ -1854,6 +1871,7 @@ export function Projects() {
                       }}
                       className="h-8 w-8 rounded-lg p-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
                       title={t('deleteProject')}
+                      aria-label={t('deleteProject')}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -2116,6 +2134,7 @@ export function Projects() {
                               setIsStatusDialogOpen(true);
                             }}
                             title={t('changeProjectStatus')}
+                            aria-label={t('changeProjectStatus')}
                             className="h-8 w-8 rounded-lg p-0"
                           >
                             <Settings className="h-3.5 w-3.5" />
@@ -2127,6 +2146,7 @@ export function Projects() {
                             size="sm"
                             onClick={() => handleOpenEditDialog(project)}
                             title={t('editProject')}
+                            aria-label={t('editProject')}
                             className="h-8 w-8 rounded-lg p-0"
                           >
                             <Edit className="h-3.5 w-3.5" />
@@ -2140,6 +2160,7 @@ export function Projects() {
                               navigate(`/projects/${project.id}/members`);
                             }}
                             title={t('manageMembers')}
+                            aria-label={t('manageMembers')}
                             className="h-8 w-8 rounded-lg p-0"
                           >
                             <Users className="h-3.5 w-3.5" />
@@ -2155,6 +2176,7 @@ export function Projects() {
                               setIsCloneDialogOpen(true);
                             }}
                             title={t('cloneProject')}
+                            aria-label={t('cloneProject')}
                             className="h-8 w-8 rounded-lg p-0"
                           >
                             <Copy className="h-3.5 w-3.5" />
@@ -2167,6 +2189,7 @@ export function Projects() {
                             onClick={() => handleOpenDeleteDialog(project)}
                             className="h-8 w-8 rounded-lg p-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
                             title={t('deleteProject')}
+                            aria-label={t('deleteProject')}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -2236,12 +2259,10 @@ export function Projects() {
                   id="name"
                   value={projectName}
                   onChange={(e) => setProjectName(e.target.value)}
-                  className={projectName.trim() === '' ? 'border-red-300 focus:border-red-500' : ''}
                   placeholder={t('enterProjectName')}
                   maxLength={100}
                 />
-                <div className="flex justify-between text-xs text-muted-foreground">
-                  <span>{t('enterProjectName')}</span>
+                <div className="flex justify-end text-xs text-muted-foreground">
                   <span>{n(projectName.length, { useGrouping: false })}/{n(100, { useGrouping: false })}</span>
                 </div>
               </div>
@@ -2259,8 +2280,7 @@ export function Projects() {
                   rows={3}
                   maxLength={1000}
                 />
-                <div className="flex justify-between text-xs text-muted-foreground">
-                  <span>{t('enterProjectDescription')}</span>
+                <div className="flex justify-end text-xs text-muted-foreground">
                   <span>{n(projectDescription.length, { useGrouping: false })}/{n(1000, { useGrouping: false })}</span>
                 </div>
               </div>
