@@ -78,7 +78,10 @@ def register_project_routes(app):
             models.Project.owner_id == project.owner_id
         ).first()
         if existing_project:
-            raise HTTPException(status_code=409, detail="A project with this name already exists")
+            detail = "A project with this name already exists"
+            if existing_project.status == models.Status.ARCHIVED:
+                detail += ", including an archived project. Restore it or choose a different name"
+            raise HTTPException(status_code=409, detail=detail)
 
         try:
             db_project = crud.create_project(db=db, project=project)
@@ -89,7 +92,10 @@ def register_project_routes(app):
             db, current_user, AuditAction.CREATE.value, db_project.id,
             f"Project '{db_project.name}' created"
         )
-        return db_project
+        # Re-fetch so the response carries the same suite/case/run counts the
+        # list endpoint attaches; a bare create payload has none (the UI
+        # rendered those as a misleading 0 for cloned projects).
+        return crud.get_project(db, project_id=db_project.id) or db_project
 
     @app.get("/projects")
     def read_projects(
@@ -103,6 +109,12 @@ def register_project_routes(app):
     ):
         try:
             accessible = rbac.get_accessible_projects(current_user, db)
+            # Deterministic order before slicing: offset pagination over an
+            # unordered in-memory list duplicates/skips rows between pages.
+            accessible = sorted(
+                accessible,
+                key=lambda p: (p.created_at is None, p.created_at, p.id),
+            )
             if status is not None:
                 accessible = [project for project in accessible if project.status == status]
             elif not include_archived:
@@ -195,12 +207,14 @@ def register_project_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
+        check_password_change_required(current_user)
+
         # Renaming, archiving (status) and ownership transfer are project
         # management — same bar as delete/features, not plain write. Owners
         # keep access through the ownership bypass in has_permission.
         if not rbac.has_permission(current_user, "manage_projects", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-        
+
         if getattr(project, "owner_id", None) is not None:
             _validate_project_owner(db, project.owner_id)
         try:
@@ -214,7 +228,7 @@ def register_project_routes(app):
             db, current_user, AuditAction.UPDATE.value, db_project.id,
             f"Project '{db_project.name}' updated"
         )
-        return db_project
+        return crud.get_project(db, project_id=db_project.id) or db_project
 
     @app.get("/projects/{project_id}/features")
     def read_project_features(
@@ -279,6 +293,8 @@ def register_project_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
+        check_password_change_required(current_user)
+
         if not rbac.has_permission(current_user, "manage_projects", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -489,7 +505,7 @@ def register_project_routes(app):
             db, current_user, AuditAction.CREATE.value, new_project.id,
             f"Project '{new_project.name}' cloned from '{source.name}'"
         )
-        return new_project
+        return crud.get_project(db, project_id=new_project.id) or new_project
 
     # Project Assignment Endpoints
     @app.post("/project-assignments", response_model=schemas.ProjectAssignment)

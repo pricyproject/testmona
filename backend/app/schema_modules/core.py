@@ -153,6 +153,11 @@ class Project(ProjectBase):
     features: Optional[Dict[str, bool]] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
+    # Attached by crud.get_project / the list route; absent (null) on raw
+    # create/update payloads that were not re-fetched through those paths.
+    test_suites_count: Optional[int] = None
+    test_cases_count: Optional[int] = None
+    test_runs_count: Optional[int] = None
 
     class Config:
         from_attributes = True
