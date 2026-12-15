@@ -102,6 +102,7 @@ export function TestCaseDetail() {
   const [linkedRequirementsLoading, setLinkedRequirementsLoading] = useState(false);
   const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
   const [customFieldsLoading, setCustomFieldsLoading] = useState(false);
+  const [customFieldsError, setCustomFieldsError] = useState(false);
   const [isValidatingProject, setIsValidatingProject] = useState(false);
   // Set when the URL number resolves to a case that lives in another project
   // (a stale bookmark, or a link that carried a global id across projects).
@@ -161,6 +162,7 @@ export function TestCaseDetail() {
     setTestRunHistory([]);
     setLinkedRequirements([]);
     setCustomFields([]);
+    setCustomFieldsError(false);
   };
 
   useEffect(() => {
@@ -211,7 +213,10 @@ export function TestCaseDetail() {
               if (isMounted) setCustomFields(Array.isArray(fields) ? fields : []);
             })
             .catch((customFieldError) => {
-              if (isMounted) console.error('Failed to fetch custom field definitions:', customFieldError);
+              if (isMounted) {
+                console.error('Failed to fetch custom field definitions:', customFieldError);
+                setCustomFieldsError(true);
+              }
             })
             .finally(() => {
               if (isMounted) setCustomFieldsLoading(false);
@@ -420,7 +425,7 @@ export function TestCaseDetail() {
     return rows.filter((row) => row.value.trim() || row.field?.is_required || !row.field);
   }, [customFields, testCase]);
 
-  const hasCustomFieldRows = customFieldsLoading || customFieldRows.length > 0;
+  const hasCustomFieldRows = customFieldsLoading || customFieldsError || customFieldRows.length > 0;
 
   const handleExecute = () => {
     if (casePath) navigate(`${casePath}/execute`);
@@ -954,6 +959,27 @@ export function TestCaseDetail() {
                 <CardContent>
                   {customFieldsLoading ? (
                     <p className="text-sm text-slate-500">{t('loadingCustomFields')}</p>
+                  ) : customFieldsError ? (
+                    <div className="space-y-3">
+                      <p className="text-sm text-destructive" role="alert">{t('failedToLoadCustomFields')}</p>
+                      {customFieldRows.length > 0 && (
+                        <div className="space-y-3">
+                          {customFieldRows.map((row) => (
+                            <CustomFieldValueRow
+                              key={`${row.fieldDefinitionId}-${row.valueId || 'definition'}`}
+                              row={row}
+                              notSetLabel={t('notSet')}
+                              trueLabel={t('true')}
+                              falseLabel={t('false')}
+                              requiredLabel={t('requiredBadge')}
+                              invalidLabel={t('customFieldInvalidValue')}
+                              formatDateValue={formatDateTime}
+                              fallbackNameLabel={t('customFieldFallbackName', { id: row.fieldDefinitionId })}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <div className="space-y-3">
                       {customFieldRows.map((row) => (
@@ -964,6 +990,9 @@ export function TestCaseDetail() {
                           trueLabel={t('true')}
                           falseLabel={t('false')}
                           requiredLabel={t('requiredBadge')}
+                          invalidLabel={t('customFieldInvalidValue')}
+                          formatDateValue={formatDateTime}
+                          fallbackNameLabel={t('customFieldFallbackName', { id: row.fieldDefinitionId })}
                         />
                       ))}
                     </div>
@@ -1138,15 +1167,21 @@ function CustomFieldValueRow({
   trueLabel,
   falseLabel,
   requiredLabel,
+  invalidLabel,
+  formatDateValue,
+  fallbackNameLabel,
 }: {
   row: CustomFieldDisplayRow;
   notSetLabel: string;
   trueLabel: string;
   falseLabel: string;
   requiredLabel: string;
+  invalidLabel?: string;
+  formatDateValue?: (value: string) => string;
+  fallbackNameLabel?: string;
 }) {
   const fieldType = row.field?.field_type;
-  const displayName = row.field?.name || `Field #${row.fieldDefinitionId}`;
+  const displayName = row.field?.name || fallbackNameLabel || `Field #${row.fieldDefinitionId}`;
   const hasValue = row.value.trim().length > 0;
 
   return (
@@ -1163,7 +1198,7 @@ function CustomFieldValueRow({
           {row.field?.is_required && <Badge className="rounded-full bg-amber-100 text-[10px] text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">{requiredLabel}</Badge>}
         </div>
       </div>
-      <CustomFieldValueDisplay field={row.field} value={row.value} notSetLabel={notSetLabel} trueLabel={trueLabel} falseLabel={falseLabel} hasValue={hasValue} />
+      <CustomFieldValueDisplay field={row.field} value={row.value} notSetLabel={notSetLabel} trueLabel={trueLabel} falseLabel={falseLabel} hasValue={hasValue} invalidLabel={invalidLabel} formatDateValue={formatDateValue} />
     </div>
   );
 }
@@ -1175,6 +1210,8 @@ function CustomFieldValueDisplay({
   trueLabel,
   falseLabel,
   hasValue,
+  invalidLabel,
+  formatDateValue,
 }: {
   field: CustomFieldDefinition | null;
   value: string;
@@ -1182,28 +1219,54 @@ function CustomFieldValueDisplay({
   trueLabel: string;
   falseLabel: string;
   hasValue: boolean;
+  invalidLabel?: string;
+  formatDateValue?: (value: string) => string;
 }) {
   if (!hasValue) {
     return <p className="text-sm text-slate-500">{notSetLabel}</p>;
   }
 
   if (field?.field_type === 'boolean') {
-    const isTrue = value.toLowerCase() === 'true';
-    return <Badge className={isTrue ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}>{isTrue ? trueLabel : falseLabel}</Badge>;
+    const normalized = value.trim().toLowerCase();
+    if (['true', '1', 'yes', 'on'].includes(normalized)) {
+      return <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300">{trueLabel}</Badge>;
+    }
+    if (['false', '0', 'no', 'off'].includes(normalized)) {
+      return <Badge className="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">{falseLabel}</Badge>;
+    }
+    return <p className="wrap-break-word text-sm text-destructive">{value}{invalidLabel ? <span className="ms-2 text-xs">({invalidLabel})</span> : null}</p>;
   }
 
   if (field?.field_type === 'multiselect') {
-    const selectedValues = value.split(',').map((item) => item.trim()).filter(Boolean);
+    const selectedValues = Array.from(new Set(value.split(',').map((item) => item.trim()).filter(Boolean)));
+    const knownOptions = parseCustomFieldOptions(field.options);
     return (
       <div className="flex flex-wrap gap-2">
-        {selectedValues.map((item) => <Badge key={item} variant="secondary">{item}</Badge>)}
+        {selectedValues.map((item) => (
+          <Badge key={item} variant="secondary" className={knownOptions.length > 0 && !knownOptions.includes(item) ? 'border-destructive text-destructive' : undefined}>
+            {item}
+          </Badge>
+        ))}
       </div>
     );
   }
 
   if (field?.field_type === 'select') {
-    const knownOption = parseCustomFieldOptions(field.options).find((option) => option === value) || value;
-    return <Badge variant="secondary">{knownOption}</Badge>;
+    const knownOptions = parseCustomFieldOptions(field.options);
+    const isKnown = knownOptions.length === 0 || knownOptions.includes(value);
+    return (
+      <span className="inline-flex items-center gap-2">
+        <Badge variant="secondary" className={isKnown ? undefined : 'border-destructive text-destructive'}>{value}</Badge>
+        {!isKnown && invalidLabel && <span className="text-xs text-destructive">({invalidLabel})</span>}
+      </span>
+    );
+  }
+
+  if (field?.field_type === 'date' && formatDateValue) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return <p className="text-sm leading-6 text-slate-700 dark:text-slate-300">{formatDateValue(value)}</p>;
+    }
   }
 
   return <p className="whitespace-pre-wrap wrap-break-word text-sm leading-6 text-slate-700 dark:text-slate-300">{value}</p>;

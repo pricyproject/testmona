@@ -100,6 +100,7 @@ import { normalizeRole, USER_ROLES } from '@/utils/roles';
 import type { ContentEditorProps } from '@/components/ui/content-editor';
 import { ReferenceField } from '@/components/ui/reference-field';
 import { customFieldsAPI, parseCustomFieldOptions } from '@/lib/api';
+import { getCustomFieldValidationError as validateCustomFieldValueShared, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
 import { CustomFieldDefinition, Requirement, SharedStep, TestCase } from '@/types';
 import { Section } from '@/types/testCases';
@@ -112,6 +113,7 @@ import { BulkEditTestCasesDialog } from '@/components/BulkEditTestCasesDialog';
 
 const CUSTOM_FIELD_FILTER_ALL = 'all';
 const CUSTOM_FIELD_FILTER_ANY_VALUE = '__any__';
+const CUSTOM_FIELD_FILTER_NO_VALUE = '__none__';
 const SUITE_SELECTION_PREFIX = 'suite:';
 const UNSECTIONED_SELECTION_SUFFIX = ':unsectioned';
 
@@ -938,6 +940,9 @@ export function TestCases() {
   }, [customFieldById, customFieldFilterId]);
 
   useEffect(() => {
+    // Don't wipe a saved filter while definitions are still loading (the
+    // list is empty then, so every id looks stale).
+    if (customFieldsQuery.isLoading) return;
     if (
       customFieldFilterId !== CUSTOM_FIELD_FILTER_ALL &&
       !customFields.some((field) => String(field.id) === customFieldFilterId)
@@ -945,7 +950,7 @@ export function TestCases() {
       setCustomFieldFilterId(CUSTOM_FIELD_FILTER_ALL);
       setCustomFieldFilterValue(CUSTOM_FIELD_FILTER_ANY_VALUE);
     }
-  }, [customFieldFilterId, customFields]);
+  }, [customFieldFilterId, customFields, customFieldsQuery.isLoading]);
 
   const getTestCaseCustomFieldValue = (testCase: TestCase, fieldId: number): unknown => {
     return (testCase.custom_field_values || []).find(
@@ -987,15 +992,17 @@ export function TestCases() {
     const normalizedValue = normalizeSearchValue(rawValue);
     const normalizedFilterValue = normalizeSearchValue(customFieldFilterValue);
 
+    if (customFieldFilterValue === CUSTOM_FIELD_FILTER_ANY_VALUE) {
+      return true;
+    }
+    if (customFieldFilterValue === CUSTOM_FIELD_FILTER_NO_VALUE) {
+      return !normalizedValue;
+    }
+    if (!normalizedFilterValue) {
+      return true;
+    }
     if (!normalizedValue) {
       return false;
-    }
-
-    if (
-      !normalizedFilterValue ||
-      customFieldFilterValue === CUSTOM_FIELD_FILTER_ANY_VALUE
-    ) {
-      return true;
     }
 
     if (selectedCustomFieldFilter.field_type === 'boolean') {
@@ -1010,7 +1017,11 @@ export function TestCases() {
       return Number(normalizedValue) === Number(normalizedFilterValue);
     }
 
-    if (selectedCustomFieldFilter.field_type === 'select' || selectedCustomFieldFilter.field_type === 'date') {
+    if (selectedCustomFieldFilter.field_type === 'date') {
+      return normalizedValue.slice(0, 10) === normalizedFilterValue.slice(0, 10);
+    }
+
+    if (selectedCustomFieldFilter.field_type === 'select') {
       return normalizedValue === normalizedFilterValue;
     }
 
@@ -1166,24 +1177,8 @@ export function TestCases() {
     }
   };
 
-  const validateCustomField = (field: CustomFieldDefinition, value: string): string => {
-    if (field.is_required && !value.trim()) {
-      return t('fieldRequired', { field: field.name });
-    }
-
-    if (field.field_type === 'number' && value && !Number.isFinite(Number(value))) {
-      return t('fieldMustBeNumber', { field: field.name });
-    }
-
-    if (field.field_type === 'select' && value && field.options) {
-      const options = parseCustomFieldOptions(field.options);
-      if (options.length > 0 && !options.includes(value)) {
-        return t('fieldMustBeOneOf', { field: field.name, options: options.join(', ') });
-      }
-    }
-
-    return '';
-  };
+  const validateCustomField = (field: CustomFieldDefinition, value: string): string =>
+    validateCustomFieldValueShared(field, value, t);
 
   const validateAllFields = (): boolean => {
     const errors: Record<string, string> = {};
@@ -1647,19 +1642,22 @@ export function TestCases() {
       const createdTestCase = await testCasesAPI.create(newTestCase);
       const customFieldValueRequests = customFields.flatMap((field) => {
         const value = customFieldValues[field.id] ?? field.default_value;
-        return value?.trim() ? [customFieldsAPI.createValue({
+        return value?.trim() ? [{ field, promise: customFieldsAPI.createValue({
           field_definition_id: field.id,
           test_case_id: createdTestCase.id,
           value,
-        })] : [];
+        }) }] : [];
       });
 
-      const customFieldResults = await Promise.allSettled(customFieldValueRequests);
-      if (customFieldResults.some((result) => result.status === 'rejected')) {
+      const customFieldResults = await Promise.allSettled(customFieldValueRequests.map((request) => request.promise));
+      const failedCustomFieldNames = customFieldResults.flatMap((result, index) =>
+        result.status === 'rejected' ? [customFieldValueRequests[index]?.field.name || String(customFieldValueRequests[index]?.field.id ?? '')] : [],
+      );
+      if (failedCustomFieldNames.length > 0) {
         console.error('Failed to save some custom field values:', customFieldResults);
         toast({
-          title: t('partialSuccess'),
-          description: t('failedToSaveCustomField'),
+          title: t('failedToSaveCustomField'),
+          description: t('customFieldsPartialFailure', { fields: failedCustomFieldNames.join(', ') }),
           variant: 'destructive',
         });
       }
@@ -1693,10 +1691,12 @@ export function TestCases() {
       resetTestCaseForm();
       setIsDialogOpen(false);
 
-      toast({
-        title: t('success'),
-        description: t('testCaseCreatedSuccessfully', {section: getSelectedScopeName()}),
-      });
+      if (failedCustomFieldNames.length === 0) {
+        toast({
+          title: t('success'),
+          description: t('testCaseCreatedSuccessfully', {section: getSelectedScopeName()}),
+        });
+      }
 
       // Refresh the test cases list and sections
       await Promise.all([loadTestCases(), loadSections()]);
@@ -1822,7 +1822,7 @@ export function TestCases() {
         )),
       ].map(csvEscape));
 
-      const csvContent = [csvHeaders.join(','), ...csvRows.map(row => row.join(','))].join('\n');
+      const csvContent = [csvHeaders.map(csvEscape).join(','), ...csvRows.map(row => row.join(','))].join('\n');
 
       // Create a blob and download the file
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -2939,12 +2939,17 @@ export function TestCases() {
                           const options = field.field_type === 'boolean'
                             ? [{ value: 'true', label: t('yes') }, { value: 'false', label: t('no') }]
                             : parseCustomFieldOptions(field.options).map((option) => ({ value: option, label: option }));
-                          const selectedOptions = value.split(',').map((option) => option.trim()).filter(Boolean);
+                          const selectedOptions = parseMultiSelectValues(value);
                           return (
                             <div key={field.id} className="space-y-1.5">
                               <Label id={`${id}-label`} htmlFor={id} className="text-xs font-medium text-muted-foreground">
                                 {field.name}
-                                {field.is_required && <span className="ms-1 text-red-500">*</span>}
+                                {field.is_required && (
+                                  <>
+                                    <span className="ms-1 text-red-500" aria-hidden="true">*</span>
+                                    <span className="sr-only"> ({t('required')})</span>
+                                  </>
+                                )}
                               </Label>
                               {field.field_type === 'multiselect' ? (
                                 <div role="group" aria-labelledby={`${id}-label`} className="flex flex-wrap gap-3">
@@ -2953,22 +2958,23 @@ export function TestCases() {
                                       <Checkbox
                                         ref={index === 0 ? (element) => { customFieldRefs.current[field.id] = element; } : undefined}
                                         checked={selectedOptions.includes(option.value)}
-                                        onCheckedChange={(checked) => handleCustomFieldChange(field.id, (
+                                        onCheckedChange={(checked) => handleCustomFieldChange(field.id, formatMultiSelectValues(
                                           checked === true
                                             ? [...selectedOptions, option.value]
                                             : selectedOptions.filter((selected) => selected !== option.value)
-                                        ).join(','))}
+                                        ))}
                                       />
                                       {option.label}
                                     </label>
                                   ))}
                                 </div>
                               ) : ['boolean', 'select'].includes(field.field_type) ? (
-                                <Select value={value} dir={isRTL ? 'rtl' : 'ltr'} onValueChange={(next) => handleCustomFieldChange(field.id, next)}>
-                                  <SelectTrigger id={id} ref={(element) => { customFieldRefs.current[field.id] = element; }} aria-invalid={Boolean(error)}>
+                                <Select value={value} dir={isRTL ? 'rtl' : 'ltr'} onValueChange={(next) => handleCustomFieldChange(field.id, next === '__none__' ? '' : next)}>
+                                  <SelectTrigger id={id} ref={(element) => { customFieldRefs.current[field.id] = element; }} aria-required={field.is_required || undefined} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined}>
                                     <SelectValue placeholder={field.description || field.name} />
                                   </SelectTrigger>
                                   <SelectContent>
+                                    <SelectItem value="__none__">{t('clearValue')}</SelectItem>
                                     {options.map((option) => (
                                       <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
                                     ))}
@@ -2980,13 +2986,15 @@ export function TestCases() {
                                   ref={(element) => { customFieldRefs.current[field.id] = element; }}
                                   type={field.field_type}
                                   step={field.field_type === 'number' && !field.validation_rules?.integer_only ? 'any' : undefined}
-                                  value={value}
+                                  value={field.field_type === 'date' ? value.slice(0, 10) : value}
                                   onChange={(event) => handleCustomFieldChange(field.id, event.target.value)}
                                   placeholder={field.description}
+                                  aria-required={field.is_required || undefined}
                                   aria-invalid={Boolean(error)}
+                                  aria-describedby={error ? `${id}-error` : undefined}
                                 />
                               )}
-                              {error && <p className="text-sm text-destructive">{error}</p>}
+                              {error && <p id={`${id}-error`} role="alert" className="text-sm text-destructive">{error}</p>}
                             </div>
                           );
                         })}
@@ -3515,7 +3523,7 @@ export function TestCases() {
                       setCustomFieldFilterValue(CUSTOM_FIELD_FILTER_ANY_VALUE);
                     }}
                   >
-                    <SelectTrigger className="w-48">
+                    <SelectTrigger className="w-48" aria-label={t('customFieldFilter')}>
                       <SelectValue placeholder={t('customFieldFilter')} />
                     </SelectTrigger>
                     <SelectContent>
@@ -3529,11 +3537,12 @@ export function TestCases() {
                   </Select>
                   {selectedCustomFieldFilter && selectedCustomFieldFilter.field_type === 'boolean' && (
                     <Select value={customFieldFilterValue} onValueChange={setCustomFieldFilterValue}>
-                      <SelectTrigger className="w-36">
+                      <SelectTrigger className="w-36" aria-label={t('customFieldValue')}>
                         <SelectValue placeholder={t('customFieldValue')} />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value={CUSTOM_FIELD_FILTER_ANY_VALUE}>{t('anyCustomFieldValue')}</SelectItem>
+                        <SelectItem value={CUSTOM_FIELD_FILTER_NO_VALUE}>{t('customFieldNoValue')}</SelectItem>
                         <SelectItem value="true">{t('yes')}</SelectItem>
                         <SelectItem value="false">{t('no')}</SelectItem>
                       </SelectContent>
@@ -3541,11 +3550,12 @@ export function TestCases() {
                   )}
                   {selectedCustomFieldFilter && ['select', 'multiselect'].includes(selectedCustomFieldFilter.field_type) && (
                     <Select value={customFieldFilterValue} onValueChange={setCustomFieldFilterValue}>
-                      <SelectTrigger className="w-44">
+                      <SelectTrigger className="w-44" aria-label={t('customFieldValue')}>
                         <SelectValue placeholder={t('customFieldValue')} />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value={CUSTOM_FIELD_FILTER_ANY_VALUE}>{t('anyCustomFieldValue')}</SelectItem>
+                        <SelectItem value={CUSTOM_FIELD_FILTER_NO_VALUE}>{t('customFieldNoValue')}</SelectItem>
                         {parseCustomFieldOptions(selectedCustomFieldFilter?.options).map((option) => (
                           <SelectItem key={option} value={option}>
                             {option}
@@ -3557,6 +3567,7 @@ export function TestCases() {
                   {selectedCustomFieldFilter && !['boolean', 'select', 'multiselect'].includes(selectedCustomFieldFilter.field_type) && (
                     <Input
                       type={selectedCustomFieldFilter.field_type === 'number' ? 'number' : selectedCustomFieldFilter.field_type === 'date' ? 'date' : 'text'}
+                      aria-label={t('customFieldValue')}
                       placeholder={t('enterCustomFieldValue')}
                       value={customFieldFilterValue === CUSTOM_FIELD_FILTER_ANY_VALUE ? '' : customFieldFilterValue}
                       onChange={(event) => setCustomFieldFilterValue(event.target.value)}

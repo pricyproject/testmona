@@ -11,6 +11,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { CustomFieldDefinition } from '@/types';
 import { ImportDuplicateMode, ImportMappedTestCaseRow, ImportProgressPhase, ImportTestCasesResult, parseCustomFieldOptions } from '@/lib/api';
+import { getCustomFieldValidationError as validateCustomFieldValueShared, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 
 interface ImportPreviewProps {
   file: File;
@@ -175,7 +176,7 @@ const flattenSections = (sections: ImportPreviewProps['sections'] = []) => {
   return flattened;
 };
 
-const parseCSVText = (text: string): CsvParseResult => {
+const parseCSVText = (text: string, t: (key: any, params?: Record<string, string | number>) => string): CsvParseResult => {
   const source = text.replace(/^\uFEFF/, '');
   const records: string[][] = [];
   const errors: string[] = [];
@@ -221,7 +222,7 @@ const parseCSVText = (text: string): CsvParseResult => {
   }
 
   if (inQuotes) {
-    errors.push('CSV has an unclosed quoted value.');
+    errors.push(t('importCsvUnclosedQuote'));
   }
 
   row.push(field.trim());
@@ -230,7 +231,7 @@ const parseCSVText = (text: string): CsvParseResult => {
   }
 
   if (records.length === 0) {
-    return { headers: [], rows: [], errors: ['CSV file is empty.'], warnings };
+    return { headers: [], rows: [], errors: [t('importCsvEmptyFile')], warnings };
   }
 
   const seenHeaders = new Map<string, number>();
@@ -239,7 +240,7 @@ const parseCSVText = (text: string): CsvParseResult => {
     const count = seenHeaders.get(fallback) || 0;
     seenHeaders.set(fallback, count + 1);
     if (count > 0) {
-      warnings.push(`Duplicate column "${fallback}" was renamed to "${fallback} (${count + 1})".`);
+      warnings.push(t('importCsvDuplicateColumnRenamed', { column: fallback, renamed: `${fallback} (${count + 1})` }));
       return `${fallback} (${count + 1})`;
     }
     return fallback;
@@ -254,7 +255,7 @@ const parseCSVText = (text: string): CsvParseResult => {
   });
 
   if (records.length - 1 > MAX_PREVIEW_ROWS) {
-    warnings.push(`Only the first ${MAX_PREVIEW_ROWS} data rows are loaded for import. Split the file before importing more rows.`);
+    warnings.push(t('importCsvRowLimit', { count: MAX_PREVIEW_ROWS }));
   }
 
   return { headers, rows, errors, warnings };
@@ -324,7 +325,12 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   const [progress, setProgress] = useState<ImportProgressState>({ phase: 'idle' });
   const [lastResult, setLastResult] = useState<ImportTestCasesResult | null>(null);
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const customFieldsRef = useRef(customFields);
+  customFieldsRef.current = customFields;
+  const autoMapColumnsRef = useRef<(headers: string[]) => ColumnMapping[]>(() => []);
   const csvReadFailedMessageRef = useRef(t('importCsvReadFailed'));
+  const tRef = useRef(t);
+  tRef.current = t;
   const retryKey = useRef<{ storageKey: string; key: string; createdAt: number } | null>(null);
   const importPending = useRef(false);
 
@@ -355,39 +361,59 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
 
   const autoMapColumns = useCallback((headers: string[]): ColumnMapping[] => {
     const usedStandardFields = new Set<string>();
+    const usedCustomFieldIds = new Set<number>();
+
+    const customNames = (field: CustomFieldDefinition) =>
+      [field.name, field.slug || ''].map(normalizeHeader).filter(Boolean);
+    const standardAliases = (key: string) => (FIELD_ALIASES[key] || [key]).map(normalizeHeader);
 
     return headers.map((column) => {
       const normalizedColumn = normalizeHeader(column.replace(/ \(\d+\)$/, ''));
       if (READONLY_EXPORT_COLUMNS.has(normalizedColumn.replace(/ /g, '_'))) {
         return { csvColumn: column, targetField: '' };
       }
-      const customField = customFields.find((field) => {
-        const names = [field.name, field.slug || ''].map(normalizeHeader).filter(Boolean);
-        return names.some((name) => name === normalizedColumn || name.includes(normalizedColumn) || normalizedColumn.includes(name));
-      });
 
-      if (customField) {
-        return { csvColumn: column, targetField: 'custom_field', customFieldId: customField.id, confidence: 95 };
+      // 1) Exact matches win (custom or standard) so a field named e.g.
+      // "Test" cannot hijack the test_type column via substring matching.
+      const exactCustom = customFields.find(
+        (field) => !usedCustomFieldIds.has(field.id) && customNames(field).includes(normalizedColumn),
+      );
+      if (exactCustom) {
+        usedCustomFieldIds.add(exactCustom.id);
+        return { csvColumn: column, targetField: 'custom_field', customFieldId: exactCustom.id, confidence: 95 };
+      }
+      for (const field of STANDARD_FIELDS) {
+        if (usedStandardFields.has(field.key)) continue;
+        if (standardAliases(field.key).includes(normalizedColumn)) {
+          usedStandardFields.add(field.key);
+          return { csvColumn: column, targetField: field.key, confidence: 100 };
+        }
       }
 
+      // 2) Partial custom match (unused fields only).
+      const partialCustom = customFields.find(
+        (field) => !usedCustomFieldIds.has(field.id)
+          && customNames(field).some((name) => name.includes(normalizedColumn) || normalizedColumn.includes(name)),
+      );
+      if (partialCustom) {
+        usedCustomFieldIds.add(partialCustom.id);
+        return { csvColumn: column, targetField: 'custom_field', customFieldId: partialCustom.id, confidence: 95 };
+      }
+
+      // 3) Partial standard match.
       for (const field of STANDARD_FIELDS) {
-        if (usedStandardFields.has(field.key)) {
-          continue;
-        }
-
-        const aliases = FIELD_ALIASES[field.key] || [field.key];
-        const exactMatch = aliases.some((alias) => normalizeHeader(alias) === normalizedColumn);
-        const partialMatch = aliases.some((alias) => normalizedColumn.includes(normalizeHeader(alias)));
-
-        if (exactMatch || partialMatch) {
+        if (usedStandardFields.has(field.key)) continue;
+        if (standardAliases(field.key).some((alias) => normalizedColumn.includes(alias))) {
           usedStandardFields.add(field.key);
-          return { csvColumn: column, targetField: field.key, confidence: exactMatch ? 100 : 75 };
+          return { csvColumn: column, targetField: field.key, confidence: 75 };
         }
       }
 
       return { csvColumn: column, targetField: '' };
     });
   }, [customFields]);
+
+  autoMapColumnsRef.current = autoMapColumns;
 
   useEffect(() => {
     let cancelled = false;
@@ -397,7 +423,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     setAvailableColumns([]);
     setParsedRows([]);
     setColumnMapping([]);
-    setProgress({ phase: 'parsing', message: t('importPhaseParsing') });
+    setProgress({ phase: 'parsing', message: tRef.current('importPhaseParsing') });
     setLastResult(null);
     setRowActions({});
     setIssueFilter('all');
@@ -407,7 +433,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       const text = String(event.target?.result || '');
       parseTimer = setTimeout(() => {
         if (cancelled) return;
-        const result = parseCSVText(text);
+        const result = parseCSVText(text, tRef.current);
         const createdAtColumn = result.headers.find((header) => normalizeHeader(header).replace(/ /g, '_') === CREATED_AT_COLUMN) || CREATED_AT_COLUMN;
         const hasCreatedAtColumn = createdAtColumn !== CREATED_AT_COLUMN || result.headers.includes(CREATED_AT_COLUMN);
         const defaultCreatedAt = getDefaultCreatedAt();
@@ -423,14 +449,14 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
             isEdited: false,
           };
         }));
-        let nextMapping = autoMapColumns(headers);
+        let nextMapping = autoMapColumnsRef.current(headers);
         try {
           const savedMappings = JSON.parse(localStorage.getItem(mappingPresetKey) || '[]') as ColumnMapping[];
           if (Array.isArray(savedMappings)) {
             nextMapping = nextMapping.map((mapping) => {
               const saved = savedMappings.find((item) => item.csvColumn === mapping.csvColumn);
               if (!saved?.targetField) return mapping;
-              const customFieldExists = saved.targetField !== 'custom_field' || customFields.some((field) => field.id === saved.customFieldId);
+              const customFieldExists = saved.targetField !== 'custom_field' || customFieldsRef.current.some((field) => field.id === saved.customFieldId);
               const standardFieldExists = saved.targetField === 'custom_field' || STANDARD_FIELDS.some((field) => field.key === saved.targetField);
               return customFieldExists && standardFieldExists ? { ...mapping, ...saved, confidence: undefined } : mapping;
             });
@@ -443,7 +469,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
         setParseWarnings(result.warnings);
         setStep('mapping');
         setIsParsing(false);
-        setProgress({ phase: 'validating', processedRows: result.rows.length, totalRows: result.rows.length, message: t('importPhaseValidating') });
+        setProgress({ phase: 'validating', processedRows: result.rows.length, totalRows: result.rows.length, message: tRef.current('importPhaseValidating') });
       }, 0);
     };
     reader.onerror = () => {
@@ -462,7 +488,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       if (parseTimer) clearTimeout(parseTimer);
       if (reader.readyState === FileReader.LOADING) reader.abort();
     };
-  }, [autoMapColumns, customFields, file, mappingPresetKey, t]);
+  }, [file, mappingPresetKey]);
 
   useEffect(() => {
     if (isParsing || columnMapping.length === 0) {
@@ -492,6 +518,12 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   const lowConfidenceMappings = useMemo(() => (
     columnMapping.filter((mapping) => mapping.targetField && mapping.confidence !== undefined && mapping.confidence < 90)
   ), [columnMapping]);
+  const unmappedRequiredCustomFields = useMemo(() => {
+    const mappedIds = new Set(
+      columnMapping.filter((mapping) => mapping.targetField === 'custom_field').map((mapping) => mapping.customFieldId),
+    );
+    return customFields.filter((field) => field.is_required && !field.default_value && !mappedIds.has(field.id));
+  }, [columnMapping, customFields]);
 
   const validateRow = useCallback((row: ParsedRow): ValidatedRow => {
     const errors: string[] = [];
@@ -567,33 +599,24 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     }
 
     customFields.forEach((field) => {
-      const value = mappedValues.get(`custom_${field.id}`) || '';
-      if (field.is_required && !value.trim()) {
-        errors.push(t('fieldRequired', { field: field.name }));
-      }
+      const rawValue = mappedValues.get(`custom_${field.id}`) || '';
+      // A configured default satisfies a required field (backend applies it).
+      const value = rawValue.trim() ? rawValue : (field.default_value ?? '');
 
-      if (!value.trim()) {
+      if (field.field_type === 'boolean') {
+        // CSV booleans accept the wider import set; prepareImportRows
+        // canonicalizes them to true/false for the API.
+        if (field.is_required && !value.trim()) {
+          errors.push(t('fieldRequired', { field: field.name }));
+        } else if (value.trim() && !['true', 'false', 'yes', 'no', '1', '0', 'on', 'off'].includes(value.trim().toLowerCase())) {
+          errors.push(t('importInvalidBoolean', { value: rawValue }));
+        }
         return;
       }
 
-      if (field.field_type === 'number' && Number.isNaN(Number(value))) {
-        errors.push(t('fieldMustBeNumber', { field: field.name }));
-      }
-
-      if (field.field_type === 'select') {
-        const options = parseCustomFieldOptions(field.options);
-        if (options.length > 0 && !options.includes(value)) {
-          errors.push(t('fieldMustBeOneOf', { field: field.name, options: options.join(', ') }));
-        }
-      }
-
-      if (field.field_type === 'multiselect') {
-        const options = parseCustomFieldOptions(field.options);
-        const values = value.split(',').map((item) => item.trim()).filter(Boolean);
-        const invalidValues = values.filter((item) => !options.includes(item));
-        if (options.length > 0 && invalidValues.length > 0) {
-          errors.push(t('fieldMustBeOneOf', { field: field.name, options: options.join(', ') }));
-        }
+      const validationError = validateCustomFieldValueShared(field, value, t);
+      if (validationError) {
+        errors.push(validationError);
       }
     });
 
@@ -935,9 +958,19 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
 
         const value = row.data[mapping.csvColumn]?.trim() || '';
         if (mapping.targetField === 'custom_field' && mapping.customFieldId) {
-          if (value) {
-            payload.custom_field_values?.push({ field_definition_id: mapping.customFieldId, value });
+          const customField = customFields.find((field) => field.id === mapping.customFieldId);
+          let mappedValue = value;
+          if (customField?.field_type === 'boolean' && value) {
+            const normalized = value.toLowerCase();
+            if (['true', 'yes', '1', 'on'].includes(normalized)) mappedValue = 'true';
+            else if (['false', 'no', '0', 'off'].includes(normalized)) mappedValue = 'false';
+          } else if (customField?.field_type === 'multiselect' && value) {
+            mappedValue = formatMultiSelectValues(parseMultiSelectValues(value));
           }
+          // Push mapped values even when empty: on update the backend treats
+          // a provided-but-empty field as "clear it", while on create it is
+          // skipped (or replaced by the field default).
+          payload.custom_field_values?.push({ field_definition_id: mapping.customFieldId, value: mappedValue });
           return;
         }
 
@@ -1077,10 +1110,13 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     }
 
     if (type === 'boolean') {
+      const normalized = value.trim().toLowerCase();
+      const isTrue = ['true', '1', 'yes', 'on'].includes(normalized);
+      const isFalse = ['false', '0', 'no', 'off'].includes(normalized);
       return (
         <div className="flex h-9 items-center gap-2 rounded-md border bg-background px-3">
-          <Checkbox checked={['true', '1', 'yes'].includes(value.toLowerCase())} onCheckedChange={(checked) => updateCellValue(row.id, column, checked ? 'true' : 'false')} />
-          <span className="text-sm text-muted-foreground">{value || 'false'}</span>
+          <Checkbox checked={isTrue} onCheckedChange={(checked) => updateCellValue(row.id, column, checked ? 'true' : 'false')} />
+          <span className="text-sm text-muted-foreground">{isTrue ? t('yes') : isFalse ? t('no') : t('notSet')}</span>
         </div>
       );
     }
@@ -1088,18 +1124,55 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     if (type === 'select' || type === 'multiselect') {
       const standardField = STANDARD_FIELDS.find((field) => field.key === mapping.targetField);
       const customField = mapping.targetField === 'custom_field' ? customFields.find((field) => field.id === mapping.customFieldId) : undefined;
-      const options = (standardField && 'options' in standardField ? standardField.options : undefined) || (customField ? parseCustomFieldOptions(customField.options) : []);
+      const options: readonly string[] = (standardField && 'options' in standardField ? standardField.options : undefined) || (customField ? parseCustomFieldOptions(customField.options) : []);
 
       if (type === 'select' && options.length > 0) {
+        const isOrphan = value.trim() !== '' && !options.includes(value.trim());
         return (
-          <Select value={value} onValueChange={(nextValue) => updateCellValue(row.id, column, nextValue)}>
+          <Select value={value} onValueChange={(nextValue) => updateCellValue(row.id, column, nextValue === '__none__' ? '' : nextValue)}>
             <SelectTrigger className="h-9 w-full bg-background text-foreground">
               <SelectValue placeholder={t('selectValue')} />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="__none__">{t('clearValue')}</SelectItem>
+              {isOrphan && <SelectItem value={value}>{value}</SelectItem>}
               {options.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
             </SelectContent>
           </Select>
+        );
+      }
+
+      if (type === 'multiselect' && options.length > 0) {
+        const selected = new Set(parseMultiSelectValues(value));
+        const orphanTokens = Array.from(selected).filter((token) => !options.includes(token));
+        const toggleToken = (token: string) => {
+          const next = new Set(selected);
+          if (next.has(token)) next.delete(token);
+          else next.add(token);
+          updateCellValue(row.id, column, formatMultiSelectValues(Array.from(next)));
+        };
+        return (
+          <div role="group" aria-label={customField?.name || column} className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border bg-background p-1.5">
+            {orphanTokens.map((token) => (
+              <button key={`orphan-${token}`} type="button" aria-pressed={true} onClick={() => toggleToken(token)} className="rounded-full bg-destructive/10 px-2.5 py-1 text-xs text-destructive ring-1 ring-destructive/40">
+                {token}
+              </button>
+            ))}
+            {options.map((option) => {
+              const active = selected.has(option);
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleToken(option)}
+                  className={`rounded-full px-2.5 py-1 text-xs ring-1 transition ${active ? 'bg-primary text-primary-foreground ring-primary' : 'bg-muted text-foreground ring-transparent hover:bg-muted/70'}`}
+                >
+                  {option}
+                </button>
+              );
+            })}
+          </div>
         );
       }
     }
@@ -1244,6 +1317,17 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
             )}
           </div>
 
+          {unmappedRequiredCustomFields.length > 0 && (
+            <div className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3.5 py-3 text-sm" role="alert">
+              <div className="flex items-center gap-2 font-medium text-destructive"><AlertTriangle className="h-3.5 w-3.5" />{t('importUnmappedRequiredCustomFields')}</div>
+              <div className="flex flex-wrap gap-1.5">
+                {unmappedRequiredCustomFields.map((field) => (
+                  <Badge key={field.id} variant="outline" className="bg-background/60">{field.name}</Badge>
+                ))}
+              </div>
+            </div>
+          )}
+
           {lowConfidenceMappings.length > 0 && (
             <div className="space-y-2 rounded-lg border border-amber-300/60 bg-amber-50/70 px-3.5 py-3 text-sm text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-200">
               <div className="flex items-center gap-2 font-medium"><AlertTriangle className="h-3.5 w-3.5" />{t('lowConfidenceMappings')}</div>
@@ -1258,7 +1342,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
             <p className="hidden text-xs text-muted-foreground sm:block">{t('importMapRequiredHint')}</p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={onCancel}>{t('cancel')}</Button>
-              <Button onClick={() => setStep('preview')} disabled={!titleMapped || hasDuplicateMappedFields || stats.total === 0}>{t('continueToPreview')}<ChevronRight className={`h-4 w-4 ${isRTL ? 'mr-2 rotate-180' : 'ml-2'}`} /></Button>
+              <Button onClick={() => setStep('preview')} disabled={!titleMapped || hasDuplicateMappedFields || stats.total === 0 || unmappedRequiredCustomFields.length > 0}>{t('continueToPreview')}<ChevronRight className={`h-4 w-4 ${isRTL ? 'mr-2 rotate-180' : 'ml-2'}`} /></Button>
             </div>
           </div>
         </div>

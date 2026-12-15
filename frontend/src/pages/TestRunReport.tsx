@@ -19,6 +19,10 @@ type ReportCustomFieldValue = {
   id: number;
   name: string;
   value: string;
+  rawValue: string | null;
+  fieldType: string;
+  isRequired: boolean;
+  isMissingRequired?: boolean;
 };
 
 type NormalizedResultStatus = 'pass' | 'fail' | 'block' | 'skip' | 'not_started';
@@ -62,6 +66,7 @@ function RunReportPage() {
   const [error, setError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [auxLoadFailed, setAuxLoadFailed] = useState(false);
+  const [customFieldsLoadFailed, setCustomFieldsLoadFailed] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -83,12 +88,14 @@ function RunReportPage() {
           return;
         }
         let auxFailed = false;
+        let customFieldsFailed = false;
         const [resultsData, customFieldsData, projectData] = await Promise.all([
           testResultsAPI.getAllPages(runGlobalId, undefined, { signal: controller.signal }),
-          customFieldsAPI.getDefinitions(numericProjectId, 'test_case').catch(() => { auxFailed = true; return []; }),
+          customFieldsAPI.getDefinitions(numericProjectId, 'test_case', controller.signal).catch(() => { customFieldsFailed = true; return []; }),
           projectsAPI.getById(numericProjectId).catch(() => { auxFailed = true; return null; }),
         ]);
         setAuxLoadFailed(auxFailed);
+        setCustomFieldsLoadFailed(customFieldsFailed);
         if (controller.signal.aborted) return;
         setTestRun(runData);
         setProject(projectData);
@@ -114,24 +121,75 @@ function RunReportPage() {
     return field?.name || t('customFieldFallbackName', { id: fieldDefinitionId });
   };
 
-  const getResultCustomFields = (result: any): ReportCustomFieldValue[] => {
-    const values = result.test_case?.custom_field_values || [];
-    return values
-      .filter((fieldValue: any) => fieldValue.value !== undefined && fieldValue.value !== null && String(fieldValue.value).trim() !== '')
-      .map((fieldValue: any) => ({
-        id: fieldValue.field_definition_id,
-        name: getCustomFieldName(fieldValue.field_definition_id),
-        value: String(fieldValue.value),
-      }));
+  const formatReportCustomFieldValue = (field: CustomFieldDefinition | undefined, raw: string): string => {
+    if (!field) return raw;
+    if (field.field_type === 'boolean') {
+      const normalized = raw.trim().toLowerCase();
+      if (['true', '1', 'yes', 'on'].includes(normalized)) return t('true');
+      if (['false', '0', 'no', 'off'].includes(normalized)) return t('false');
+      return raw;
+    }
+    if (field.field_type === 'date') {
+      const parsed = new Date(raw);
+      return Number.isNaN(parsed.getTime()) ? raw : formatDateTime(raw);
+    }
+    if (field.field_type === 'multiselect') {
+      return Array.from(new Set(raw.split(',').map((item) => item.trim()).filter(Boolean))).join(', ');
+    }
+    return raw;
   };
 
-  const getResultCustomFieldMap = (result: any): Record<string, string> => {
+  const getResultCustomFields = (result: any): ReportCustomFieldValue[] => {
+    const values = result.test_case?.custom_field_values || [];
+    const seenFieldIds = new Set<number>();
+    const entries: ReportCustomFieldValue[] = values
+      .filter((fieldValue: any) => fieldValue.value !== undefined && fieldValue.value !== null && String(fieldValue.value).trim() !== '')
+      .flatMap((fieldValue: any) => {
+        // Keep only the first stored row per field (duplicates are legacy corruption).
+        if (seenFieldIds.has(fieldValue.field_definition_id)) return [];
+        seenFieldIds.add(fieldValue.field_definition_id);
+        const fieldDef = customFields.find((customField) => customField.id === fieldValue.field_definition_id);
+        const raw = String(fieldValue.value);
+        return [{
+          id: fieldValue.field_definition_id,
+          name: getCustomFieldName(fieldValue.field_definition_id),
+          value: formatReportCustomFieldValue(fieldDef, raw),
+          rawValue: raw,
+          fieldType: fieldDef?.field_type || 'text',
+          isRequired: fieldDef?.is_required || false,
+        }];
+      });
+    // Surface required fields with no stored value instead of implying
+    // "no custom field values" when fields are configured but unset.
+    customFields.filter((field) => field.is_required && !seenFieldIds.has(field.id)).forEach((field) => {
+      entries.push({
+        id: field.id,
+        name: field.name,
+        value: t('notSet'),
+        rawValue: null,
+        fieldType: field.field_type,
+        isRequired: true,
+        isMissingRequired: true,
+      });
+    });
+    return entries;
+  };
+
+  const getResultCustomFieldMap = (result: any): Record<string, string | number | boolean | null> => {
     const fields = getResultCustomFields(result);
     const nameCounts = fields.reduce<Record<string, number>>((acc, f) => { acc[f.name] = (acc[f.name] || 0) + 1; return acc; }, {});
-    return fields.reduce<Record<string, string>>((acc, field) => {
+    return fields.reduce<Record<string, string | number | boolean | null>>((acc, field) => {
       // Duplicate names would silently overwrite; disambiguate with the id.
       const key = nameCounts[field.name] > 1 ? `${field.name} (${field.id})` : field.name;
-      acc[key] = field.value;
+      if (field.rawValue === null) {
+        acc[key] = null;
+      } else if (field.fieldType === 'boolean') {
+        acc[key] = ['true', '1', 'yes', 'on'].includes(field.rawValue.trim().toLowerCase());
+      } else if (field.fieldType === 'number' && Number.isFinite(Number(field.rawValue))) {
+        acc[key] = Number(field.rawValue);
+      } else {
+        acc[key] = field.rawValue;
+      }
       return acc;
     }, {});
   };
@@ -363,6 +421,11 @@ function RunReportPage() {
 {auxLoadFailed && (
         <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 print:hidden">
           {t('failedToLoadData')}
+        </div>
+      )}
+      {customFieldsLoadFailed && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 print:hidden">
+          {t('failedToLoadCustomFields')}
         </div>
       )}
 
@@ -624,9 +687,11 @@ function RunReportPage() {
                       {getResultCustomFields(result).length > 0 ? (
                         <div className="space-y-1">
                           {getResultCustomFields(result).map((field) => (
-                            <div key={`${result.id}-${field.id}`} className="rounded bg-gray-50 px-2 py-1">
+                            <div key={`${result.id}-${field.id}`} className={`rounded px-2 py-1 ${field.isMissingRequired ? 'bg-destructive/10' : 'bg-gray-50'}`}>
                               <span className="font-medium text-gray-700">{field.name}: </span>
-                              <span className="text-gray-600">{field.value}</span>
+                              <span className={field.isMissingRequired ? 'font-medium text-destructive' : 'text-gray-600'}>
+                                {field.value}{field.isRequired ? ' *' : ''}
+                              </span>
                             </div>
                           ))}
                         </div>

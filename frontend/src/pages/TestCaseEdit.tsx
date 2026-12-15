@@ -32,6 +32,8 @@ import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { loadProjectParameters } from '@/utils/parameters';
 import { CustomFieldDefinition } from '@/types';
+import { DateField } from '@/components/ui/DateField';
+import { getCustomFieldValidationError as validateCustomFieldValue, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 
@@ -112,6 +114,10 @@ export function TestCaseEdit() {
   const [customFieldValues, setCustomFieldValues] = useState<Record<number, string>>({});
   const [existingCustomFieldValueIds, setExistingCustomFieldValueIds] = useState<Record<number, number>>({});
   const [customFieldsLoading, setCustomFieldsLoading] = useState(false);
+  const [customFieldsError, setCustomFieldsError] = useState<string | null>(null);
+  const [customFieldsReload, setCustomFieldsReload] = useState(0);
+  const [touchedCustomFields, setTouchedCustomFields] = useState<Record<number, boolean>>({});
+  const [initialCustomFieldValues, setInitialCustomFieldValues] = useState<Record<number, string>>({});
   const [testTypeOptions, setTestTypeOptions] = useState<SelectOption[]>([]);
   const [testTypesLoading, setTestTypesLoading] = useState(false);
   const [datasets, setDatasets] = useState<TestDataset[]>([]);
@@ -280,6 +286,7 @@ export function TestCaseEdit() {
         };
         setFormData(loadedFormData);
         setCustomFieldValues(existingCustomValues.fieldValues);
+        setInitialCustomFieldValues(existingCustomValues.fieldValues);
         setExistingCustomFieldValueIds(existingCustomValues.valueIds);
         setOriginalIsMultistep(isMultistep);
 
@@ -380,26 +387,33 @@ export function TestCaseEdit() {
   }, [currentProjectId, routeProjectId, language, t]);
 
   useEffect(() => {
-    const loadCustomFields = async () => {
-      if (!currentProjectId) {
-        setCustomFields([]);
-        return;
-      }
-
+    if (!currentProjectId) {
+      setCustomFields([]);
+      setCustomFieldsError(null);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    (async () => {
       setCustomFieldsLoading(true);
+      setCustomFieldsError(null);
       try {
-        const fields = await customFieldsAPI.getDefinitions(currentProjectId, 'test_case');
-        setCustomFields(Array.isArray(fields) ? fields : []);
+        const fields = await customFieldsAPI.getDefinitions(currentProjectId, 'test_case', controller.signal);
+        if (!cancelled) setCustomFields(Array.isArray(fields) ? fields : []);
       } catch (error) {
+        if (cancelled) return;
         console.error('Failed to load custom fields:', error);
         setCustomFields([]);
+        setCustomFieldsError(t('failedToLoadCustomFields'));
       } finally {
-        setCustomFieldsLoading(false);
+        if (!cancelled) setCustomFieldsLoading(false);
       }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
     };
-
-    loadCustomFields();
-  }, [currentProjectId]);
+  }, [currentProjectId, customFieldsReload]);
 
   useEffect(() => {
     const loadTestSuites = async () => {
@@ -829,23 +843,21 @@ export function TestCaseEdit() {
     }
   };
 
-  const parseMultiSelectValues = (value: string | undefined): string[] =>
-    (value || '')
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
-
-  const formatMultiSelectValues = (values: string[]): string =>
-    Array.from(new Set(values.map((value) => value.trim()).filter(Boolean))).join(',');
-
   const handleCustomFieldChange = (fieldId: number, value: string | boolean) => {
+    setTouchedCustomFields((prev) => ({ ...prev, [fieldId]: true }));
     setCustomFieldValues((prev) => ({
       ...prev,
       [fieldId]: String(value),
     }));
   };
 
+  // Effective value: an explicitly set value wins (including ''), otherwise
+  // the definition default applies — same semantics as the create modal.
+  const getEffectiveCustomFieldValue = (field: CustomFieldDefinition): string =>
+    customFieldValues[field.id] ?? field.default_value ?? '';
+
   const handleCustomFieldMultiSelectToggle = (fieldId: number, option: string, checked: boolean) => {
+    setTouchedCustomFields((prev) => ({ ...prev, [fieldId]: true }));
     setCustomFieldValues((prev) => {
       const current = parseMultiSelectValues(prev[fieldId]);
       const next = checked
@@ -859,54 +871,24 @@ export function TestCaseEdit() {
     });
   };
 
-  const getCustomFieldValidationError = (field: CustomFieldDefinition): string => {
-    const value = customFieldValues[field.id];
-    if (field.field_type === 'boolean') {
-      if (field.is_required && value !== 'true' && value !== 'false') {
-        return t('fieldRequired', { field: field.name });
-      }
-      return '';
-    }
-
-    if (field.is_required && (!value || !String(value).trim())) {
-      return t('fieldRequired', { field: field.name });
-    }
-
-    if (field.field_type === 'number' && value && Number.isNaN(Number(value))) {
-      return t('fieldMustBeValidNumber', { field: field.name });
-    }
-
-    const options = parseCustomFieldOptions(field.options);
-
-    if (field.field_type === 'select' && value && options.length > 0 && !options.includes(value)) {
-      return t('fieldRequired', { field: field.name });
-    }
-
-    if (field.field_type === 'multiselect' && value) {
-      const selectedOptions = parseMultiSelectValues(value);
-      const invalidOptions = selectedOptions.filter((selectedOption) => !options.includes(selectedOption));
-      if (invalidOptions.length > 0) {
-        return t('fieldRequired', { field: field.name });
-      }
-    }
-
-    return '';
-  };
+  const getCustomFieldValidationError = (field: CustomFieldDefinition): string =>
+    validateCustomFieldValue(field, getEffectiveCustomFieldValue(field), t);
 
   const customFieldValidationErrors = useMemo(() => {
     const errors: Record<number, string> = {};
     customFields.forEach((field) => {
+      if (!touchedCustomFields[field.id]) return;
       const error = getCustomFieldValidationError(field);
       if (error) {
         errors[field.id] = error;
       }
     });
     return errors;
-  }, [customFields, customFieldValues, language]);
+  }, [customFields, customFieldValues, touchedCustomFields, language]);
 
   const syncCustomFieldValues = async (testCaseId: number): Promise<{ failedFields: string[] }> => {
     const results = await Promise.allSettled(customFields.map(async (field) => {
-      const rawValue = customFieldValues[field.id];
+      const rawValue = getEffectiveCustomFieldValue(field);
       let value = field.field_type === 'boolean'
         ? (rawValue === 'true' || rawValue === 'false' ? rawValue : '')
         : (rawValue === undefined || rawValue === null ? '' : String(rawValue));
@@ -915,6 +897,13 @@ export function TestCaseEdit() {
         const sanitizedValues = parseMultiSelectValues(value).filter((selectedOption) => allowedOptions.has(selectedOption));
         value = formatMultiSelectValues(sanitizedValues);
       }
+      // Only sync fields the user actually changed: re-saving untouched
+      // legacy values would fail the whole save if rules tightened since.
+      const initialRaw = initialCustomFieldValues[field.id] ?? field.default_value ?? '';
+      const initialValue = field.field_type === 'multiselect'
+        ? formatMultiSelectValues(parseMultiSelectValues(initialRaw).filter((option) => new Set(parseCustomFieldOptions(field.options)).has(option)))
+        : initialRaw;
+      if (value === initialValue) return;
       const existingValueId = existingCustomFieldValueIds[field.id];
 
       if (existingValueId && value.trim() === '') {
@@ -951,11 +940,29 @@ export function TestCaseEdit() {
       }
     });
 
+    if (failedFields.length === 0) {
+      setInitialCustomFieldValues((prev) => {
+        const next = { ...prev };
+        customFields.forEach((field) => {
+          next[field.id] = getEffectiveCustomFieldValue(field);
+        });
+        return next;
+      });
+    }
+
     return { failedFields };
   };
 
   const handleSave = async () => {
     if (!canWrite || saving || customFieldsLoading) return;
+    if (customFieldsError) {
+      toast({
+        variant: 'destructive',
+        title: t('validationError'),
+        description: t('failedToLoadCustomFields'),
+      });
+      return;
+    }
     // Write against the resolved global id, never the raw URL param: that param is
     // the per-project sequence, so PUTting to it would overwrite whichever test case
     // happens to own that global id.
@@ -1041,7 +1048,7 @@ export function TestCaseEdit() {
       if (failedFields.length > 0) {
         toast({
           variant: 'destructive',
-          title: t('saveFailed'),
+          title: t('failedToSaveCustomField'),
           description: t('customFieldsPartialFailure', { fields: failedFields.join(', ') }),
         });
         return;
@@ -1428,19 +1435,29 @@ export function TestCaseEdit() {
             />
           </div>
 
-          {(customFieldsLoading || customFields.length > 0) && (
+          {(customFieldsLoading || customFieldsError || customFields.length > 0) && (
             <Card className="border-slate-200 shadow-xs dark:border-slate-800">
               <CardHeader className="pb-3">
                 <CardTitle className="text-base font-semibold">{t('customFields')}</CardTitle>
                 {customFieldsLoading && (
                   <p className="text-sm text-muted-foreground">{t('loadingCustomFields')}</p>
                 )}
+                {customFieldsError && (
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{customFieldsError}</span>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setCustomFieldsReload((n) => n + 1)}>
+                      {t('retry')}
+                    </Button>
+                  </div>
+                )}
               </CardHeader>
               <CardContent className="space-y-4">
-                {!customFieldsLoading && customFields.map((field) => {
+                {!customFieldsLoading && !customFieldsError && customFields.map((field) => {
                   const fieldError = customFieldValidationErrors[field.id];
                   const fieldOptions = parseCustomFieldOptions(field.options);
-                  const selectedValues = parseMultiSelectValues(customFieldValues[field.id]);
+                  const effectiveValue = customFieldValues[field.id] ?? field.default_value ?? '';
+                  const selectedValues = parseMultiSelectValues(effectiveValue);
 
                   return (
                     <div key={field.id} className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-800 dark:bg-slate-950/60">
@@ -1448,14 +1465,19 @@ export function TestCaseEdit() {
                         <div className="space-y-1">
                           <Label htmlFor={`custom-field-${field.id}`} className="text-sm font-semibold text-slate-900 dark:text-white">
                             {field.name}
-                            {field.is_required && <span className="text-red-500 ml-1">*</span>}
+                            {field.is_required && (
+                              <>
+                                <span className="text-red-500 ms-1" aria-hidden="true">*</span>
+                                <span className="sr-only"> ({t('required')})</span>
+                              </>
+                            )}
                           </Label>
                           {field.description && (
                             <p className="text-xs leading-5 text-muted-foreground">{field.description}</p>
                           )}
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          <Badge variant="outline" className="rounded-full text-[10px]">{field.field_type}</Badge>
+                          <Badge variant="outline" className="rounded-full text-[10px]">{{ text: t('textType'), number: t('numberType'), date: t('dateType'), boolean: t('booleanType'), select: t('selectType'), multiselect: t('multiselectType') }[field.field_type] || field.field_type}</Badge>
                           {field.is_required && (
                             <Badge className="rounded-full bg-amber-100 text-[10px] text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">{t('requiredBadge')}</Badge>
                           )}
@@ -1466,13 +1488,14 @@ export function TestCaseEdit() {
                         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                           <Checkbox
                             id={`custom-field-${field.id}`}
-                            checked={customFieldValues[field.id] === 'true'}
+                            checked={effectiveValue === 'true'}
+                            disabled={!canWrite}
                             onCheckedChange={(checked) => handleCustomFieldChange(field.id, checked === true)}
                           />
                           <Label htmlFor={`custom-field-${field.id}`} className="text-sm text-slate-700 dark:text-slate-300">
-                            {customFieldValues[field.id] === 'true' ? t('true') : t('false')}
+                            {effectiveValue === 'true' ? t('true') : effectiveValue === 'false' ? t('false') : t('notSet')}
                           </Label>
-                          {field.is_required && customFieldValues[field.id] !== 'true' && customFieldValues[field.id] !== 'false' && (
+                          {field.is_required && effectiveValue !== 'true' && effectiveValue !== 'false' && (
                             <Button
                               type="button"
                               variant="ghost"
@@ -1486,14 +1509,18 @@ export function TestCaseEdit() {
                         </div>
                       ) : field.field_type === 'select' ? (
                         <Select
-                          value={customFieldValues[field.id] || '__none__'}
+                          value={effectiveValue || '__none__'}
+                          disabled={!canWrite}
                           onValueChange={(value) => handleCustomFieldChange(field.id, value === '__none__' ? '' : value)}
                         >
-                          <SelectTrigger id={`custom-field-${field.id}`} className="bg-white dark:bg-slate-900">
+                          <SelectTrigger id={`custom-field-${field.id}`} className="bg-white dark:bg-slate-900" aria-invalid={!!fieldError} aria-describedby={fieldError ? `custom-field-${field.id}-error` : undefined}>
                             <SelectValue placeholder={t('customFieldValue')} />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="__none__">{t('noDefaultValue')}</SelectItem>
+                            <SelectItem value="__none__">{t('clearValue')}</SelectItem>
+                            {effectiveValue && !fieldOptions.includes(effectiveValue) && (
+                              <SelectItem value={effectiveValue}>{effectiveValue}</SelectItem>
+                            )}
                             {fieldOptions.map((option) => (
                               <SelectItem key={option} value={option}>
                                 {option}
@@ -1502,17 +1529,28 @@ export function TestCaseEdit() {
                           </SelectContent>
                         </Select>
                       ) : field.field_type === 'multiselect' ? (
-                        <div id={`custom-field-${field.id}`} className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-                          {fieldOptions.length === 0 ? (
+                        <div id={`custom-field-${field.id}`} role="group" aria-label={field.name} className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+                          {fieldOptions.length === 0 && selectedValues.length === 0 ? (
                             <p className="text-sm text-muted-foreground">{t('noCustomFieldValues')}</p>
                           ) : (
                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {selectedValues.filter((option) => !fieldOptions.includes(option)).map((option) => (
+                                <label key={`orphan-${option}`} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-destructive transition hover:bg-slate-50 dark:hover:bg-slate-800">
+                                  <Checkbox
+                                    checked={true}
+                                    disabled={!canWrite}
+                                    onCheckedChange={(checked) => handleCustomFieldMultiSelectToggle(field.id, option, checked === true)}
+                                  />
+                                  <span>{option}</span>
+                                </label>
+                              ))}
                               {fieldOptions.map((option) => {
                                 const isChecked = selectedValues.includes(option);
                                 return (
                                   <label key={option} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition hover:bg-slate-50 dark:hover:bg-slate-800">
                                     <Checkbox
                                       checked={isChecked}
+                                      disabled={!canWrite}
                                       onCheckedChange={(checked) => handleCustomFieldMultiSelectToggle(field.id, option, checked === true)}
                                     />
                                     <span>{option}</span>
@@ -1522,11 +1560,27 @@ export function TestCaseEdit() {
                             </div>
                           )}
                         </div>
+                      ) : field.field_type === 'date' ? (
+                        <DateField
+                          id={`custom-field-${field.id}`}
+                          value={(effectiveValue || '').slice(0, 10)}
+                          disabled={!canWrite}
+                          required={field.is_required}
+                          min={typeof field.validation_rules?.min_date === 'string' ? field.validation_rules.min_date.slice(0, 10) : undefined}
+                          max={typeof field.validation_rules?.max_date === 'string' ? field.validation_rules.max_date.slice(0, 10) : undefined}
+                          onChange={(value) => handleCustomFieldChange(field.id, value)}
+                        />
                       ) : (
                         <Input
                           id={`custom-field-${field.id}`}
-                          type={field.field_type === 'number' ? 'number' : field.field_type === 'date' ? 'date' : 'text'}
-                          value={customFieldValues[field.id] || ''}
+                          type={field.field_type === 'number' ? 'number' : 'text'}
+                          step={field.field_type === 'number' ? (field.validation_rules?.integer_only ? '1' : 'any') : undefined}
+                          min={field.field_type === 'number' && typeof field.validation_rules?.min_value === 'number' ? field.validation_rules.min_value : undefined}
+                          max={field.field_type === 'number' && typeof field.validation_rules?.max_value === 'number' ? field.validation_rules.max_value : undefined}
+                          value={effectiveValue || ''}
+                          disabled={!canWrite}
+                          aria-invalid={!!fieldError}
+                          aria-describedby={fieldError ? `custom-field-${field.id}-error` : undefined}
                           onChange={(event) => handleCustomFieldChange(field.id, event.target.value)}
                           placeholder={t('enterCustomFieldValue')}
                           className="bg-white dark:bg-slate-900"
@@ -1534,7 +1588,7 @@ export function TestCaseEdit() {
                       )}
 
                       {fieldError && (
-                        <p className="mt-2 text-xs text-red-600 dark:text-red-400">{fieldError}</p>
+                        <p id={`custom-field-${field.id}-error`} role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{fieldError}</p>
                       )}
                     </div>
                   );
@@ -1671,7 +1725,7 @@ export function TestCaseEdit() {
             {canWrite && (
             <Button
               onClick={handleSave}
-              disabled={saving || formData.title.trim().length === 0 || formData.test_suite_id === null}
+              disabled={saving || customFieldsLoading || !!customFieldsError || formData.title.trim().length === 0 || formData.test_suite_id === null}
             >
               {saving ? (
                 <>
