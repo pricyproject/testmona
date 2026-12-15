@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Copy, KeyRound, Loader2, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertTriangle, Ban, Check, Copy, KeyRound, Loader2, Plus, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -69,6 +69,9 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [hasCopiedSecret, setHasCopiedSecret] = useState(false);
   const [secretCloseWarning, setSecretCloseWarning] = useState(false);
+  const [nameTouched, setNameTouched] = useState(false);
+  const [expiryInvalid, setExpiryInvalid] = useState(false);
+  const [formCloseWarning, setFormCloseWarning] = useState(false);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
 
   const [revokeTarget, setRevokeTarget] = useState<TokenRow | null>(null);
@@ -109,10 +112,20 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
       return;
     }
     if (creatingRef.current) return;
+    let expiresIso: string | null = null;
+    if (newExpires) {
+      const expiresDate = new Date(newExpires);
+      if (Number.isNaN(expiresDate.getTime()) || expiresDate.getTime() <= Date.now()) {
+        setExpiryInvalid(true);
+        return;
+      }
+      expiresIso = expiresDate.toISOString();
+    }
+    setExpiryInvalid(false);
+    setFormCloseWarning(false);
     creatingRef.current = true;
     setIsCreating(true);
     try {
-      const expiresIso = newExpires ? new Date(newExpires).toISOString() : null;
       const created = await apiTokensAPI.create({ name, expires_at: expiresIso });
       if (!created?.token) {
         // The token may exist server-side; resync so its prefix row shows.
@@ -192,10 +205,17 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
       setSecretCloseWarning(true);
       return;
     }
+    if (!force && !createdToken && (newName.trim() || newExpires)) {
+      setFormCloseWarning(true);
+      return;
+    }
     setCreateOpen(false);
     setCreatedToken(null);
     setHasCopiedSecret(false);
     setSecretCloseWarning(false);
+    setFormCloseWarning(false);
+    setNameTouched(false);
+    setExpiryInvalid(false);
     setNewName('');
     setNewExpires('');
   };
@@ -225,6 +245,15 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
           row.prefix.toLowerCase().includes(normalizedSearch),
       )
     : tokens;
+
+  const showNameError = nameTouched && !newName.trim();
+  const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const expiryMin = (() => {
+    const now = new Date();
+    now.setSeconds(0, 0);
+    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+    return local.toISOString().slice(0, 16);
+  })();
 
   return (
     <div className={embedded ? 'space-y-6' : 'p-6 space-y-6'}>
@@ -306,9 +335,9 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
               <TableBody>
                 {displayedTokens.map((row) => (
                   <TableRow key={row.id}>
-                    <TableCell className="font-medium">{row.name}</TableCell>
+                    <TableCell className="font-medium [overflow-wrap:anywhere]" title={row.name}>{row.name}</TableCell>
                     <TableCell>
-                      <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{row.prefix}…</code>
+                      <code dir="ltr" className="rounded bg-muted px-1.5 py-0.5 text-xs">{row.prefix}</code>
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">{formatWhen(row.last_used_at, t('apiTokenNeverUsed'))}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{formatWhen(row.expires_at, t('apiTokenNoExpiry'))}</TableCell>
@@ -326,9 +355,11 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
                           size="sm"
                           variant="ghost"
                           className="text-destructive hover:text-destructive"
+                          aria-label={t('revokeApiToken')}
+                          title={t('revokeApiToken')}
                           onClick={() => setRevokeTarget(row)}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Ban className="h-4 w-4" />
                         </Button>
                       </TableCell>
                     )}
@@ -405,40 +436,75 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
               </div>
             </div>
           ) : (
-            <>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!isCreating) void handleCreate();
+              }}
+            >
               <div className="space-y-4 py-2">
+                {formCloseWarning && (
+                  <Alert variant="destructive">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>{t('apiTokenDiscardTitle')}</AlertTitle>
+                    <AlertDescription>
+                      {t('apiTokenDiscardBody')}
+                      <span className="mt-2 flex flex-wrap justify-end gap-2">
+                        <Button type="button" size="sm" variant="outline" onClick={() => setFormCloseWarning(false)}>
+                          {t('keepEditing')}
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" className="text-destructive hover:text-destructive" onClick={() => closeCreate(true)}>
+                          {t('discardForm')}
+                        </Button>
+                      </span>
+                    </AlertDescription>
+                  </Alert>
+                )}
                 <div className="space-y-2">
-                  <Label>{t('name')}</Label>
+                  <Label htmlFor="api-token-name">{t('name')}</Label>
                   <Input
+                    id="api-token-name"
+                    required
+                    maxLength={120}
                     placeholder={t('apiTokenNamePlaceholder')}
                     value={newName}
+                    aria-invalid={showNameError}
+                    aria-describedby={showNameError ? 'api-token-name-error' : undefined}
                     onChange={(e) => setNewName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && newName.trim() && !isCreating) {
-                        e.preventDefault();
-                        void handleCreate();
-                      }
-                    }}
+                    onBlur={() => setNameTouched(true)}
                     autoFocus
                   />
+                  {showNameError && (
+                    <p id="api-token-name-error" className="text-xs text-destructive">{t('apiTokenNameRequired')}</p>
+                  )}
                 </div>
                 <div className="space-y-2">
-                  <Label>{t('apiTokenExpires')} <span className="text-xs text-muted-foreground">({t('optional')})</span></Label>
+                  <Label htmlFor="api-token-expires">{t('apiTokenExpires')} <span className="text-xs text-muted-foreground">({t('optional')})</span></Label>
                   <Input
+                    id="api-token-expires"
                     type="datetime-local"
+                    min={expiryMin}
                     value={newExpires}
-                    onChange={(e) => setNewExpires(e.target.value)}
+                    aria-invalid={expiryInvalid}
+                    aria-describedby="api-token-expires-hint"
+                    onChange={(e) => {
+                      setNewExpires(e.target.value);
+                      setExpiryInvalid(false);
+                    }}
                   />
+                  <p id="api-token-expires-hint" className={`text-xs ${expiryInvalid ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    {expiryInvalid ? t('apiTokenExpiryFuture') : t('apiTokenExpiryTimezone', { timeZone: localTimezone })}
+                  </p>
                 </div>
               </div>
               <DialogFooter>
-                <Button variant="outline" onClick={() => closeCreate()} disabled={isCreating}>{t('cancel')}</Button>
-                <Button onClick={handleCreate} disabled={isCreating || !newName.trim()}>
-                  {isCreating ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                <Button type="button" variant="outline" onClick={() => closeCreate()} disabled={isCreating}>{t('cancel')}</Button>
+                <Button type="submit" className="gap-2" disabled={isCreating || !newName.trim()}>
+                  {isCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   {t('createApiToken')}
                 </Button>
               </DialogFooter>
-            </>
+            </form>
           )}
         </DialogContent>
       </Dialog>
@@ -461,7 +527,14 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
               disabled={isRevoking}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {t('revoke')}
+              {isRevoking ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin rtl:ml-2 rtl:mr-0" />
+                  {t('apiTokenRevoking')}
+                </>
+              ) : (
+                t('revoke')
+              )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -473,15 +546,19 @@ export function ApiTokens({ embedded = false }: { embedded?: boolean } = {}) {
         </CardHeader>
         <CardContent className="space-y-3 text-sm text-muted-foreground">
           <p>{t('apiTokenHowToUseBody')}</p>
-          <pre className="rounded-lg bg-muted p-3 text-xs overflow-auto">
-{`# Preflight (optional): resolve [TC-007] tokens before running tests
-curl --max-time 30 -X POST http://localhost:8000/projects/2/test-cases/resolve \\
-  -H "Authorization: Bearer tmona_..." -H "Content-Type: application/json" \\
+          <pre dir="ltr" className="overflow-auto rounded-lg bg-muted p-3 text-left text-xs">
+{`# Point these at your TestMona instance and export your token first:
+export TESTMONA_BASE_URL="https://testmona.example.com"
+export TESTMONA_TOKEN="tmona_..."
+
+# Optional preflight: resolve test-case keys before running tests
+curl --max-time 30 -X POST "$TESTMONA_BASE_URL/projects/<project-id>/test-cases/resolve" \\
+  -H "Authorization: Bearer $TESTMONA_TOKEN" -H "Content-Type: application/json" \\
   -d '{"keys":["[TC-007]","[P2-TC-042]"]}'
 
 # Report results; strict=true fails with 422 when anything is unmatched
-curl --max-time 30 -X POST http://localhost:8000/test-runs/123/import-results \\
-  -H "Authorization: Bearer tmona_..." \\
+curl --max-time 30 -X POST "$TESTMONA_BASE_URL/test-runs/<run-id>/import-results" \\
+  -H "Authorization: Bearer $TESTMONA_TOKEN" \\
   -F "file=@junit.xml" -F "auto_create=false" -F "strict=true" \\
   -F "build_id=$GITHUB_RUN_ID" -F "commit_sha=$GITHUB_SHA"`}
           </pre>

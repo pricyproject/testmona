@@ -3848,7 +3848,7 @@ export const ar = {
   apiTokenRevoked: 'تم إلغاء الرمز',
   revoke: 'إلغاء',
   revokeApiToken: 'إلغاء رمز API',
-  revokeApiTokenConfirm: 'إلغاء الرمز "{name}"؟ ستتوقف السكربتات التي تستخدمه فوراً.',
+  revokeApiTokenConfirm: 'إلغاء الرمز "{name}"؟ ستتوقف السكربتات التي تستخدمه فوراً. لا يمكن التراجع عن هذا الإجراء.',
   apiTokenHowToUseTitle: 'كيفية الاستخدام',
   apiTokenHowToUseBody: 'أرسل الرمز كاعتماد Bearer في أي استدعاء API. تعامل معه ككلمة مرور.',
   apiTokenScopeBadge: 'النطاق',
@@ -3864,6 +3864,13 @@ export const ar = {
   apiTokenNoMatches: 'لا توجد رموز تطابق بحثك.',
   apiTokenViewerEmpty: 'لا توجد رموز API بعد.',
   apiTokenAlreadyRevoked: 'تم إلغاء الرمز بالفعل — تم تحديث القائمة',
+  apiTokenExpiryFuture: 'يجب أن يكون تاريخ الانتهاء في المستقبل.',
+  apiTokenExpiryTimezone: 'يستخدم تاريخ الانتهاء منطقتك الزمنية المحلية ({timeZone}). اتركه فارغًا لإنشاء رمز لا ينتهي أبدًا.',
+  apiTokenRevoking: 'جارٍ الإلغاء…',
+  apiTokenDiscardTitle: 'تجاهل نموذج الرمز هذا؟',
+  apiTokenDiscardBody: 'سيتم فقدان الاسم وتاريخ الانتهاء اللذين أدخلتهما.',
+  discardForm: 'تجاهل النموذج',
+  keepEditing: 'متابعة التحرير',
 
   // Saved filters
   savedFilters: 'الفلاتر المحفوظة',
