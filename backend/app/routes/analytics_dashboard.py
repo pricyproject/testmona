@@ -243,12 +243,38 @@ def _period_label(
     }.get(time_range, "Last 30 days")
 
 
+def _db_now(db=None) -> datetime:
+    """Current timestamp on the database server's clock (naive).
+
+    DB row timestamps (``server_default=func.now()``) come from the database
+    server, whose timezone need not match this process's local timezone —
+    mixing the two clocks made shareable-report period windows exclude
+    executions from the last few hours (e.g. app in UTC-8 vs DB in UTC left
+    every KPI at zero). Always compare DB-generated bounds with DB-generated
+    timestamps.
+    """
+    if db is not None:
+        try:
+            value = db.execute(func.now()).scalar()
+        except Exception:
+            db.rollback()
+            value = None
+        if isinstance(value, datetime):
+            return value.replace(tzinfo=None)
+        if isinstance(value, str) and value.strip():
+            try:
+                return datetime.fromisoformat(value.strip()).replace(tzinfo=None)
+            except ValueError:
+                pass
+    return datetime.now()
+
+
 def _period_bounds(
-    time_range: str, period_start: datetime | None = None, period_end: datetime | None = None
+    time_range: str, period_start: datetime | None = None, period_end: datetime | None = None, db=None
 ) -> tuple[datetime, datetime]:
     if time_range == "custom" and period_start and period_end:
         return period_start, period_end
-    end = datetime.now()
+    end = _db_now(db)
     days = {
         "24h": 1,
         "7d": 7,
@@ -476,11 +502,11 @@ def _build_shareable_report_content(
       - technical: everything, including KPI trends, team performance and upcoming items
     """
     project = db.query(models.Project).filter(models.Project.id == project_id).first()
-    period_start_at, period_end_at = _period_bounds(time_range, period_start, period_end)
+    period_start_at, period_end_at = _period_bounds(time_range, period_start, period_end, db=db)
     content = {
         "title": title,
         "report_type": report_type,
-        "generated_at": datetime.now().isoformat(),
+        "generated_at": _db_now(db).isoformat(),
         "generated_by": generated_by,
         "project_id": project_id,
         "project_name": project.name if project else None,
@@ -692,11 +718,15 @@ def _optional_user_from_request(request: Request, db: Session):
         return None
 
 
-def _validate_report_not_expired(report):
+def _validate_report_not_expired(report, db=None):
     if not report or not report.is_active:
         raise HTTPException(status_code=404, detail="Shareable report not found")
-    if report.expires_at and report.expires_at <= datetime.now(report.expires_at.tzinfo):
-        raise HTTPException(status_code=410, detail="Shareable report has expired")
+    if report.expires_at:
+        # Internally generated expiries are naive DB-clock values; compare
+        # them on that clock. Aware expiries (API-supplied) keep aware math.
+        now = datetime.now(report.expires_at.tzinfo) if report.expires_at.tzinfo else _db_now(db)
+        if report.expires_at <= now:
+            raise HTTPException(status_code=410, detail="Shareable report has expired")
 
 
 def _safe_report_filename(report, extension):
@@ -1584,7 +1614,7 @@ def register_analytics_dashboard_routes(app):
         title = request.title.strip()
         if request.expires_in_days is not None and not 1 <= request.expires_in_days <= 365:
             raise HTTPException(status_code=400, detail="expires_in_days must be between 1 and 365")
-        now = datetime.now()
+        now = _db_now(db)
         duplicate = db.query(models.ShareableReport.id).filter(
             models.ShareableReport.project_id == request.project_id,
             models.ShareableReport.is_active == True,
@@ -1674,7 +1704,7 @@ def register_analytics_dashboard_routes(app):
         """Public viewer endpoint. Returns the report with regenerated content for
         legacy stub reports, enforces active/expiry, and tracks views."""
         report = get_shareable_report_by_token(db, share_token)
-        _validate_report_not_expired(report)
+        _validate_report_not_expired(report, db=db)
         if _normalized_access_level(report.access_level) == "restricted":
             current_viewer = _optional_user_from_request(request, db)
             if not _user_can_open_restricted_report(current_viewer, report):
@@ -1695,7 +1725,7 @@ def register_analytics_dashboard_routes(app):
         # Permission first, so unauthorized users cannot probe existence/expiry.
         if not rbac.has_permission(current_user, "read", report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-        _validate_report_not_expired(report)
+        _validate_report_not_expired(report, db=db)
         return _shareable_report_payload(db, report, include_token=_may_receive_share_token(current_user, report))
 
     @app.get(
@@ -1714,7 +1744,7 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=404, detail="Shareable report not found")
         if not rbac.has_permission(current_user, "read", report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-        _validate_report_not_expired(report)
+        _validate_report_not_expired(report, db=db)
 
         export_formats = (report.report_content or {}).get("export_formats")
         if export_formats and format not in export_formats:
@@ -1767,7 +1797,7 @@ def register_analytics_dashboard_routes(app):
             if len(title) > 200:
                 raise HTTPException(status_code=400, detail="Report title cannot exceed 200 characters")
             report_data["title"] = title
-            now = datetime.now()
+            now = _db_now(db)
             duplicate = db.query(models.ShareableReport.id).filter(
                 models.ShareableReport.project_id == db_report.project_id,
                 models.ShareableReport.id != report_id,
@@ -1812,7 +1842,9 @@ def register_analytics_dashboard_routes(app):
                 report_data["expires_at"] = expires_at
             if not isinstance(expires_at, datetime):
                 raise HTTPException(status_code=400, detail="expires_at must be a valid ISO 8601 datetime")
-            now = datetime.now(expires_at.tzinfo)
+            # Naive expiries are stored/compared in DB-clock wall time (see
+            # _validate_report_not_expired); aware ones keep aware math.
+            now = datetime.now(expires_at.tzinfo) if expires_at.tzinfo else _db_now(db)
             if expires_at <= now:
                 raise HTTPException(status_code=400, detail="expires_at must be in the future")
         db_report = update_shareable_report(db, report_id=report_id, report_data=report_data)
@@ -1848,7 +1880,7 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=404, detail="Shareable report not found")
         if not rbac.has_permission(current_user, "write", db_report.project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
-        _validate_report_not_expired(db_report)
+        _validate_report_not_expired(db_report, db=db)
         existing_content = db_report.report_content or {}
         period = existing_content.get("period") or {}
         report_content = _build_shareable_report_content(

@@ -554,6 +554,45 @@ def test_statistics_pass_rate_and_time_exclude_not_started(http_client):
     assert stats["execution_time"] != 99
 
 
+def test_shareable_report_period_uses_db_clock(mem_db):
+    """Period windows must be bounded by the DB server clock, not the app
+    process clock: DB row timestamps come from ``func.now()`` (DB timezone),
+    so bounding them with ``datetime.now()`` in a different process timezone
+    silently excluded recent executions and zeroed every KPI."""
+    from datetime import timedelta
+
+    from app import models
+    from app.routes.analytics_dashboard import _build_shareable_report_content, _db_now
+
+    seed = _seed(mem_db)
+    executed_at = _db_now(mem_db) - timedelta(seconds=60)
+    run = models.TestRun(id=60, name="CI run", project_id=PROJECT_ID, status="completed")
+    mem_db.add(run)
+    mem_db.flush()
+    run.created_at = executed_at
+    run.completed_at = executed_at
+    for case, status in [
+        (seed["seq_case"], "pass"), (seed["global_case"], "fail"),
+        (seed["checkout"], "skip"), (seed["archived"], "pass"),
+    ]:
+        mem_db.add(models.TestResult(
+            test_run_id=run.id, test_case_id=case.id, status=status,
+            executed_at=executed_at, execution_time=1.0, execution_state="completed",
+        ))
+    mem_db.commit()
+
+    content = _build_shareable_report_content(
+        mem_db, PROJECT_ID, "release-readiness", "t", "tester",
+    )
+    assert content["data_available"] is True
+    # 4 of the 8 non-deleted cases executed; 2 passed / 1 failed / 1 skipped.
+    assert content["kpis"]["coverage_percent"] == 50.0
+    assert content["kpis"]["pass_rate_percent"] == 50.0
+    assert content["kpis"]["failure_rate_percent"] == 25.0
+    assert content["recent_activity"]["tests_executed"] == 4
+    assert content["recent_activity"]["test_runs_started"] == 1
+
+
 def test_import_results_rejects_oversized_build_fields(http_client):
     payload = _junit_bytes(("[TC-007] login works", False))
     resp = http_client.post(
