@@ -46,7 +46,7 @@ import {
   Grid3X3,
   Trash2,
 } from 'lucide-react';
-import { testRunsAPI, testCasesAPI, sectionsAPI, usersAPI, testSuitesAPI, environmentsAPI, enumsAPI, testPlansAPI, getApiErrorMessage, type TestPlanTestCaseScope } from '@/lib/api';
+import { testRunsAPI, testCasesAPI, sectionsAPI, usersAPI, testSuitesAPI, environmentsAPI, enumsAPI, testPlansAPI, milestonesAPI, getApiErrorMessage, type TestPlanTestCaseScope } from '@/lib/api';
 import { TestRun, TestCase, TestCaseSection } from '@/types';
 import { entityKey } from '@/lib/utils';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -116,11 +116,13 @@ function ProjectTestRuns() {
   const [expandedSuites, setExpandedSuites] = useState<Set<number>>(new Set());
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
-  const [testRunSearchQuery, setTestRunSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [priorityFilter, setPriorityFilter] = useState('all');
-  const [assigneeFilter, setAssigneeFilter] = useState('all');
-  const [currentPage, setCurrentPage] = useState(1);
+  const [testRunSearchQuery, setTestRunSearchQuery] = useState(() => searchParams.get('q') || '');
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || 'all');
+  const [priorityFilter, setPriorityFilter] = useState(() => searchParams.get('priority') || 'all');
+  const [assigneeFilter, setAssigneeFilter] = useState(() => searchParams.get('assignee') || 'all');
+  const [currentPage, setCurrentPage] = useState(() => Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1));
+  const [linkedPlanName, setLinkedPlanName] = useState<string | null>(null);
+  const [linkedMilestoneName, setLinkedMilestoneName] = useState<string | null>(null);
   const [itemsPerPage, setItemsPerPage] = useState(6);
   const [isLoading, setIsLoading] = useState(true);
   const [isCreating, setIsCreating] = useState(false);
@@ -296,6 +298,12 @@ function ProjectTestRuns() {
     setCurrentPage(1);
     if ((linkedEnvironmentId || linkedTestPlanId || linkedMilestoneId) && currentProjectId) {
       navigate(`/projects/${currentProjectId}/test-runs`, { replace: true });
+    } else {
+      setSearchParams((previous) => {
+        const next = new URLSearchParams(previous);
+        ['q', 'status', 'priority', 'assignee', 'page'].forEach((key) => next.delete(key));
+        return next;
+      }, { replace: true });
     }
   };
 
@@ -472,6 +480,50 @@ function ProjectTestRuns() {
     setCurrentPage(1);
   }, [testRunSearchQuery, statusFilter, priorityFilter, assigneeFilter, linkedTestPlanId, linkedMilestoneId, linkedEnvironmentId, itemsPerPage]);
 
+  // Keep list filters/page shareable and reload-safe, like the run-detail
+  // table. Linked plan/milestone/environment/create params are preserved.
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+    const sync = (key: string, value: string, fallback: string) => {
+      if (value && value !== fallback) next.set(key, value);
+      else next.delete(key);
+    };
+    sync('q', testRunSearchQuery.trim(), '');
+    sync('status', statusFilter, 'all');
+    sync('priority', priorityFilter, 'all');
+    sync('assignee', assigneeFilter, 'all');
+    sync('page', currentPage > 1 ? String(currentPage) : '', '');
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [testRunSearchQuery, statusFilter, priorityFilter, assigneeFilter, currentPage]);
+
+  // Resolve linked-filter badges to names. Environments were previously only
+  // loaded while the create dialog was open, so the badge always showed the
+  // raw id; plan/milestone badges showed ids unconditionally.
+  useEffect(() => {
+    if (!linkedTestPlanId && !linkedMilestoneId && !linkedEnvironmentId) {
+      setLinkedPlanName(null);
+      setLinkedMilestoneName(null);
+      return;
+    }
+    let cancelled = false;
+    if (linkedEnvironmentId && currentProjectId) {
+      environmentsAPI.getAll(currentProjectId)
+        .then((rows) => { if (!cancelled) setEnvironments(Array.isArray(rows) ? rows : []); })
+        .catch(() => { /* badge falls back to the raw id */ });
+    }
+    if (linkedTestPlanId) {
+      testPlansAPI.getById(linkedTestPlanId)
+        .then((plan) => { if (!cancelled) setLinkedPlanName(plan?.title || null); })
+        .catch(() => { if (!cancelled) setLinkedPlanName(null); });
+    }
+    if (linkedMilestoneId) {
+      milestonesAPI.getById(linkedMilestoneId)
+        .then((milestone) => { if (!cancelled) setLinkedMilestoneName(milestone?.title || null); })
+        .catch(() => { if (!cancelled) setLinkedMilestoneName(null); });
+    }
+    return () => { cancelled = true; };
+  }, [linkedTestPlanId, linkedMilestoneId, linkedEnvironmentId, currentProjectId]);
+
   useEffect(() => {
     let cancelled = false;
     usersAPI.getAll().then((rows) => {
@@ -515,6 +567,7 @@ function ProjectTestRuns() {
     setPriority(defaultPriorityValue);
     setSelectedTestCases([]);
     setSearchQuery('');
+    setExpandedSuites(new Set());
     setExpandedSections(new Set());
     setTouchedFields({});
     setCreateError(null);
@@ -757,8 +810,8 @@ function ProjectTestRuns() {
   
   // Render section tree recursively
   const renderSection = (section: Section, level = 0) => {
-    const sectionTestCases = getTestCasesForSection(section).filter(matchesCase);
     const totalSectionTestCases = getTestCasesForSection(section);
+    const sectionTestCases = caseSearch ? totalSectionTestCases.filter(matchesCase) : totalSectionTestCases;
     if (sectionTestCases.length === 0) return null;
     const isExpanded = Boolean(caseSearch) || expandedSections.has(section.id.toString());
     const isAllSelected = sectionTestCases.length > 0 && sectionTestCases.every(tc => selectedCaseSet.has(tc.id));
@@ -795,7 +848,7 @@ function ProjectTestRuns() {
             <Folder className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
             <span className="truncate text-sm font-semibold text-slate-900 dark:text-white" title={section.name}>{section.name}</span>
             <Badge variant="secondary" className="shrink-0 bg-slate-100 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-              {totalSectionTestCases.length} {t('cases')}
+              {sectionTestCases.length} {t('cases')}
             </Badge>
           </div>
           <div className="flex shrink-0 gap-2">
@@ -1196,7 +1249,7 @@ function ProjectTestRuns() {
                           const suiteTestCases = testCases.filter(tc => tc.test_suite_id === suite.id);
                           const filteredSuiteTestCases = suiteTestCases.filter(matchesCase);
                           const displaySuiteTestCases = filteredSuiteTestCases.filter(tc => !(tc.section_id != null && knownSections.has(tc.section_id)));
-                          const isSuiteExpanded = Boolean(searchQuery) || expandedSuites.has(suite.id);
+                          const isSuiteExpanded = expandedSuites.has(suite.id);
                           
                           // Skip suite if no test cases match search
                           if (displaySuiteTestCases.length === 0) {
@@ -1246,7 +1299,7 @@ function ProjectTestRuns() {
                                 </div>
                               </div>
                             
-                              {/* Only show first 50 test cases per suite if not searching, otherwise show all matches */}
+                              {/* Only show first 50 test cases per suite until Load more, including while searching */}
                               <div className="divide-y divide-slate-100 bg-white dark:divide-slate-800 dark:bg-slate-900">
                                 {displaySuiteTestCases
                                   .slice(0, isSuiteExpanded ? undefined : 50)
@@ -1272,7 +1325,7 @@ function ProjectTestRuns() {
                                       </Badge>
                                     </label>
                                   ))}
-                                {!searchQuery && displaySuiteTestCases.length > 50 && !isSuiteExpanded && (
+                                {displaySuiteTestCases.length > 50 && !isSuiteExpanded && (
                                   <div className="bg-slate-50 px-4 py-2 text-center dark:bg-slate-950">
                                     <span className="me-2 text-xs text-slate-600 dark:text-slate-300">
                                       {t('showingTestCasesRange', { start: 1, end: 50, total: displaySuiteTestCases.length })}
@@ -1424,10 +1477,6 @@ function ProjectTestRuns() {
                   <SelectItem value="pending">{t('testRunStatusPending')}</SelectItem>
                   <SelectItem value="running">{t('testRunStatusRunning')}</SelectItem>
                   <SelectItem value="in_progress">{t('testRunStatusInProgress')}</SelectItem>
-                  <SelectItem value="passed">{t('testRunStatusPassed')}</SelectItem>
-                  <SelectItem value="failed">{t('testRunStatusFailed')}</SelectItem>
-                  <SelectItem value="skipped">{t('testRunStatusSkipped')}</SelectItem>
-                  <SelectItem value="blocked">{t('testRunStatusBlocked')}</SelectItem>
                   <SelectItem value="completed">{t('testRunStatusCompleted')}</SelectItem>
                 </SelectContent>
               </Select>
@@ -1467,22 +1516,29 @@ function ProjectTestRuns() {
               </Select>
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              onClick={clearTestRunFilters}
-              disabled={!hasActiveTestRunFilters}
-              className="lg:mb-0"
-            >
-              {t('clearFilters')}
-            </Button>
+            <div className="flex items-center gap-2 lg:mb-0">
+              {isLoading && testRuns.length > 0 && (
+                <span role="status" className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  {t('loading')}
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={clearTestRunFilters}
+                disabled={!hasActiveTestRunFilters}
+              >
+                {t('clearFilters')}
+              </Button>
+            </div>
           </div>
 
           {(linkedEnvironmentId || linkedTestPlanId || linkedMilestoneId) && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {linkedEnvironmentId && <Badge variant="secondary">{t('environmentLabel')}: {environments.find((env) => String(env.id) === String(linkedEnvironmentId))?.name ?? linkedEnvironmentId}</Badge>}
-              {linkedTestPlanId && <Badge variant="secondary">{t('testPlans')}: {linkedTestPlanId}</Badge>}
-              {linkedMilestoneId && <Badge variant="secondary">{t('milestones')}: {linkedMilestoneId}</Badge>}
+              {linkedTestPlanId && <Badge variant="secondary">{t('testPlans')}: {linkedPlanName ?? linkedTestPlanId}</Badge>}
+              {linkedMilestoneId && <Badge variant="secondary">{t('milestones')}: {linkedMilestoneName ?? linkedMilestoneId}</Badge>}
               <Button type="button" variant="ghost" size="sm" className="min-h-9" onClick={clearTestRunFilters}>{t('clearFilters')}</Button>
             </div>
           )}
@@ -1573,7 +1629,7 @@ function ProjectTestRuns() {
                           <span>{t('projectIdLabel')}: {run.project_id}</span>
                         </div>
                         <CardTitle className="line-clamp-2 text-lg leading-tight text-slate-950 dark:text-slate-50" title={run.name}>
-                          <a href={`/projects/${currentProjectId}/test-runs/${run.project_seq ?? run.id}`} onClick={(event) => { event.preventDefault(); navigate(`/projects/${currentProjectId}/test-runs/${run.project_seq ?? run.id}`); }} className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
+                          <a href={`/projects/${currentProjectId}/test-runs/${run.project_seq ?? run.id}`} onClick={(event) => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); navigate(`/projects/${currentProjectId}/test-runs/${run.project_seq ?? run.id}`); }} className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
                             {run.name}
                           </a>
                         </CardTitle>
