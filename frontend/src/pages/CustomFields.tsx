@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
-import { usePermissions } from '@/hooks/usePermissions';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,6 +7,7 @@ import { DateField } from '@/components/ui/DateField';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
+import { AlertTriangle } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
   Dialog,
@@ -54,15 +54,17 @@ import {
 import { Plus, Edit, Trash2, MoreHorizontal, Settings } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { customFieldsAPI } from '@/lib/api';
+import { customFieldsAPI, parseCustomFieldOptions } from '@/lib/api';
 import { CustomFieldDefinition, CustomFieldType } from '@/types';
 
 export function CustomFields() {
   const { projectId: urlProjectId } = useParams();
   const { t, isRTL, language } = useTranslation();
   const { toast } = useToast();
-  const { canWrite } = usePermissions();
   const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingField, setEditingField] = useState<CustomFieldDefinition | null>(null);
@@ -104,33 +106,41 @@ export function CustomFields() {
   const [futureOnly, setFutureOnly] = useState(false);
   const [pastOnly, setPastOnly] = useState(false);
 
-  const currentProjectId = urlProjectId && !isNaN(parseInt(urlProjectId)) ? parseInt(urlProjectId) : null;
+  const currentProjectId =
+    urlProjectId && /^\d+$/.test(urlProjectId) ? parseInt(urlProjectId, 10) : null;
   // Field definitions are project config: deletion is a manager+ action (testers
-  // can create/edit but not delete).
-  const { canManageProject } = useProjectPermissions(currentProjectId);
+  // can create/edit but not delete). Use the project-scoped write permission
+  // (not the global one) so Add/Edit gating matches the backend checks.
+  const { canWrite, canManageProject } = useProjectPermissions(currentProjectId);
 
   useEffect(() => {
-    if (currentProjectId) {
-      loadData();
-    }
-  }, [currentProjectId]);
-
-  const loadData = async () => {
     if (!currentProjectId) {
       setLoading(false);
-      toast({
-        title: t('error'),
-        description: t('invalidProjectId'),
-        variant: "destructive",
-      });
+      setLoadError(t('invalidProjectId'));
       return;
     }
-    
-    setLoading(true);
-    try {
-      const fields = await customFieldsAPI.getDefinitions(currentProjectId);
-      setCustomFields(fields);
-    } catch (error: any) {
+    const controller = new AbortController();
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const fields = await customFieldsAPI.getDefinitions(currentProjectId, undefined, controller.signal);
+        if (!cancelled) setCustomFields(Array.isArray(fields) ? fields : []);
+      } catch (error: any) {
+        if (cancelled || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') return;
+        if (!cancelled) handleLoadError(error);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [currentProjectId]);
+
+  const handleLoadError = (error: any) => {
       console.error('Failed to load custom fields:', error);
       let errorMessage = t('failedToLoadCustomFields');
       let title = t('error');
@@ -156,11 +166,27 @@ export function CustomFields() {
         errorMessage = error.response?.data?.detail || errorMessage;
       }
       
+      setLoadError(errorMessage);
       toast({
         title,
         description: errorMessage,
         variant: "destructive",
       });
+  };
+
+  const loadData = async () => {
+    if (!currentProjectId) {
+      setLoading(false);
+      setLoadError(t('invalidProjectId'));
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const fields = await customFieldsAPI.getDefinitions(currentProjectId);
+      setCustomFields(Array.isArray(fields) ? fields : []);
+    } catch (error: any) {
+      handleLoadError(error);
     } finally {
       setLoading(false);
     }
@@ -178,84 +204,162 @@ export function CustomFields() {
       .substring(0, 100) || 'field';
   };
 
-  useEffect(() => {
-    if (fieldName) {
-      // Only auto-generate slug if user hasn't manually edited it
-      const currentSlug = fieldSlug;
-      const generatedSlug = generateSlug(fieldName);
-      // If the current slug matches what would be generated from the original name, update it
-      if (!editingField || currentSlug === generateSlug(editingField.name)) {
-        setFieldSlug(generatedSlug);
-      }
-    }
-  }, [fieldName, editingField]);
+  const parseOptionsInput = (value: string): string[] =>
+    Array.from(new Set(value.split(',').map((opt) => opt.trim()).filter((opt) => opt.length > 0)));
 
-  // Auto-focus on name input when dialog opens
+  const currentOptions = parseOptionsInput(optionsInput);
+  const hasDuplicateOptions = optionsInput.split(',').map((o) => o.trim()).filter(Boolean).length !== currentOptions.length;
+
   useEffect(() => {
-    if (dialogOpen && fieldNameInputRef.current) {
-      setTimeout(() => fieldNameInputRef.current?.focus(), 100);
+    // Only auto-generate the slug until the user edits it manually (or is
+    // editing an existing field, whose slug is locked).
+    if (fieldName && !slugTouched && !editingField) {
+      setFieldSlug(generateSlug(fieldName));
     }
+  }, [fieldName, editingField, slugTouched]);
+
+  // Auto-focus on name input when dialog opens (cancelled on quick close)
+  useEffect(() => {
+    if (!dialogOpen) return;
+    const timer = setTimeout(() => fieldNameInputRef.current?.focus(), 100);
+    return () => clearTimeout(timer);
   }, [dialogOpen]);
 
-  // Track unsaved changes and validate
+  // Warn on browser navigation/refresh while the dialog has unsaved edits
   useEffect(() => {
+    if (!dialogOpen || !hasUnsavedChanges) return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [dialogOpen, hasUnsavedChanges]);
+
+  // Track unsaved changes (every editable aspect) and validate
+  useEffect(() => {
+    const initialRules = initialFieldState?.validation_rules || {};
+    const rulesChanged =
+      minLength !== (initialRules.min_length?.toString() || '') ||
+      maxLength !== (initialRules.max_length?.toString() || '') ||
+      regexPattern !== (initialRules.regex_pattern || '') ||
+      minValue !== (initialRules.min_value?.toString() || '') ||
+      maxValue !== (initialRules.max_value?.toString() || '') ||
+      integerOnly !== (initialRules.integer_only || false) ||
+      minDate !== ((initialRules.min_date || '').slice(0, 10)) ||
+      maxDate !== ((initialRules.max_date || '').slice(0, 10)) ||
+      futureOnly !== (initialRules.future_only || false) ||
+      pastOnly !== (initialRules.past_only || false);
+    const initialOptions = initialFieldState ? parseCustomFieldOptions(initialFieldState.options) : [];
+    const optionsChanged = currentOptions.join('\u0001') !== initialOptions.join('\u0001');
+    const initialEntityTypes = Array.isArray(initialFieldState?.entity_types) && initialFieldState.entity_types.length > 0
+      ? [...initialFieldState.entity_types].sort().join(',')
+      : 'test_case';
+    const entityTypesChanged = [...entityTypes].sort().join(',') !== initialEntityTypes;
+
     if (editingField && initialFieldState) {
-      // Compare against initial state when editing
-      const hasChanges = 
+      const hasChanges =
         fieldName !== initialFieldState.name ||
         fieldType !== initialFieldState.field_type ||
         fieldDescription !== (initialFieldState.description || '') ||
         fieldSlug !== (initialFieldState.slug || generateSlug(initialFieldState.name)) ||
-        isRequired !== initialFieldState.is_required;
+        isRequired !== initialFieldState.is_required ||
+        defaultValue !== (initialFieldState.default_value || '') ||
+        optionsChanged ||
+        entityTypesChanged ||
+        rulesChanged;
       setHasUnsavedChanges(hasChanges);
     } else {
-      // For new fields, check if any field has content
+      // For new fields, dirty once anything beyond the defaults is touched
       setHasUnsavedChanges(
-        fieldName.trim() !== '' || 
+        fieldName.trim() !== '' ||
         fieldDescription.trim() !== '' ||
-        fieldType !== ''
+        fieldSlug.trim() !== '' ||
+        fieldType !== '' ||
+        isRequired ||
+        (defaultValue !== '' && defaultValue !== 'none') ||
+        optionsInput.trim() !== '' ||
+        entityTypesChanged ||
+        rulesChanged
       );
     }
-    
-    // Validate field name uniqueness
+
+    // Validate field name uniqueness (trim-insensitive)
     const errors: Record<string, string> = {};
     if (fieldName.trim()) {
       const duplicateName = customFields.find(
-        f => f.name.toLowerCase() === fieldName.toLowerCase() && f.id !== editingField?.id
+        f => f.name.trim().toLowerCase() === fieldName.trim().toLowerCase() && f.id !== editingField?.id
       );
       if (duplicateName) {
         errors.fieldName = t('duplicateFieldName');
       }
     }
-    
-    // Validate slug uniqueness
+
+    // Validate slug uniqueness (trim-insensitive, legacy rows may lack slug)
     if (fieldSlug.trim()) {
       const duplicateSlug = customFields.find(
-        f => (f as any).slug?.toLowerCase() === fieldSlug.toLowerCase() && f.id !== editingField?.id
+        f => (f.slug || generateSlug(f.name)).trim().toLowerCase() === fieldSlug.trim().toLowerCase() && f.id !== editingField?.id
       );
       if (duplicateSlug) {
         errors.fieldSlug = t('duplicateFieldSlug');
       }
+      if (/\s/.test(fieldSlug)) {
+        errors.fieldSlug = t('customFieldSlugWhitespace');
+      }
     }
-    
+
+    // Options rules for select/multiselect
+    if (fieldType === 'select' || fieldType === 'multiselect') {
+      if (currentOptions.length === 0) {
+        errors.options = t('fieldRequired', { field: t('options') });
+      } else if (hasDuplicateOptions) {
+        errors.options = t('customFieldDuplicateOptions');
+      }
+    }
+
+    // Cross-field validation-rule checks
+    if ((fieldType === 'text' || fieldType === 'select' || fieldType === 'multiselect') && minLength && maxLength) {
+      if (parseInt(minLength, 10) > parseInt(maxLength, 10)) {
+        errors.minLength = t('customFieldMinExceedsMax');
+      }
+    }
+    if (fieldType === 'number' && minValue && maxValue && parseFloat(minValue) > parseFloat(maxValue)) {
+      errors.minValue = t('customFieldMinExceedsMax');
+    }
+    if (fieldType === 'date') {
+      if (minDate && maxDate && minDate > maxDate) {
+        errors.minDate = t('customFieldMinExceedsMax');
+      }
+      if (futureOnly && pastOnly) {
+        errors.futureOnly = t('customFieldFuturePastConflict');
+      }
+    }
+    if (fieldType === 'text' && regexPattern) {
+      try {
+        new RegExp(regexPattern);
+      } catch {
+        errors.regexPattern = t('customFieldInvalidRegex');
+      }
+    }
+    if (fieldType === 'select') {
+      if (minLength && parseInt(minLength, 10) > 1) {
+        errors.minLength = t('customFieldMinExceedsMax');
+      }
+      if (maxLength && parseInt(maxLength, 10) < 1) {
+        errors.maxLength = t('customFieldMinExceedsMax');
+      }
+    }
+
     setValidationErrors(errors);
-  }, [fieldName, fieldSlug, fieldDescription, fieldType, isRequired, customFields, editingField, initialFieldState]);
+  }, [fieldName, fieldSlug, fieldDescription, fieldType, isRequired, defaultValue, optionsInput, entityTypes, minLength, maxLength, regexPattern, minValue, maxValue, integerOnly, minDate, maxDate, futureOnly, pastOnly, customFields, editingField, initialFieldState, language]);
 
-  const handleCreateField = async () => {
-    if (!currentProjectId) {
-      toast({
-        title: t('error'),
-        description: t('invalidProjectId'),
-        variant: "destructive",
-      });
-      return;
-    }
+  const isSaving = isCreating || isUpdating;
+  const hasValidationErrors = Object.keys(validationErrors).length > 0;
 
-    // Build validation rules object
+  const buildValidationRules = (): Record<string, any> | null => {
     const rules: Record<string, any> = {};
     if (fieldType === 'text' || fieldType === 'select' || fieldType === 'multiselect') {
-      if (minLength) rules.min_length = parseInt(minLength);
-      if (maxLength) rules.max_length = parseInt(maxLength);
+      if (minLength) rules.min_length = parseInt(minLength, 10);
+      if (maxLength) rules.max_length = parseInt(maxLength, 10);
       if (regexPattern && fieldType === 'text') rules.regex_pattern = regexPattern;
     } else if (fieldType === 'number') {
       if (minValue) rules.min_value = parseFloat(minValue);
@@ -267,22 +371,49 @@ export function CustomFields() {
       if (futureOnly) rules.future_only = true;
       if (pastOnly) rules.past_only = true;
     }
+    return Object.keys(rules).length > 0 ? rules : null;
+  };
+
+  // Explicit nulls (not undefined) so updates can clear a previously stored
+  // default/options/rules instead of silently keeping them.
+  const buildDefinitionPayload = () => ({
+    name: fieldName.trim(),
+    field_type: fieldType,
+    description: fieldDescription,
+    is_required: isRequired,
+    slug: (fieldSlug.trim() || generateSlug(fieldName)).toLowerCase(),
+    default_value: defaultValue && defaultValue !== 'none' ? defaultValue : null,
+    options:
+      fieldType === 'select' || fieldType === 'multiselect'
+        ? currentOptions
+        : null,
+    validation_rules: buildValidationRules(),
+    entity_types: entityTypes.length > 0 ? entityTypes : ['test_case'],
+  });
+
+  const canSubmitForm =
+    !!fieldName.trim() &&
+    !!fieldType &&
+    !hasValidationErrors &&
+    !isSaving &&
+    !((fieldType === 'select' || fieldType === 'multiselect') && currentOptions.length === 0);
+
+  const handleCreateField = async () => {
+    if (isSaving || !canSubmitForm) return;
+    if (!currentProjectId) {
+      toast({
+        title: t('error'),
+        description: t('invalidProjectId'),
+        variant: "destructive",
+      });
+      return;
+    }
 
     try {
       setIsCreating(true);
       const newField = await customFieldsAPI.createDefinition({
-        name: fieldName,
-        field_type: fieldType,
-        description: fieldDescription,
+        ...buildDefinitionPayload(),
         project_id: currentProjectId,
-        is_required: isRequired,
-        slug: fieldSlug || generateSlug(fieldName),
-        default_value: fieldType === 'boolean' && defaultValue && defaultValue !== 'none' ? defaultValue : undefined,
-        options: (fieldType === 'select' || fieldType === 'multiselect') && fieldOptions.length > 0
-          ? fieldOptions
-          : undefined,
-        validation_rules: Object.keys(rules).length > 0 ? rules : undefined,
-        entity_types: entityTypes.length > 0 ? entityTypes : ['test_case'],
       });
 
       setCustomFields(prev => [...prev, newField]);
@@ -330,12 +461,14 @@ export function CustomFields() {
   };
 
   const handleDialogClose = (open: boolean) => {
+    if (!open && isSaving) return;
     if (!open && hasUnsavedChanges) {
       setShowUnsavedDialog(true);
     } else {
       setDialogOpen(open);
       if (!open) {
         resetForm();
+        setEditingField(null);
         setHasUnsavedChanges(false);
         setTouchedFields({});
         setInitialFieldState(null);
@@ -347,6 +480,7 @@ export function CustomFields() {
     setShowUnsavedDialog(false);
     if (discard) {
       resetForm();
+      setEditingField(null);
       setHasUnsavedChanges(false);
       setTouchedFields({});
       setDialogOpen(false);
@@ -355,8 +489,9 @@ export function CustomFields() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.ctrlKey && e.key === 'Enter') {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
+      if (!canSubmitForm) return;
       if (editingField) {
         handleUpdateField();
       } else {
@@ -365,7 +500,27 @@ export function CustomFields() {
     }
   };
 
+  // Switching type clears type-specific state so stale options/rules/default
+  // from the previous type cannot resurrect or leak into the payload.
+  const handleFieldTypeChange = (value: string) => {
+    setFieldType(value as CustomFieldType);
+    setFieldOptions([]);
+    setOptionsInput('');
+    setDefaultValue('');
+    setMinLength('');
+    setMaxLength('');
+    setRegexPattern('');
+    setMinValue('');
+    setMaxValue('');
+    setIntegerOnly(false);
+    setMinDate('');
+    setMaxDate('');
+    setFutureOnly(false);
+    setPastOnly(false);
+  };
+
   const handleEditField = (field: CustomFieldDefinition) => {
+    setSlugTouched(true);
     setEditingField(field);
     setInitialFieldState(field);
     setFieldName(field.name);
@@ -376,9 +531,9 @@ export function CustomFields() {
     setIsRequired(field.is_required);
     const existingTargets = Array.isArray(field.entity_types) ? field.entity_types : null;
     setEntityTypes(existingTargets && existingTargets.length > 0 ? existingTargets : ['test_case']);
-    // Load existing options if available
+    // Load existing options if available (accepts legacy dict shapes too)
     if (field.options && (field.field_type === 'select' || field.field_type === 'multiselect')) {
-      const optionsValues = Array.isArray(field.options) ? field.options : [];
+      const optionsValues = parseCustomFieldOptions(field.options);
       setFieldOptions(optionsValues);
       setOptionsInput(optionsValues.join(', '));
     } else {
@@ -393,51 +548,23 @@ export function CustomFields() {
     setMinValue(rules.min_value?.toString() || '');
     setMaxValue(rules.max_value?.toString() || '');
     setIntegerOnly(rules.integer_only || false);
-    setMinDate(rules.min_date || '');
-    setMaxDate(rules.max_date || '');
+    setMinDate((rules.min_date || '').slice(0, 10));
+    setMaxDate((rules.max_date || '').slice(0, 10));
     setFutureOnly(rules.future_only || false);
     setPastOnly(rules.past_only || false);
     setDialogOpen(true);
   };
 
   const handleUpdateField = async () => {
-    if (!editingField) return;
-
-    // Build validation rules object
-    const rules: Record<string, any> = {};
-    if (fieldType === 'text' || fieldType === 'select' || fieldType === 'multiselect') {
-      if (minLength) rules.min_length = parseInt(minLength);
-      if (maxLength) rules.max_length = parseInt(maxLength);
-      if (regexPattern && fieldType === 'text') rules.regex_pattern = regexPattern;
-    } else if (fieldType === 'number') {
-      if (minValue) rules.min_value = parseFloat(minValue);
-      if (maxValue) rules.max_value = parseFloat(maxValue);
-      if (integerOnly) rules.integer_only = true;
-    } else if (fieldType === 'date') {
-      if (minDate) rules.min_date = minDate;
-      if (maxDate) rules.max_date = maxDate;
-      if (futureOnly) rules.future_only = true;
-      if (pastOnly) rules.past_only = true;
-    }
+    if (!editingField || isSaving || !canSubmitForm) return;
 
     try {
       setIsUpdating(true);
-      const updatedField = await customFieldsAPI.updateDefinition(editingField.id, {
-        name: fieldName,
-        field_type: fieldType,
-        description: fieldDescription,
-        is_required: isRequired,
-        slug: fieldSlug,
-        default_value: fieldType === 'boolean' && defaultValue && defaultValue !== 'none' ? defaultValue : undefined,
-        options: (fieldType === 'select' || fieldType === 'multiselect') && fieldOptions.length > 0
-          ? fieldOptions
-          : undefined,
-        validation_rules: Object.keys(rules).length > 0 ? rules : undefined,
-        entity_types: entityTypes.length > 0 ? entityTypes : ['test_case'],
-      });
+      const updatedField = await customFieldsAPI.updateDefinition(editingField.id, buildDefinitionPayload());
 
       setCustomFields(prev => prev.map(f => f.id === editingField.id ? updatedField : f));
       resetForm();
+      setHasUnsavedChanges(false);
       setDialogOpen(false);
       setEditingField(null);
       setInitialFieldState(null);
@@ -487,7 +614,7 @@ export function CustomFields() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!fieldToDelete) return;
+    if (!fieldToDelete || isDeleting) return;
 
     try {
       setIsDeleting(true);
@@ -536,6 +663,7 @@ export function CustomFields() {
   };
 
   const resetForm = () => {
+    setSlugTouched(false);
     setFieldName('');
     setFieldType('');
     setFieldDescription('');
@@ -577,7 +705,7 @@ export function CustomFields() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold">{t('customFieldsTitle')}</h1>
-          <p className="text-gray-600">{t('customFieldsDescription')}</p>
+          <p className="text-muted-foreground">{t('customFieldsDescription')}</p>
         </div>
       </div>
 
@@ -586,7 +714,7 @@ export function CustomFields() {
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle>{t('customFieldDefinitions')}</CardTitle>
-                <p className="text-sm text-gray-600">{t('customFieldDefinitionsDesc')}</p>
+                <p className="text-sm text-muted-foreground">{t('customFieldDefinitionsDesc')}</p>
               </div>
               <Dialog open={dialogOpen} onOpenChange={handleDialogClose}>
                 {canWrite && (
@@ -602,36 +730,43 @@ export function CustomFields() {
                     <DialogTitle id="custom-field-dialog-title" className="text-xl font-semibold">
                       {editingField ? t('editCustomField') : t('createCustomField')}
                     </DialogTitle>
-                    <DialogDescription className="text-sm text-gray-500">
+                    <DialogDescription className="text-sm text-muted-foreground">
                       {editingField ? t('editCustomFieldDesc') : t('createCustomFieldDesc')}
                     </DialogDescription>
                   </DialogHeader>
                   <div className="space-y-4 py-2 max-h-[calc(90vh-200px)] overflow-y-auto px-4" role="form" aria-labelledby="custom-field-dialog-title">
                     {/* Field Name */}
                     <div className="space-y-2">
-                      <Label htmlFor="field-name" className="text-sm font-medium">{t('customFieldName')} <span className="text-red-500">*</span></Label>
+                      <Label htmlFor="field-name" className="text-sm font-medium">{t('customFieldName')} <span className="text-red-500" aria-hidden="true">*</span><span className="sr-only"> ({t('required')})</span></Label>
                       <Input
                         ref={fieldNameInputRef}
                         id="field-name"
                         value={fieldName}
+                        disabled={isSaving}
                         onChange={(e) => setFieldName(e.target.value)}
                         onBlur={() => setTouchedFields({...touchedFields, fieldName: true})}
                         className={
                           (touchedFields.fieldName && fieldName.trim() === '') || validationErrors.fieldName
-                            ? 'border-red-300 focus:border-red-500' 
+                            ? 'border-red-300 focus:border-red-500'
                             : ''
                         }
                         placeholder={t('enterFieldName')}
                         maxLength={100}
-                        aria-invalid={!!validationErrors.fieldName}
-                        aria-describedby={validationErrors.fieldName ? 'field-name-error' : undefined}
+                        required
+                        aria-required="true"
+                        aria-invalid={!!validationErrors.fieldName || (touchedFields.fieldName && fieldName.trim() === '')}
+                        aria-describedby={validationErrors.fieldName || (touchedFields.fieldName && fieldName.trim() === '') ? 'field-name-error' : undefined}
                       />
-                      {validationErrors.fieldName && (
-                        <p id="field-name-error" className="text-xs text-red-500">
+                      {validationErrors.fieldName ? (
+                        <p id="field-name-error" className="text-xs text-red-500" role="alert">
                           {validationErrors.fieldName}
                         </p>
-                      )}
-                      <div className="flex justify-end text-xs text-gray-500">
+                      ) : touchedFields.fieldName && fieldName.trim() === '' ? (
+                        <p id="field-name-error" className="text-xs text-red-500" role="alert">
+                          {t('fieldRequired', { field: t('customFieldName') })}
+                        </p>
+                      ) : null}
+                      <div className="flex justify-end text-xs text-muted-foreground">
                         <span>{fieldName.length}/100</span>
                       </div>
                     </div>
@@ -639,8 +774,8 @@ export function CustomFields() {
                     {/* Field Type */}
                     <div className="space-y-2">
                       <Label htmlFor="field-type" className="text-sm font-medium">{t('customFieldType')} <span className="text-red-500">*</span></Label>
-                      <Select value={fieldType} onValueChange={(value) => setFieldType(value as CustomFieldType)}>
-                        <SelectTrigger className="w-full" aria-required="true">
+                      <Select value={fieldType} onValueChange={handleFieldTypeChange}>
+                        <SelectTrigger id="field-type" className="w-full" aria-required="true">
                           <SelectValue placeholder={t('selectFieldType')} />
                         </SelectTrigger>
                         <SelectContent>
@@ -659,7 +794,7 @@ export function CustomFields() {
                       <div className="space-y-2">
                         <Label htmlFor="default-value" className="text-sm font-medium">{t('defaultValue')}</Label>
                         <Select value={defaultValue} onValueChange={setDefaultValue}>
-                          <SelectTrigger className="w-full">
+                          <SelectTrigger id="default-value" className="w-full">
                             <SelectValue placeholder={t('selectDefaultValue')} />
                           </SelectTrigger>
                           <SelectContent>
@@ -671,13 +806,47 @@ export function CustomFields() {
                       </div>
                     )}
 
-                    {/* Slug */}
+                    {/* Default Value for non-boolean types */}
+                    {fieldType && fieldType !== 'boolean' && (
+                      <div className="space-y-2">
+                        <Label htmlFor="default-value-input" className="text-sm font-medium">{t('defaultValue')}</Label>
+                        {fieldType === 'select' ? (
+                          <Select value={defaultValue || 'none'} onValueChange={(v) => setDefaultValue(v === 'none' ? '' : v)} disabled={isSaving}>
+                            <SelectTrigger id="default-value-input" className="w-full">
+                              <SelectValue placeholder={t('selectDefaultValue')} />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none">{t('noDefaultValue')}</SelectItem>
+                              {currentOptions.map((option) => (
+                                <SelectItem key={option} value={option}>{option}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : fieldType === 'date' ? (
+                          <DateField id="default-value-input" value={defaultValue} onChange={setDefaultValue} disabled={isSaving} />
+                        ) : (
+                          <Input
+                            id="default-value-input"
+                            type={fieldType === 'number' ? 'number' : 'text'}
+                            step={fieldType === 'number' ? 'any' : undefined}
+                            value={defaultValue}
+                            disabled={isSaving}
+                            onChange={(e) => setDefaultValue(e.target.value)}
+                            placeholder={t('enterCustomFieldValue')}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {/* Slug (locked while editing: external identifier) */}
                     <div className="space-y-2">
                       <Label htmlFor="field-slug" className="text-sm font-medium">{t('fieldSlug')}</Label>
                       <Input
                         id="field-slug"
+                        dir="ltr"
                         value={fieldSlug}
-                        onChange={(e) => setFieldSlug(e.target.value)}
+                        disabled={isSaving || !!editingField}
+                        onChange={(e) => { setSlugTouched(true); setFieldSlug(e.target.value); }}
                         onBlur={() => setTouchedFields({...touchedFields, fieldSlug: true})}
                         className={
                           validationErrors.fieldSlug ? 'border-red-300 focus:border-red-500' : ''
@@ -685,10 +854,13 @@ export function CustomFields() {
                         placeholder={t('fieldSlugPlaceholder')}
                         maxLength={100}
                         aria-invalid={!!validationErrors.fieldSlug}
-                        aria-describedby={validationErrors.fieldSlug ? 'field-slug-error' : undefined}
+                        aria-describedby={validationErrors.fieldSlug ? 'field-slug-error' : editingField ? 'field-slug-hint' : undefined}
                       />
+                      {editingField && (
+                        <p id="field-slug-hint" className="text-xs text-muted-foreground">{t('customFieldSlugLocked')}</p>
+                      )}
                       {validationErrors.fieldSlug && (
-                        <p id="field-slug-error" className="text-xs text-red-500">
+                        <p id="field-slug-error" className="text-xs text-red-500" role="alert">
                           {validationErrors.fieldSlug}
                         </p>
                       )}
@@ -699,6 +871,7 @@ export function CustomFields() {
                       <Label htmlFor="field-description" className="text-sm font-medium">{t('customFieldDescLabel')}</Label>
                       <Textarea
                         id="field-description"
+                        disabled={isSaving}
                         value={fieldDescription}
                         onChange={(e) => setFieldDescription(e.target.value)}
                         placeholder={t('customFieldDescPlaceholder')}
@@ -706,7 +879,7 @@ export function CustomFields() {
                         maxLength={500}
                         className="resize-none"
                       />
-                      <div className="flex justify-end text-xs text-gray-500">
+                      <div className="flex justify-end text-xs text-muted-foreground">
                         <span>{fieldDescription.length}/500</span>
                       </div>
                     </div>
@@ -714,23 +887,26 @@ export function CustomFields() {
                     {/* Options for select/multiselect */}
                     {(fieldType === 'select' || fieldType === 'multiselect') && (
                       <div className="space-y-2">
-                        <Label htmlFor="field-options" className="text-sm font-medium">{t('options')} <span className="text-red-500">*</span></Label>
+                        <Label htmlFor="field-options" className="text-sm font-medium">{t('options')} <span className="text-red-500" aria-hidden="true">*</span><span className="sr-only"> ({t('required')})</span></Label>
                         <Textarea
                           id="field-options"
                           value={optionsInput}
-                          onChange={(e) => setOptionsInput(e.target.value)}
+                          disabled={isSaving}
+                          onChange={(e) => {
+                            setOptionsInput(e.target.value);
+                            setFieldOptions(parseOptionsInput(e.target.value));
+                          }}
                           placeholder={t('optionsPlaceholder')}
                           rows={3}
-                          onBlur={() => {
-                            const options = optionsInput
-                              .split(',')
-                              .map(opt => opt.trim())
-                              .filter(opt => opt.length > 0);
-                            setFieldOptions(options);
-                          }}
+                          aria-required="true"
+                          aria-invalid={!!validationErrors.options}
+                          aria-describedby={validationErrors.options ? 'field-options-error' : 'field-options-helper'}
                           className="resize-none"
                         />
-                        <p className="text-xs text-gray-500">{t('optionsHelper')}</p>
+                        <p id="field-options-helper" className="text-xs text-muted-foreground">{t('optionsHelper')}</p>
+                        {validationErrors.options && (
+                          <p id="field-options-error" className="text-xs text-red-500" role="alert">{validationErrors.options}</p>
+                        )}
                         {fieldOptions.length > 0 && (
                           <div className="flex flex-wrap gap-2 mt-2">
                             {fieldOptions.map((option, index) => (
@@ -741,6 +917,8 @@ export function CustomFields() {
                                 {option}
                                 <button
                                   type="button"
+                                  aria-label={`${t('delete')} "${option}"`}
+                                  disabled={isSaving}
                                   onClick={() => {
                                     const newOptions = fieldOptions.filter((_, i) => i !== index);
                                     setFieldOptions(newOptions);
@@ -748,7 +926,7 @@ export function CustomFields() {
                                   }}
                                   className={`${isRTL ? 'mr-1.5' : 'ml-1.5'} hover:text-blue-900 transition-colors`}
                                 >
-                                  ×
+                                  <span aria-hidden="true">×</span>
                                 </button>
                               </span>
                             ))}
@@ -761,6 +939,11 @@ export function CustomFields() {
                     {fieldType && fieldType !== 'boolean' && (
                       <div className="space-y-4 pt-4 border-t">
                         <Label className="text-sm font-semibold">{t('validationRules')}</Label>
+                        {[validationErrors.minLength, validationErrors.maxLength, validationErrors.minValue, validationErrors.minDate, validationErrors.futureOnly, validationErrors.regexPattern]
+                          .filter(Boolean)
+                          .map((message, index) => (
+                            <p key={index} className="text-xs text-red-500" role="alert">{message}</p>
+                          ))}
                         
                         {/* Text/Select/Multiselect validation */}
                         {(fieldType === 'text' || fieldType === 'select' || fieldType === 'multiselect') && (
@@ -769,6 +952,7 @@ export function CustomFields() {
                               <Label htmlFor="min-length" className="text-xs">{t('minLength')}</Label>
                               <Input
                                 id="min-length"
+                                disabled={isSaving}
                                 type="number"
                                 min="0"
                                 value={minLength}
@@ -781,6 +965,7 @@ export function CustomFields() {
                               <Label htmlFor="max-length" className="text-xs">{t('maxLength')}</Label>
                               <Input
                                 id="max-length"
+                                disabled={isSaving}
                                 type="number"
                                 min="0"
                                 value={maxLength}
@@ -798,12 +983,14 @@ export function CustomFields() {
                             <Label htmlFor="regex-pattern" className="text-xs">{t('regexPattern')}</Label>
                             <Input
                               id="regex-pattern"
+                              dir="ltr"
+                              disabled={isSaving}
                               value={regexPattern}
                               onChange={(e) => setRegexPattern(e.target.value)}
                               placeholder={t('regexPatternPlaceholder')}
                               className="text-sm font-mono"
                             />
-                            <p className="text-xs text-gray-500">{t('regexPatternHelper')}</p>
+                            <p className="text-xs text-muted-foreground">{t('regexPatternHelper')}</p>
                           </div>
                         )}
 
@@ -815,6 +1002,7 @@ export function CustomFields() {
                                 <Label htmlFor="min-value" className="text-xs">{t('minValue')}</Label>
                                 <Input
                                   id="min-value"
+                                  disabled={isSaving}
                                   type="number"
                                   value={minValue}
                                   onChange={(e) => setMinValue(e.target.value)}
@@ -826,6 +1014,7 @@ export function CustomFields() {
                                 <Label htmlFor="max-value" className="text-xs">{t('maxValue')}</Label>
                                 <Input
                                   id="max-value"
+                                  disabled={isSaving}
                                   type="number"
                                   value={maxValue}
                                   onChange={(e) => setMaxValue(e.target.value)}
@@ -944,23 +1133,19 @@ export function CustomFields() {
                     </div>
                   </div>
                   <DialogFooter className="flex-col sm:flex-row gap-2 pt-4">
-                    <div className="text-xs text-gray-500 mb-2 sm:mb-0 sm:mr-auto">
+                    <div className="text-xs text-muted-foreground mb-2 sm:mb-0 sm:me-auto">
                       {t('ctrlEnterToSubmit')}
                     </div>
                     <Button
                       variant="outline"
+                      disabled={isSaving}
                       onClick={() => handleDialogClose(false)}
                     >
                       {t('cancel')}
                     </Button>
                     <Button
                       onClick={editingField ? handleUpdateField : handleCreateField}
-                      disabled={
-                        !fieldName.trim() || 
-                        !fieldType ||
-                        isCreating || 
-                        isUpdating
-                      }
+                      disabled={!canSubmitForm}
                     >
                       {isCreating || isUpdating ? t('saving') : (editingField ? t('updateField') : t('createField'))}
                     </Button>
@@ -978,11 +1163,11 @@ export function CustomFields() {
                     </DialogDescription>
                   </DialogHeader>
                   <DialogFooter>
-                    <Button variant="outline" onClick={() => handleUnsavedConfirm(false)}>
-                      {t('keepEditingModal')}
-                    </Button>
-                    <Button onClick={() => handleUnsavedConfirm(true)}>
+                    <Button variant="outline" onClick={() => handleUnsavedConfirm(true)}>
                       {t('discardChangesModal')}
+                    </Button>
+                    <Button onClick={() => handleUnsavedConfirm(false)}>
+                      {t('keepEditingModal')}
                     </Button>
                   </DialogFooter>
                 </DialogContent>
@@ -994,14 +1179,23 @@ export function CustomFields() {
                   <AlertDialogHeader>
                     <AlertDialogTitle>{t('deleteCustomField')}</AlertDialogTitle>
                     <AlertDialogDescription>
-                      {t('deleteCustomFieldConfirm')}
+                      {t('deleteCustomFieldConfirm')}{' '}
+                      {(() => {
+                        const target = customFields.find((f) => f.id === fieldToDelete);
+                        return target ? <strong>{target.name}</strong> : null;
+                      })()}{' '}
+                      {t('deleteCustomFieldValuesWarning')}
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel onClick={() => setShowDeleteDialog(false)} disabled={isDeleting}>
                       {t('cancel')}
                     </AlertDialogCancel>
-                    <AlertDialogAction onClick={handleConfirmDelete} disabled={isDeleting} className="bg-red-600 hover:bg-red-700">
+                    <AlertDialogAction
+                      onClick={(e) => { e.preventDefault(); handleConfirmDelete(); }}
+                      disabled={isDeleting}
+                      className="bg-red-600 hover:bg-red-700"
+                    >
                       {isDeleting ? t('deleting') : t('delete')}
                     </AlertDialogAction>
                   </AlertDialogFooter>
@@ -1014,7 +1208,28 @@ export function CustomFields() {
                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600" aria-hidden="true"></div>
                   <span className="sr-only">{t('loadingCustomFields')}</span>
                 </div>
+              ) : loadError ? (
+                <div className="flex flex-wrap items-center gap-3 py-4 text-sm text-destructive" role="alert">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{loadError}</span>
+                  {currentProjectId && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => void loadData()}>
+                      {t('retry')}
+                    </Button>
+                  )}
+                </div>
               ) : customFields.length > 0 ? (
+                <>
+                <div className="pb-3">
+                  <Input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t('searchCustomFields')}
+                    aria-label={t('searchCustomFields')}
+                    className="max-w-sm"
+                  />
+                </div>
+                <div className="overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1027,12 +1242,22 @@ export function CustomFields() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {customFields.map((field) => (
+                    {customFields
+                      .filter((field) => {
+                        const q = searchQuery.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          field.name.toLowerCase().includes(q) ||
+                          (field.description || '').toLowerCase().includes(q) ||
+                          field.field_type.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((field) => (
                       <TableRow key={field.id}>
-                        <TableCell className="font-medium" scope="row">{field.name}</TableCell>
+                        <TableCell className="font-medium break-words" scope="row">{field.name}</TableCell>
                         <TableCell>
-                          <Badge className={getFieldTypeColor(field.field_type)} aria-label={t('fieldTypeLabel', { type: field.field_type })}>
-                            {field.field_type}
+                          <Badge className={getFieldTypeColor(field.field_type)}>
+                            {{ text: t('textType'), number: t('numberType'), date: t('dateType'), boolean: t('booleanType'), select: t('selectType'), multiselect: t('multiselectType') }[field.field_type] || field.field_type}
                           </Badge>
                         </TableCell>
                         <TableCell className="max-w-xs truncate" title={field.description || ''}>
@@ -1061,7 +1286,7 @@ export function CustomFields() {
                           })()}
                         </TableCell>
                         <TableCell>
-                          {field.is_required && <Badge variant="secondary" aria-label={t('requiredBadge')}>
+                          {field.is_required && <Badge variant="secondary">
                             {t('requiredBadge')}
                           </Badge>}
                         </TableCell>
@@ -1077,20 +1302,20 @@ export function CustomFields() {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              <DropdownMenuItem 
-                                onClick={() => handleEditField(field)}
-                                onSelect={(e) => e.preventDefault()}
-                              >
-                                <Edit className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} aria-hidden="true" />
-                                {t('edit')}
-                              </DropdownMenuItem>
+                              {canWrite && (
+                                <DropdownMenuItem
+                                  onClick={() => handleEditField(field)}
+                                >
+                                  <Edit className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} aria-hidden="true" />
+                                  {t('edit')}
+                                </DropdownMenuItem>
+                              )}
                               {canManageProject && (
                                 <>
-                                  <DropdownMenuSeparator />
+                                  {canWrite && <DropdownMenuSeparator />}
                                   <DropdownMenuItem
                                     onClick={() => handleDeleteField(field.id)}
                                     className="text-red-600"
-                                    onSelect={(e) => e.preventDefault()}
                                   >
                                     <Trash2 className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} aria-hidden="true" />
                                     {t('delete')}
@@ -1104,11 +1329,22 @@ export function CustomFields() {
                     ))}
                   </TableBody>
                 </Table>
+                </div>
+                </>
               ) : (
                 <div className="text-center py-8" role="status" aria-live="polite">
-                  <Settings className="mx-auto h-12 w-12 text-gray-400" aria-hidden="true" />
-                  <h3 className="mt-2 text-sm font-semibold text-gray-900">{t('noCustomFields')}</h3>
-                  <p className="mt-1 text-sm text-gray-500">{t('noCustomFieldsDesc')}</p>
+                  <Settings className="mx-auto h-12 w-12 text-muted-foreground" aria-hidden="true" />
+                  <h3 className="mt-2 text-sm font-semibold text-foreground">{t('noCustomFields')}</h3>
+                  <p className="mt-1 text-sm text-muted-foreground">{t('noCustomFieldsDesc')}</p>
+                  {canWrite && (
+                    <Button
+                      className="mt-4"
+                      onClick={() => { resetForm(); setEditingField(null); setDialogOpen(true); }}
+                    >
+                      <Plus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} aria-hidden="true" />
+                      {t('addField')}
+                    </Button>
+                  )}
                 </div>
               )}
             </CardContent>
