@@ -617,7 +617,7 @@ _TQL_BUILDER_INSTRUCTIONS = (
     "`IS EMPTY` / `IS NOT EMPTY` for blank/non-blank.\n"
     "  - Combine with `AND`, `OR`, `NOT`, and parentheses for grouping.\n"
     "  - Functions: `currentUser()` for the signed-in user on user fields; `now()` and "
-    "relative dates like `-7d`, `-30d`, `-12h`, `2w` on date fields.\n"
+    "relative dates like `-7d`, `-30d`, `-12h`, `+2w` on date fields.\n"
     "  - Dates: write absolute dates as full ISO `YYYY-MM-DD` (e.g. `updated > 2026-06-09`) "
     "— always include a 4-digit year. Resolve relative or partial dates ('last week', "
     "'since June 9', 'yesterday') against the CURRENT DATE given below: a day/month with "
