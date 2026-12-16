@@ -5183,7 +5183,7 @@ export const ar = {
     aiGherkinConverted: 'Gherkin converted to {count} steps.',
     aiGherkinNoSteps: 'No Given/When/Then steps were found to convert.',
     aiGherkinApplyHint: 'Apply Gherkin keeps the BDD text (as a code block); Convert turns Given/When/Then into structured steps.',
-    quickActions: 'Quick Actions',
+    quickActions: 'إجراءات سريعة',
     markAsPassed: 'Mark as Passed',
     markAsFailed: 'Mark as Failed',
     markAsBlocked: 'Mark as Blocked',
