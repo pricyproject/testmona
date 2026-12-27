@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { testSuitesAPI, testCasesAPI, sectionsAPI } from '@/lib/api';
 import type { TestSuite } from '@/types';
+import { suiteForDisplay, suiteText } from '@/utils/testSuites';
 import type { SectionTreeNode } from '@/components/SectionTree';
 import { testCasesPageKeys } from './testCasesPage';
 import { testSuiteDetailKeys } from './testSuiteDetail';
@@ -28,7 +29,7 @@ export function useTestSuites(projectId: number | null) {
           signal,
         );
         const previousSize = all.size;
-        data.forEach((suite) => all.set(suite.id, suite));
+        data.forEach((suite) => all.set(suite.id, suiteForDisplay(suite)));
         if (data.length < SUITE_PAGE_SIZE) break;
         if (all.size === previousSize) throw new Error('Test suite pagination did not advance');
       }
@@ -49,19 +50,23 @@ export function useTestSuiteSelectionData(projectId: number | null, enabled: boo
         sectionsAPI.getProjectSectionHierarchy(projectId!, signal),
       ]);
       const sections = new Map<number, string>();
+      const suiteNames = new Map<number, string>();
       const walk = (nodes: SectionTreeNode[], parentPath: string): void => {
         for (const node of nodes) {
           const path = `${parentPath} / ${node.name}`;
           sections.set(node.id, path);
-          walk(node.subsections, path);
+          if (node.subsections?.length) walk(node.subsections, path);
         }
       };
       hierarchyData.hierarchy.forEach(({ sections, test_suite }) => {
-        walk(sections, test_suite.name);
+        const name = suiteText(test_suite.name);
+        suiteNames.set(test_suite.id, name);
+        walk(sections, name);
       });
       return {
         testCases: testCasesData,
         sections,
+        suiteNames,
       };
     },
     enabled: enabled && projectId != null,
@@ -71,7 +76,8 @@ export function useTestSuiteSelectionData(projectId: number | null, enabled: boo
 export function invalidateSuiteProjectData(queryClient: QueryClient, projectId: number | null) {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: testSuiteKeys.list(projectId) }),
-    queryClient.invalidateQueries({ queryKey: testSuiteKeys.selection(projectId) }),
+    // The creation dialog closes on success. Avoid reloading every project case on its way out.
+    queryClient.invalidateQueries({ queryKey: testSuiteKeys.selection(projectId), refetchType: 'none' }),
     queryClient.invalidateQueries({ queryKey: testSuiteDetailKeys.project(projectId) }),
     queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(projectId) }),
   ]);
@@ -89,7 +95,11 @@ export function useDeleteTestSuite(projectId: number | null) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: number) => testSuitesAPI.delete(id),
-    onSuccess: () => { void invalidateSuiteProjectData(queryClient, projectId); },
+    onSuccess: (_, id) => {
+      queryClient.setQueryData<TestSuite[]>(testSuiteKeys.list(projectId), (suites) =>
+        suites?.filter((suite) => suite.id !== id));
+      void invalidateSuiteProjectData(queryClient, projectId);
+    },
   });
 }
 

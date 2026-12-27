@@ -64,11 +64,12 @@ import { useDateFormat } from '@/hooks/useDateFormat';
 import { useProjectStore } from '@/stores/projectStore';
 import { isFeatureEnabled } from '@/lib/projectFeatures';
 import { SectionTree, SectionTreeNode } from '@/components/SectionTree';
+import { SuiteDiscardDialog } from '@/components/SuiteDiscardDialog';
+import { SUITE_DESCRIPTION_LIMIT, SUITE_NAME_LIMIT, SUITE_STATUSES, suiteForDisplay } from '@/utils/testSuites';
 
 const TEST_CASES_PER_PAGE = 10;
 const TEST_CASE_STATUSES = ['active', 'inactive', 'archived'] as const;
 const TEST_CASE_PRIORITIES = ['critical', 'high', 'medium', 'low'] as const;
-const SUITE_STATUSES = ['active', 'inactive', 'archived'] as const;
 
 const EMPTY_CASES: TestCase[] = [];
 const EMPTY_SECTIONS: SectionTreeNode[] = [];
@@ -233,6 +234,8 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     { name: '', description: '', status: 'active' },
   );
   const [editError, setEditError] = useState<string | null>(null);
+  const [discardTarget, setDiscardTarget] = useState<'suite' | 'section' | null>(null);
+  const initialEditForm = useRef(editForm);
 
   // Action loading flags
   const [isUpdating, setIsUpdating] = useState(false);
@@ -254,12 +257,15 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
 
   // Selection
   const [selectedTestCases, setSelectedTestCases] = useState<number[]>([]);
+  const selectedIds = useMemo(() => new Set(selectedTestCases), [selectedTestCases]);
+  const casesHeading = useRef<HTMLDivElement>(null);
 
   // Sections (folded in from former SectionManagement page)
   const [expandedSections, setExpandedSections] = useState<Set<number>>(new Set());
   const [isSectionFormOpen, setIsSectionFormOpen] = useState(false);
   const [editingSection, setEditingSection] = useState<SectionTreeNode | null>(null);
   const [sectionForm, setSectionForm] = useState<SectionFormState>(emptySectionForm);
+  const initialSectionForm = useRef(sectionForm);
   const [sectionFormErrors, setSectionFormErrors] = useState<
     Partial<Record<keyof SectionFormState, string>>
   >({});
@@ -301,19 +307,10 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     [searchParams, setSearchParams],
   );
 
-  const searchTimeoutRef = useRef<number | null>(null);
-
   // Debounce raw input → committed search query
   useEffect(() => {
-    if (searchTimeoutRef.current !== null) {
-      window.clearTimeout(searchTimeoutRef.current);
-    }
-    searchTimeoutRef.current = window.setTimeout(() => {
-      setSearchQuery(searchInput);
-    }, 250);
-    return () => {
-      if (searchTimeoutRef.current !== null) window.clearTimeout(searchTimeoutRef.current);
-    };
+    const timer = window.setTimeout(() => setSearchQuery(searchInput), 250);
+    return () => window.clearTimeout(timer);
   }, [searchInput]);
 
   useEffect(() => {
@@ -322,10 +319,11 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
 
   const detailEnabled = !suiteIdLoading && !!numericSuiteId && !!numericProjectId;
   const detailQuery = useTestSuiteDetail(numericProjectId, numericSuiteId, detailEnabled);
-  const testSuite = detailQuery.data?.suite;
+  const rawSuite = detailQuery.data?.suite;
+  const testSuite = useMemo(() => rawSuite && suiteForDisplay(rawSuite), [rawSuite]);
   const testCases = detailQuery.data?.testCases ?? EMPTY_CASES;
   const detailKey = testSuiteDetailKeys.detail(numericProjectId, numericSuiteId);
-  const sectionsQuery = useTestSuiteSections(numericProjectId, numericSuiteId, !!testSuite);
+  const sectionsQuery = useTestSuiteSections(numericProjectId, numericSuiteId, detailEnabled);
   const sections = sectionsQuery.data ?? EMPTY_SECTIONS;
   const refreshProjectData = () => invalidateSuiteProjectData(queryClient, numericProjectId);
   const loading = suiteIdLoading || (detailEnabled && detailQuery.isLoading);
@@ -457,6 +455,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
       filtered = filtered.filter(
         (tc) =>
           tc.title.toLowerCase().includes(trimmed) ||
+          tc.reference?.toLowerCase().includes(trimmed) ||
           (tc.description && tc.description.toLowerCase().includes(trimmed)) ||
           (tc.preconditions && tc.preconditions.toLowerCase().includes(trimmed)) ||
           (tc.tags || []).some((tag) => tag.name.toLowerCase().includes(trimmed)),
@@ -493,14 +492,18 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     });
   }, [filteredTestCases]);
 
+  const flat = useMemo(() => flattenSectionTree(sections), [sections]);
+  const statusOptions = useMemo(() => [...new Set([...TEST_CASE_STATUSES,
+    ...testCases.map((tc) => tc.status).filter(Boolean)])], [testCases]);
+  const priorityOptions = useMemo(() => [...new Set([...TEST_CASE_PRIORITIES,
+    ...testCases.map((tc) => tc.priority).filter(Boolean)])], [testCases]);
   const parentSectionOptions = useMemo(() => {
-    const flat = flattenSectionTree(sections);
     if (!editingSection) return flat;
     const latest = findSectionInTree(sections, editingSection.id);
     if (!latest) return [];
     const blocked = collectSectionDescendantIds(latest);
     return flat.filter((opt) => !blocked.has(opt.id));
-  }, [sections, editingSection]);
+  }, [sections, flat, editingSection]);
 
   const paginationInfo = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(filteredTestCases.length / TEST_CASES_PER_PAGE));
@@ -519,6 +522,8 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     (page: number) => {
       if (page >= 1 && page <= paginationInfo.totalPages) {
         setCurrentPage(page);
+        casesHeading.current?.focus({ preventScroll: true });
+        casesHeading.current?.scrollIntoView({ block: 'start' });
       }
     },
     [paginationInfo.totalPages],
@@ -535,29 +540,38 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
 
   const openEditDialog = () => {
     if (!canWrite || !testSuite) return;
-    setEditForm({
+    initialEditForm.current = {
       name: testSuite.name,
       description: testSuite.description || '',
       status: testSuite.status,
-    });
+    };
+    setEditForm(initialEditForm.current);
     setEditError(null);
     setIsEditDialogOpen(true);
   };
 
+  const requestEditClose = () => {
+    if (isUpdating || discardTarget) return;
+    const initial = initialEditForm.current;
+    if (editForm.name !== initial.name || editForm.description !== initial.description || editForm.status !== initial.status) {
+      setDiscardTarget('suite');
+    } else setIsEditDialogOpen(false);
+  };
+
   const handleSaveEdit = async () => {
-    if (!canWrite || !testSuite || isUpdating) return;
+    if (!canWrite || !testSuite || isUpdating || discardTarget) return;
     const trimmedName = editForm.name.trim();
     if (!trimmedName) {
       setEditError(t('testSuiteNameRequired'));
       return;
     }
-    if (trimmedName.length > 255) {
-      setEditError(t('testSuiteNameLengthError'));
+    if (Array.from(trimmedName).length > SUITE_NAME_LIMIT) {
+      setEditError(t('testSuiteNameLengthError', { max: SUITE_NAME_LIMIT }));
       return;
     }
     const trimmedDescription = editForm.description.trim();
-    if (trimmedDescription.length > 1000) {
-      setEditError(t('descriptionLengthError'));
+    if (trimmedDescription.length > SUITE_DESCRIPTION_LIMIT) {
+      setEditError(t('descriptionLengthError', { max: SUITE_DESCRIPTION_LIMIT }));
       return;
     }
 
@@ -689,10 +703,11 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
 
   const openCreateSection = (parent?: SectionTreeNode | null) => {
     setEditingSection(null);
-    setSectionForm({
+    initialSectionForm.current = {
       ...emptySectionForm,
       parent_section_id: parent ? String(parent.id) : '',
-    });
+    };
+    setSectionForm(initialSectionForm.current);
     setSectionFormErrors({});
     setSectionFormError(null);
     setIsSectionFormOpen(true);
@@ -700,18 +715,27 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
 
   const openEditSection = (section: SectionTreeNode) => {
     setEditingSection(section);
-    setSectionForm({
+    initialSectionForm.current = {
       name: section.name,
       description: section.description || '',
       parent_section_id: section.parent_section_id ? String(section.parent_section_id) : '',
-    });
+    };
+    setSectionForm(initialSectionForm.current);
     setSectionFormErrors({});
     setSectionFormError(null);
     setIsSectionFormOpen(true);
   };
 
   const closeSectionForm = (force = false) => {
-    if (!force && isSavingSection) return;
+    if (!force) {
+      if (isSavingSection || discardTarget) return;
+      const initial = initialSectionForm.current;
+      if (sectionForm.name !== initial.name || sectionForm.description !== initial.description ||
+          sectionForm.parent_section_id !== initial.parent_section_id) {
+        setDiscardTarget('section');
+        return;
+      }
+    }
     setIsSectionFormOpen(false);
     setEditingSection(null);
     setSectionForm(emptySectionForm);
@@ -729,7 +753,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
   };
 
   const handleSaveSection = async () => {
-    if (!canWrite || !testSuite || isSavingSection) return;
+    if (!canWrite || !testSuite || isSavingSection || discardTarget) return;
     if (!validateSectionForm()) return;
     const parentId = sectionForm.parent_section_id ? Number(sectionForm.parent_section_id) : null;
     if (parentId !== null && !parentSectionOptions.some(({ id }) => id === parentId)) {
@@ -926,10 +950,8 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     !!searchInput || searchQuery !== '' || statusFilter !== 'all' || priorityFilter !== 'all';
 
   const caseCount = Math.max(testCases.length, testSuite.test_case_count ?? 0);
-  const sectionCount = Math.max(testSuite.section_count ?? 0, flattenSectionTree(sections).length);
+  const sectionCount = Math.max(testSuite.section_count ?? 0, flat.length);
   const hasCasesOrSections = caseCount > 0 || sectionCount > 0;
-  const statusOptions = [...new Set([...TEST_CASE_STATUSES, ...testCases.map((testCase) => testCase.status).filter(Boolean)])];
-  const priorityOptions = [...new Set([...TEST_CASE_PRIORITIES, ...testCases.map((testCase) => testCase.priority).filter(Boolean)])];
 
   return (
     <div className="space-y-6" dir={isRTL ? 'rtl' : 'ltr'}>
@@ -951,7 +973,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
             {t('back')}
           </Button>
           <div className="min-w-0">
-            <h1 className="truncate text-3xl font-bold">{testSuite.name}</h1>
+            <h1 className="wrap-anywhere text-3xl font-bold">{testSuite.name}</h1>
             <p className="text-gray-600 dark:text-gray-400">{t('testSuiteDetails')}</p>
           </div>
         </div>
@@ -1205,7 +1227,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
       </Card>
 
       <Card>
-        <CardHeader>
+        <CardHeader ref={casesHeading} tabIndex={-1} className="scroll-mt-20">
           <CardTitle>{t('testCasesCount', { count: filteredTestCases.length })}</CardTitle>
           <div className="mt-4 flex flex-col gap-3">
             <div className="flex flex-col gap-3 sm:flex-row">
@@ -1215,6 +1237,8 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
                 />
                 <Input
                   value={searchInput}
+                  type="search"
+                  aria-label={t('searchTestCasesPlaceholder')}
                   placeholder={t('searchTestCasesPlaceholder')}
                   onChange={(e) => setSearchInput(e.target.value)}
                   className={isRTL ? 'pr-10' : 'pl-10'}
@@ -1254,7 +1278,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
                   variant="outline"
                   size="sm"
                   onClick={selectAllFiltered}
-                  disabled={filteredTestCases.length === 0}
+                  disabled={filteredTestCases.length === 0 || searchInput !== searchQuery || isBulkActionLoading}
                 >
                   <CheckSquare className={`h-4 w-4 ${isRTL ? 'ml-1' : 'mr-1'}`} />
                   {t('selectAllCount', { count: filteredTestCases.length })}
@@ -1330,18 +1354,18 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
                   key={testCase.id}
                   className="rounded-lg border p-4 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
                     <div className="flex min-w-0 flex-1 items-start gap-3">
                       {canDelete && <Checkbox
                         aria-label={testCase.title}
-                        checked={selectedTestCases.includes(testCase.id)}
+                        checked={selectedIds.has(testCase.id)}
                         onCheckedChange={() => toggleTestCaseSelection(testCase.id)}
                         className="mt-1 shrink-0"
                       />}
                       <div className="min-w-0 flex-1">
                         <div className="mb-2 flex items-center gap-3">
                           <FileText className="h-4 w-4 shrink-0 text-gray-400" />
-                          <h4 className="truncate font-medium text-gray-900 dark:text-white">{testCase.title}</h4>
+                          <h4 className="wrap-anywhere font-medium text-gray-900 dark:text-white">{testCase.title}</h4>
                         </div>
                         {testCase.description && (
                           <p className="mb-3 line-clamp-2 text-sm text-gray-600 dark:text-gray-400">
@@ -1400,7 +1424,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
                     >
                       <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
                     </Button>
-                    <div className="flex items-center gap-1">
+                    <div className="hidden items-center gap-1 sm:flex">
                       {Array.from({ length: Math.min(5, paginationInfo.totalPages) }, (_, i) => {
                         let pageNum: number;
                         if (paginationInfo.totalPages <= 5) {
@@ -1445,7 +1469,12 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
       </Card>
 
       {/* Edit dialog */}
-      <Dialog open={isEditDialogOpen} onOpenChange={(open) => (isUpdating ? null : setIsEditDialogOpen(open))}>
+      <SuiteDiscardDialog open={discardTarget !== null} onDecision={(discard) => {
+        if (discard && discardTarget === 'suite') setIsEditDialogOpen(false);
+        if (discard && discardTarget === 'section') closeSectionForm(true);
+        setDiscardTarget(null);
+      }} />
+      <Dialog open={isEditDialogOpen} onOpenChange={(open) => { if (!open) requestEditClose(); }}>
         <DialogContent
           isRTL={isRTL}
           className="sm:max-w-[460px]"
@@ -1467,14 +1496,15 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
               </Label>
               <Input
                 id="suite-name"
+                required
                 disabled={isUpdating}
                 value={editForm.name}
                 onChange={(e) => setEditForm((prev) => ({ ...prev, name: e.target.value }))}
                 placeholder={t('enterTestSuiteName')}
-                maxLength={255}
+                maxLength={SUITE_NAME_LIMIT}
                 autoComplete="off"
               />
-              <p className="text-right text-xs text-muted-foreground">{editForm.name.length}/255</p>
+              <p className="text-end text-xs text-muted-foreground">{editForm.name.length}/{SUITE_NAME_LIMIT}</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="suite-description">{t('description')}</Label>
@@ -1485,9 +1515,9 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
                 onChange={(e) => setEditForm((prev) => ({ ...prev, description: e.target.value }))}
                 placeholder={t('enterTestSuiteDescription')}
                 rows={4}
-                maxLength={1000}
+                maxLength={SUITE_DESCRIPTION_LIMIT}
               />
-              <p className="text-right text-xs text-muted-foreground">{editForm.description.length}/1000</p>
+              <p className="text-end text-xs text-muted-foreground">{editForm.description.length}/{SUITE_DESCRIPTION_LIMIT}</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="suite-status">{t('statusLabel')}</Label>
@@ -1519,10 +1549,10 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsEditDialogOpen(false)} disabled={isUpdating}>
+            <Button variant="outline" onClick={requestEditClose} disabled={isUpdating}>
               {t('cancel')}
             </Button>
-            <Button onClick={handleSaveEdit} disabled={!editForm.name.trim() || isUpdating}>
+            <Button onClick={handleSaveEdit} disabled={!canWrite || !editForm.name.trim() || isUpdating}>
               {isUpdating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {t('saveChanges')}
             </Button>
@@ -1606,6 +1636,8 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
               </Label>
               <Input
                 id="section-name"
+                required
+                aria-invalid={!!sectionFormErrors.name}
                 disabled={isSavingSection}
                 value={sectionForm.name}
                 maxLength={255}
@@ -1685,7 +1717,7 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
             </Button>
             <Button
               onClick={handleSaveSection}
-              disabled={isSavingSection || !sectionForm.name.trim()}
+              disabled={!canWrite || isSavingSection || !sectionForm.name.trim()}
             >
               {isSavingSection && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {editingSection ? t('saveChanges') : t('createSection')}

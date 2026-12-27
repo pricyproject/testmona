@@ -73,8 +73,10 @@ const TabsTrigger = React.forwardRef<
     const forward = isRtl ? "ArrowLeft" : "ArrowRight"
     const backward = isRtl ? "ArrowRight" : "ArrowLeft"
     let next: number
-    if (event.key === forward || event.key === "Home") next = 0
-    else if (event.key === backward || event.key === "End") next = triggers.length - 1
+    if (event.key === forward) next = (index + 1) % triggers.length
+    else if (event.key === backward) next = (index + triggers.length - 1) % triggers.length
+    else if (event.key === "Home") next = 0
+    else if (event.key === "End") next = triggers.length - 1
     else return
     event.preventDefault()
     triggers[next]?.focus()
