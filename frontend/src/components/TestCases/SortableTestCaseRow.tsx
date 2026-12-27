@@ -35,7 +35,7 @@ interface SortableTestCaseRowProps {
   canDrag: boolean;
   canReorder: boolean;
   getTestCaseDetailUrl: (id: number) => string;
-  selectedTestCases: number[];
+  isSelected: boolean;
   handleSelectTestCase: (id: number, checked: boolean) => void;
   getTypeBadge: (type: string) => BadgeStyle;
   getPriorityBadge: (priority: string) => BadgeStyle;
@@ -60,7 +60,7 @@ export function SortableTestCaseRow({
   canDrag,
   canReorder,
   getTestCaseDetailUrl,
-  selectedTestCases,
+  isSelected,
   handleSelectTestCase,
   getTypeBadge,
   getPriorityBadge,
@@ -86,7 +86,6 @@ export function SortableTestCaseRow({
     transform: CSS.Transform.toString(transform),
     transition,
   };
-  const isSelected = selectedTestCases.includes(testCase.id);
   const automationToken = testCaseAutomationToken(testCase, projectId);
   const handleCopyAutomationToken = async () => {
     const copied = await copyToClipboard(automationToken);
@@ -133,10 +132,10 @@ export function SortableTestCaseRow({
           {entityKey('TC', testCase)}
         </Button>
       </TableCell>
-      <TableCell className="font-medium py-2 text-sm">
+      <TableCell className="min-w-48 max-w-md font-medium py-2 text-sm">
         <Button
           variant="link"
-          className="p-0 h-auto font-medium text-sm text-start hover:text-blue-800"
+          className="h-auto max-w-full justify-start whitespace-normal p-0 text-start text-sm font-medium [overflow-wrap:anywhere] hover:text-blue-800"
           onClick={() => navigate(getTestCaseDetailUrl(testCase.project_seq ?? testCase.id))}
         >
           {testCase.title}

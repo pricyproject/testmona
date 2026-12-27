@@ -290,9 +290,9 @@ export function TestCases() {
   const [testSuites, setTestSuites] = useState<SuiteSummary[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [scope, setScope] = useState('all');
-  const linkedSection = urlSectionId ? findSectionById(sections, urlSectionId) : null;
+  const linkedSection = useMemo(() => urlSectionId ? findSectionById(sections, urlSectionId) : null, [sections, urlSectionId]);
   const unresolvedSection = Boolean(urlSectionId && !linkedSection);
-  const selectedSection = linkedSection ?? findSectionById(sections, scope);
+  const selectedSection = useMemo(() => linkedSection ?? findSectionById(sections, scope), [linkedSection, sections, scope]);
   const requestedSuiteId = selectedSection?.test_suite_id ?? getSuiteIdFromSelectionValue(scope);
   const scopedSuiteId = testSuites.some((suite) => suite.id === requestedSuiteId) ? requestedSuiteId : null;
   const selectedTestSuite = selectedSection?.id ?? (scopedSuiteId ? scope : 'all');
@@ -308,7 +308,12 @@ export function TestCases() {
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importDestination, setImportDestination] = useState<{ suiteId: number; sectionId?: number } | null>(null);
-  const importPending = useRef(false);
+  const [importPending, setImportPending] = useState(false);
+  const [importDirty, setImportDirty] = useState(false);
+  const [discardImport, setDiscardImport] = useState<'close' | 'replace' | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const importSections = useMemo(() => sections.filter((section) => section.test_suite_id === importDestination?.suiteId), [sections, importDestination]);
+  const importSuite = testSuites.find((suite) => suite.id === importDestination?.suiteId);
   const [isImportDragActive, setIsImportDragActive] = useState(false);
   const [sectionSearchQuery, setSectionSearchQuery] = useState<string>('');
 
@@ -329,6 +334,7 @@ export function TestCases() {
 
   // Bulk actions state
   const [selectedTestCases, setSelectedTestCases] = useState<number[]>([]);
+  const selectedIds = useMemo(() => new Set(selectedTestCases), [selectedTestCases]);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [isBulkExecuting, setIsBulkExecuting] = useState(false);
 
@@ -367,9 +373,9 @@ export function TestCases() {
         backgroundColor: `${dbTestType.color}20`,
         borderColor: dbTestType.color,
         color: dbTestType.color,
-        borderLeftWidth: '4px',
-        borderLeftStyle: 'solid',
-        paddingLeft: '8px'
+        borderInlineStartWidth: '4px',
+        borderInlineStartStyle: 'solid',
+        paddingInlineStart: '8px'
       };
     }
 
@@ -396,9 +402,9 @@ export function TestCases() {
         backgroundColor: `${dbPriority.color}20`,
         borderColor: dbPriority.color,
         color: dbPriority.color,
-        borderLeftWidth: '4px',
-        borderLeftStyle: 'solid',
-        paddingLeft: '8px'
+        borderInlineStartWidth: '4px',
+        borderInlineStartStyle: 'solid',
+        paddingInlineStart: '8px'
       };
     }
 
@@ -1135,7 +1141,17 @@ export function TestCases() {
 
   useEffect(() => {
     setSelectedTestCases([]);
-  }, [selectedTestSuite, unresolvedSection]);
+  }, [currentProjectId, selectedTestSuite, unresolvedSection]);
+
+  // Keep selection across pages, but never act on cases hidden by a filter or removed on refresh.
+  useEffect(() => {
+    setSelectedTestCases((previous) => {
+      if (!previous.length) return previous;
+      const visible = new Set(filteredAndSortedTestCases.map(({ id }) => id));
+      const next = previous.filter((id) => visible.has(id));
+      return next.length === previous.length ? previous : next;
+    });
+  }, [filteredAndSortedTestCases]);
 
   // Pagination logic using filtered data
   const totalPages = Math.ceil(filteredAndSortedTestCases.length / itemsPerPage);
@@ -1144,7 +1160,8 @@ export function TestCases() {
   const safePage = Math.min(Math.max(1, currentPage), Math.max(1, totalPages));
   const startIndex = (safePage - 1) * itemsPerPage;
   const endIndex = Math.min(startIndex + itemsPerPage, filteredAndSortedTestCases.length);
-  const paginatedTestCases = filteredAndSortedTestCases.slice(startIndex, startIndex + itemsPerPage);
+  const paginatedTestCases = useMemo(() => filteredAndSortedTestCases.slice(startIndex, endIndex), [filteredAndSortedTestCases, startIndex, endIndex]);
+  const pageIds = useMemo(() => paginatedTestCases.map(({ id }) => id), [paginatedTestCases]);
 
   // Validation functions
   const validateField = (field: string, value: any): string => {
@@ -1756,7 +1773,7 @@ export function TestCases() {
       // Get the selected test cases data and fill relations that are not always present in list responses.
       const selectedTestData = await Promise.all(
         apiTestCases
-          .filter(tc => selectedTestCases.includes(tc.id))
+          .filter(tc => selectedIds.has(tc.id))
           .map(async (tc) => {
             const [testSteps, customFieldValues] = await Promise.all([
               tc.test_steps ?? (tc.is_multistep ? testCasesAPI.getSteps(tc.id) : []),
@@ -1857,8 +1874,9 @@ export function TestCases() {
   };
 
   const handleExportCSV = async () => {
-    if (!currentProjectId) return;
+    if (!currentProjectId || exporting || unresolvedSection) return;
 
+    setExporting(true);
     try {
       const result = await importExportAPI.exportTestCases(scopedSuiteId ?? undefined, 'csv', {
         projectId: currentProjectId,
@@ -1890,6 +1908,8 @@ export function TestCases() {
         description: getApiErrorMessage(error, t('failedToExportTestCases')),
         variant: "destructive",
       });
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -1899,12 +1919,20 @@ export function TestCases() {
     setIsImportDialogOpen(true);
   };
 
-  const closeImportDialog = () => {
-    if (importPending.current) return;
-    setIsImportDialogOpen(false);
+  const leaveImport = (action: 'close' | 'replace', confirmed = false) => {
+    if (importPending) return;
+    if (importDirty && !confirmed) {
+      setDiscardImport(action);
+      return;
+    }
+    setDiscardImport(null);
+    setImportDirty(false);
     setImportFile(null);
-    setImportDestination(null);
     setIsImportDragActive(false);
+    if (action === 'close') {
+      setIsImportDialogOpen(false);
+      setImportDestination(null);
+    }
   };
 
   const validateAndSetImportFile = useCallback((file: File | undefined | null): boolean => {
@@ -1950,7 +1978,6 @@ export function TestCases() {
   // Bulk actions
   const handleSelectAll = (checked: boolean | "indeterminate") => {
     const isChecked = checked === true;
-    const pageIds = paginatedTestCases.map(tc => tc.id);
     if (isChecked) {
       // Merge with existing selection so other pages stay selected.
       setSelectedTestCases(prev => Array.from(new Set([...prev, ...pageIds])));
@@ -2343,8 +2370,8 @@ export function TestCases() {
             </div>
           </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void Promise.all([loadTestCases(), loadSections()])} title={t('refreshTestCases')} aria-label={t('refreshTestCases')}>
-            <RefreshCw className="h-4 w-4" />
+          <Button variant="outline" size="sm" disabled={testCasesQuery.isFetching || isTestSuiteLoading} onClick={() => void Promise.all([loadTestCases(), loadSections()])} title={t('refreshTestCases')} aria-label={t('refreshTestCases')}>
+            <RefreshCw className={`h-4 w-4 ${testCasesQuery.isFetching || isTestSuiteLoading ? 'animate-spin' : ''}`} />
           </Button>
           <Button variant={manualOrder ? 'secondary' : 'outline'} size="sm" onClick={toggleManualOrder} aria-pressed={manualOrder}>
             {t('testCaseManualOrder')}
@@ -2361,11 +2388,11 @@ export function TestCases() {
               {t('openTestSuiteToManageSections')}
             </Button>
           )}
-          <Button variant="outline" onClick={handleExportCSV} disabled={unresolvedSection}>
-            <Download className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
+          <Button variant="outline" onClick={handleExportCSV} disabled={exporting || unresolvedSection || !currentProjectId} aria-busy={exporting}>
+            {exporting ? <RefreshCw className="me-2 h-4 w-4 animate-spin" /> : <Download className="me-2 h-4 w-4" />}
             {t('exportCSV')}
           </Button>
-          {canWrite && <Button variant="outline" onClick={handleImportClick} disabled={!currentTestSuiteId || testCasesQuery.data === undefined}>
+          {canWrite && <Button variant="outline" onClick={handleImportClick} disabled={!currentTestSuiteId || isTestSuiteLoading || sectionsFailed || testCasesQuery.data === undefined}>
             <Upload className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
             {t('importCSV')}
           </Button>}
@@ -3428,7 +3455,7 @@ export function TestCases() {
 
           {/* Search Bar and Bulk Actions */}
           <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div className="w-full sm:max-w-md sm:flex-1">
                 <TestCaseSearchBar
                   value={searchQuery}
@@ -3605,7 +3632,7 @@ export function TestCases() {
           {/* Test Cases Table */}
           <Card className="overflow-hidden rounded-lg border-gray-200 dark:border-gray-800">
             <CardContent className="p-0">
-              <SortableContext items={paginatedTestCases.map((testCase) => testCase.id)} strategy={verticalListSortingStrategy}>
+              <SortableContext items={pageIds} strategy={verticalListSortingStrategy}>
                 <Table className="min-w-[720px]">
                     <TableHeader>
                       <TableRow className="border-b border-gray-200 bg-gray-50/80 hover:bg-gray-50/80 dark:border-gray-800 dark:bg-gray-800/40 dark:hover:bg-gray-800/40 [&_th]:text-xs [&_th]:font-semibold [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-gray-500 dark:[&_th]:text-gray-400">
@@ -3614,21 +3641,21 @@ export function TestCases() {
                             aria-label={t('selectAllOnPage')}
                             disabled={paginatedTestCases.length === 0}
                             checked={
-                              paginatedTestCases.length > 0 && paginatedTestCases.every(tc => selectedTestCases.includes(tc.id))
+                              pageIds.length > 0 && pageIds.every(id => selectedIds.has(id))
                                 ? true
-                                : paginatedTestCases.some(tc => selectedTestCases.includes(tc.id))
+                                : pageIds.some(id => selectedIds.has(id))
                                   ? 'indeterminate'
                                   : false
                             }
                             onCheckedChange={handleSelectAll}
                           />
                         </TableHead>
-                        <TableHead>
+                        <TableHead aria-sort={!manualOrder && sortField === 'id' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : undefined}>
                           <Button variant="ghost" size="sm" onClick={() => toggleSort('id')}>
                             ID {!manualOrder && sortField === 'id' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
                           </Button>
                         </TableHead>
-                        <TableHead>
+                        <TableHead aria-sort={!manualOrder && sortField === 'title' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : undefined}>
                           <Button variant="ghost" size="sm" onClick={() => toggleSort('title')}>
                             {t('title')} {!manualOrder && sortField === 'title' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
                           </Button>
@@ -3636,12 +3663,12 @@ export function TestCases() {
                         <TableHead>{t('type')}</TableHead>
                         <TableHead>{t('priority')}</TableHead>
                         <TableHead>{t('tags')}</TableHead>
-                        <TableHead>
+                        <TableHead aria-sort={!manualOrder && sortField === 'created_at' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : undefined}>
                           <Button variant="ghost" size="sm" onClick={() => toggleSort('created_at')}>
                             {t('created')} {!manualOrder && sortField === 'created_at' && (sortDirection === 'asc' ? <ArrowUp className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" /> : <ArrowDown className="ml-1 rtl:ml-0 rtl:mr-1 h-3 w-3" />)}
                           </Button>
                         </TableHead>
-                        <TableHead className="w-12"></TableHead>
+                        <TableHead className="w-12"><span className="sr-only">{t('actions')}</span></TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -3671,7 +3698,7 @@ export function TestCases() {
                           canDrag={canWrite && !isMoving}
                           canReorder={manualOrder && canWrite && !isMoving}
                           getTestCaseDetailUrl={getTestCaseDetailUrl}
-                          selectedTestCases={selectedTestCases}
+                          isSelected={selectedIds.has(testCase.id)}
                           handleSelectTestCase={handleSelectTestCase}
                           getTypeBadge={getTypeBadge}
                           getPriorityBadge={getPriorityBadge}
@@ -3786,7 +3813,7 @@ export function TestCases() {
                   // Save user preference
                   userPreferencesAPI.updateItemsPerPage(newItemsPerPage).catch(console.error);
                 }}>
-                  <SelectTrigger className="w-20 h-8 text-sm">
+                  <SelectTrigger aria-label={t('itemsPerPage')} className="w-20 h-8 text-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3802,7 +3829,7 @@ export function TestCases() {
                 </Select>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" className="h-8" onClick={() => setCurrentPage(Math.max(1, safePage - 1))} disabled={safePage <= 1}>
                 <ChevronLeft className="h-4 w-4 rtl:rotate-180" /> {t('previous')}
               </Button>
@@ -3911,10 +3938,10 @@ export function TestCases() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={isImportDialogOpen} onOpenChange={(open) => { if (!open) closeImportDialog(); }}>
-        <DialogContent isRTL={isRTL} className="max-h-[92vh] max-w-6xl gap-0 overflow-hidden bg-background p-0 text-foreground">
+      <Dialog open={isImportDialogOpen} onOpenChange={(open) => { if (!open) leaveImport('close'); }}>
+        <DialogContent isRTL={isRTL} aria-busy={importPending} onInteractOutside={(event) => { if (importFile) event.preventDefault(); }} className="flex max-h-[92dvh] max-w-6xl flex-col gap-0 overflow-hidden bg-background p-0 text-foreground aria-busy:[&>button]:hidden">
           {/* Clean minimalist header */}
-          <div className="border-b border-border px-6 py-4">
+          <div className="shrink-0 border-b border-border py-3 pe-12 ps-4 sm:ps-6">
             <DialogHeader className="space-y-1 text-start">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -3922,13 +3949,15 @@ export function TestCases() {
                 </div>
                 <div className="min-w-0">
                   <DialogTitle className="text-base font-semibold">{t('importTestCasesFromCSV')}</DialogTitle>
-                  <DialogDescription className="text-sm text-muted-foreground">{t('importTestCasesFromCSVDescription')}</DialogDescription>
+                  <DialogDescription className="truncate text-sm text-muted-foreground" title={importSuite?.name}>
+                    {importFile ? `${t('testSuite')}: ${importSuite?.name ?? ''}` : t('importTestCasesFromCSVDescription')}
+                  </DialogDescription>
                 </div>
               </div>
             </DialogHeader>
           </div>
 
-          <div className="max-h-[calc(92vh-5rem)] overflow-y-auto px-6 py-5">
+          <div className="min-h-0 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6 sm:py-5">
             {importFile && isCustomFieldsLoading && <p role="status">{t('loadingCustomFields')}</p>}
             {importFile && customFieldsQuery.isError && (
               <div role="alert" className="flex flex-wrap items-center gap-2">
@@ -3943,10 +3972,9 @@ export function TestCases() {
                   testSuiteId={importDestination.suiteId}
                   sectionId={importDestination.sectionId}
                   customFields={customFields}
-                  sections={sections.filter((section) => section.test_suite_id === importDestination.suiteId)}
+                  sections={importSections}
                   existingTestCases={casesBySuite.get(importDestination.suiteId)?.cases ?? EMPTY_TEST_CASES}
                   onConfirm={async (validatedData, options) => {
-                    importPending.current = true;
                     try {
                       const result = await importExportAPI.importMappedTestCasesChunked(importDestination.suiteId, validatedData, options);
                       if (result.errors?.length) console.error('Import completed with errors:', result.errors);
@@ -3955,24 +3983,38 @@ export function TestCases() {
                     } finally {
                       if (!options.dryRun) {
                         options.onProgress({ phase: 'refreshing', message: t('importPhaseRefreshing') });
-                        await Promise.all([loadTestCases(), loadSections()]);
+                        await Promise.allSettled([loadTestCases(), loadSections()]);
                       }
-                      importPending.current = false;
                     }
                   }}
-                  onCancel={closeImportDialog}
+                  onPendingChange={setImportPending}
+                  onDirtyChange={setImportDirty}
+                  onCancel={() => leaveImport('close')}
+                  onChooseFile={() => leaveImport('replace')}
                 />
               </Suspense>
             )}
             {!importFile && (
               <div className="mx-auto max-w-2xl py-1 duration-200 animate-in fade-in" dir={isRTL ? 'rtl' : 'ltr'}>
+                <Label htmlFor="import-suite">{t('testSuite')}</Label>
+                <Select value={String(importDestination?.suiteId ?? '')} onValueChange={(value) => {
+                  const suiteId = Number(value);
+                  setImportDestination({ suiteId, sectionId: selectedSection?.test_suite_id === suiteId ? Number(selectedSection.id) : undefined });
+                }}>
+                  <SelectTrigger id="import-suite" className="mb-4 mt-1 w-full">
+                    <SelectValue placeholder={t('selectTestSuite')} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {testSuites.map((suite) => <SelectItem key={suite.id} value={String(suite.id)}>{suite.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
                 <Input
                   ref={fileInputRef}
                   id="import-file"
                   type="file"
                   accept=".csv,text/csv"
                   onChange={handleImportFileSelect}
-                  className="sr-only"
+                  className="hidden"
                 />
                 {/* Drag-and-drop dropzone */}
                 <div
@@ -3981,9 +4023,9 @@ export function TestCases() {
                   onClick={() => fileInputRef.current?.click()}
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInputRef.current?.click(); } }}
                   onDragOver={(e) => { e.preventDefault(); if (!isImportDragActive) setIsImportDragActive(true); }}
-                  onDragLeave={(e) => { e.preventDefault(); setIsImportDragActive(false); }}
+                  onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setIsImportDragActive(false); }}
                   onDrop={handleImportDrop}
-                  className={`group flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed p-10 text-center outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  className={`group flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed p-5 text-center outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-primary/40 sm:p-10 ${
                     isImportDragActive
                       ? 'border-primary bg-primary/5'
                       : 'border-border bg-muted/20 hover:border-primary/50 hover:bg-muted/40'
@@ -4019,6 +4061,21 @@ export function TestCases() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={discardImport !== null} onOpenChange={(open) => { if (!open) setDiscardImport(null); }}>
+        <AlertDialogContent isRTL={isRTL}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('discardUnsavedChanges')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('unsavedChangesModalMessage')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('keepEditingModal')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => discardImport && leaveImport(discardImport, true)}>
+              {t('discardChangesModal')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Requirements Selection Dialog */}
       <Dialog open={isRequirementDialogOpen} onOpenChange={setIsRequirementDialogOpen}>

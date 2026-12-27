@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
-import { CustomFieldDefinition } from '@/types';
+import { CustomFieldDefinition, TestCase } from '@/types';
 import { ImportDuplicateMode, ImportMappedTestCaseRow, ImportProgressPhase, ImportTestCasesResult, parseCustomFieldOptions } from '@/lib/api';
 import { getCustomFieldValidationError as validateCustomFieldValueShared, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 
@@ -23,8 +23,11 @@ interface ImportPreviewProps {
     options: { duplicateMode: ImportDuplicateMode; dryRun: boolean; filename?: string; idempotencyKey?: string; onProgress: (progress: ImportProgressState) => void },
   ) => Promise<ImportTestCasesResult>;
   onCancel: () => void;
+  onChooseFile: () => void;
+  onPendingChange: (pending: boolean) => void;
+  onDirtyChange: (dirty: boolean) => void;
   sections?: Array<{ id: string; name: string; parentId?: string; children?: Array<{ id: string; name: string; parentId?: string }> }>;
-  existingTestCases?: Array<{ id: number; title: string }>;
+  existingTestCases?: Pick<TestCase, 'id' | 'title' | 'reference' | 'custom_field_values'>[];
 }
 
 interface ParsedRow {
@@ -36,6 +39,8 @@ interface ParsedRow {
 }
 
 interface ValidatedRow extends ParsedRow {
+  missingRequired: boolean;
+  customFieldError: boolean;
   errors: string[];
   warnings: string[];
   isValid: boolean;
@@ -78,9 +83,7 @@ type BulkEditableField = 'priority' | 'section_id' | 'created_at';
 const IGNORE_FIELD = '__ignore__';
 const CREATED_AT_COLUMN = 'created_at';
 const MAX_PREVIEW_ROWS = 5000;
-const VIRTUAL_ROW_HEIGHT = 230;
-const VIRTUAL_OVERSCAN = 6;
-const VIRTUAL_VIEWPORT_HEIGHT = 620;
+const PREVIEW_PAGE_SIZE = 10;
 const READONLY_EXPORT_COLUMNS = new Set(['id', 'test_suite_id', 'updated_at']);
 const PRIORITY_VALUES = ['low', 'lowest', 'l', 'minor', 'trivial', 'medium', 'med', 'm', 'normal', 'regular', 'high', 'h', 'major', 'important', 'critical', 'crit', 'c', 'urgent', 'blocker'];
 const TEST_TYPE_VALUES = ['manual', 'm', 'automated', 'auto', 'a', 'smoke', 's', 'regression', 'reg', 'r', 'integration', 'int', 'i', 'security', 'sec', 'performance', 'perf', 'p', 'usability', 'ux', 'compatibility', 'compat', 'exploratory', 'expl'];
@@ -129,7 +132,7 @@ const FIELD_ALIASES: Record<string, string[]> = {
 };
 
 const normalizeHeader = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
-const normalizeTitle = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
+const normalizeTitle = (value: string) => value.toLowerCase().trim();
 
 const getDefaultCreatedAt = () => {
   const now = new Date();
@@ -137,19 +140,16 @@ const getDefaultCreatedAt = () => {
   return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
 };
 
-const withDefaultCreatedAt = (row: Record<string, string>, defaultCreatedAt: string, createdAtColumn: string) => ({
-  ...row,
-  [createdAtColumn]: row[createdAtColumn]?.trim() ? row[createdAtColumn] : defaultCreatedAt,
-});
-
-const getImportedCopyTitle = (title: string, usedTitles: Set<string>) => {
-  const today = new Date().toISOString().slice(0, 10);
-  let candidate = `${title} (Imported ${today})`;
-  let counter = 2;
-  while (usedTitles.has(normalizeTitle(candidate))) {
-    candidate = `${title} (Imported ${today} ${counter})`;
-    counter += 1;
-  }
+const getImportedCopyTitle = (title: string, usedTitles: Set<string>, counters: Map<string, number>, today: string) => {
+  const key = normalizeTitle(title);
+  let counter = counters.get(key) ?? 1;
+  let candidate: string;
+  do {
+    const suffix = ` (Imported ${today}${counter === 1 ? '' : ` ${counter}`})`;
+    candidate = `${title}${suffix}`;
+    counter++;
+  } while (usedTitles.has(normalizeTitle(candidate)));
+  counters.set(key, counter);
   return candidate;
 };
 
@@ -157,7 +157,9 @@ const isValidDateTime = (value: string) => {
   if (!value.trim()) {
     return true;
   }
-  return !Number.isNaN(Date.parse(value));
+  const date = value.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(date).toISOString().startsWith(date);
 };
 
 const flattenSections = (sections: ImportPreviewProps['sections'] = []) => {
@@ -212,6 +214,11 @@ const parseCSVText = (text: string, t: (key: any, params?: Record<string, string
       row.push(field.trim());
       if (row.some((value) => value.trim() !== '')) {
         records.push(row);
+        if (records.length > MAX_PREVIEW_ROWS + 1) {
+          row = [];
+          field = '';
+          break;
+        }
       }
       row = [];
       field = '';
@@ -234,20 +241,25 @@ const parseCSVText = (text: string, t: (key: any, params?: Record<string, string
     return { headers: [], rows: [], errors: [t('importCsvEmptyFile')], warnings };
   }
 
-  const seenHeaders = new Map<string, number>();
+  if (records.length === 1) errors.push(t('importNoValidRows'));
+  const extraValues = records.findIndex((record) => record.length > records[0].length && record.slice(records[0].length).some(Boolean));
+  if (extraValues !== -1) errors.push(t('importCsvExtraValues', { row: extraValues + 1 }));
+  if (errors.length) return { headers: [], rows: [], errors, warnings };
+  const seenHeaders = new Set<string>();
+  const headerCounters = new Map<string, number>();
   const headers = records[0].map((header, index) => {
     const fallback = header || `Column ${index + 1}`;
-    const count = seenHeaders.get(fallback) || 0;
-    seenHeaders.set(fallback, count + 1);
-    if (count > 0) {
-      warnings.push(t('importCsvDuplicateColumnRenamed', { column: fallback, renamed: `${fallback} (${count + 1})` }));
-      return `${fallback} (${count + 1})`;
-    }
-    return fallback;
+    let name = fallback;
+    let count = headerCounters.get(fallback) ?? 1;
+    while (seenHeaders.has(name)) name = `${fallback} (${++count})`;
+    headerCounters.set(fallback, count);
+    seenHeaders.add(name);
+    if (name !== fallback) warnings.push(t('importCsvDuplicateColumnRenamed', { column: fallback, renamed: name }));
+    return name;
   });
 
   const rows = records.slice(1, MAX_PREVIEW_ROWS + 1).map((record) => {
-    const item: Record<string, string> = {};
+    const item: Record<string, string> = Object.create(null);
     headers.forEach((header, index) => {
       item[header] = record[index] ?? '';
     });
@@ -303,7 +315,7 @@ const validateMultistepData = (value: string, t: (key: any, params?: Record<stri
   }
 };
 
-export function ImportPreview({ file, testSuiteId, sectionId, customFields, onConfirm, onCancel, sections = [], existingTestCases = [] }: ImportPreviewProps) {
+export function ImportPreview({ file, testSuiteId, sectionId, customFields, onConfirm, onCancel, onChooseFile, onPendingChange, onDirtyChange, sections = [], existingTestCases = [] }: ImportPreviewProps) {
   const { t, isRTL } = useTranslation();
   const { toast } = useToast();
   const [step, setStep] = useState<'mapping' | 'preview'>('mapping');
@@ -312,14 +324,16 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   const [columnMapping, setColumnMapping] = useState<ColumnMapping[]>([]);
   const [selectedSectionId, setSelectedSectionId] = useState<string>(sectionId?.toString() || 'none');
   const [issueFilter, setIssueFilter] = useState<IssueFilter>('all');
-  const [virtualScrollTop, setVirtualScrollTop] = useState(0);
+  const [editingRow, setEditingRow] = useState<string | null>(null);
+  const [previewPage, setPreviewPage] = useState(1);
+  const stepRef = useRef<HTMLDivElement>(null);
   const [bulkEditField, setBulkEditField] = useState<BulkEditableField>('priority');
   const [bulkEditValue, setBulkEditValue] = useState('medium');
   const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [parseErrors, setParseErrors] = useState<string[]>([]);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
-  const [isParsing, setIsParsing] = useState(false);
+  const [isParsing, setIsParsing] = useState(true);
   const [duplicateMode, setDuplicateMode] = useState<ImportDuplicateMode>('skip_duplicates');
   const [rowActions, setRowActions] = useState<Record<string, ImportDuplicateMode>>({});
   const [progress, setProgress] = useState<ImportProgressState>({ phase: 'idle' });
@@ -331,7 +345,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   const csvReadFailedMessageRef = useRef(t('importCsvReadFailed'));
   const tRef = useRef(t);
   tRef.current = t;
-  const retryKey = useRef<{ storageKey: string; key: string; createdAt: number } | null>(null);
+  const retryKey = useRef<{ storageKey: string; key: string; createdAt: number; fingerprint: string } | null>(null);
   const importPending = useRef(false);
 
   useEffect(() => {
@@ -369,7 +383,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
 
     return headers.map((column) => {
       const normalizedColumn = normalizeHeader(column.replace(/ \(\d+\)$/, ''));
-      if (READONLY_EXPORT_COLUMNS.has(normalizedColumn.replace(/ /g, '_'))) {
+      if (!normalizedColumn || READONLY_EXPORT_COLUMNS.has(normalizedColumn.replace(/ /g, '_'))) {
         return { csvColumn: column, targetField: '' };
       }
 
@@ -397,7 +411,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       );
       if (partialCustom) {
         usedCustomFieldIds.add(partialCustom.id);
-        return { csvColumn: column, targetField: 'custom_field', customFieldId: partialCustom.id, confidence: 95 };
+        return { csvColumn: column, targetField: 'custom_field', customFieldId: partialCustom.id, confidence: 75 };
       }
 
       // 3) Partial standard match.
@@ -427,25 +441,21 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     setLastResult(null);
     setRowActions({});
     setIssueFilter('all');
-    setVirtualScrollTop(0);
+    setPreviewPage(1);
 
     reader.onload = (event) => {
       const text = String(event.target?.result || '');
       parseTimer = setTimeout(() => {
         if (cancelled) return;
         const result = parseCSVText(text, tRef.current);
-        const createdAtColumn = result.headers.find((header) => normalizeHeader(header).replace(/ /g, '_') === CREATED_AT_COLUMN) || CREATED_AT_COLUMN;
-        const hasCreatedAtColumn = createdAtColumn !== CREATED_AT_COLUMN || result.headers.includes(CREATED_AT_COLUMN);
-        const defaultCreatedAt = getDefaultCreatedAt();
-        const headers = hasCreatedAtColumn ? result.headers : [...result.headers, CREATED_AT_COLUMN];
+        const headers = result.headers;
         setAvailableColumns(headers);
         setParsedRows(result.rows.map((row, index) => {
-          const rowData = withDefaultCreatedAt(row, defaultCreatedAt, createdAtColumn);
           return {
             id: `row-${index + 2}`,
             rowNumber: index + 2,
-            originalData: rowData,
-            data: rowData,
+            originalData: row,
+            data: row,
             isEdited: false,
           };
         }));
@@ -455,7 +465,8 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
           if (Array.isArray(savedMappings)) {
             nextMapping = nextMapping.map((mapping) => {
               const saved = savedMappings.find((item) => item.csvColumn === mapping.csvColumn);
-              if (!saved?.targetField) return mapping;
+              if (!saved) return mapping;
+              if (saved.targetField === '') return { csvColumn: mapping.csvColumn, targetField: '' };
               const customFieldExists = saved.targetField !== 'custom_field' || customFieldsRef.current.some((field) => field.id === saved.customFieldId);
               const standardFieldExists = saved.targetField === 'custom_field' || STANDARD_FIELDS.some((field) => field.key === saved.targetField);
               return customFieldExists && standardFieldExists ? { ...mapping, ...saved, confidence: undefined } : mapping;
@@ -538,7 +549,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       if (mappedValues.has(key)) {
         return;
       }
-      mappedValues.set(key, row.data[mapping.csvColumn] || '');
+      mappedValues.set(key, row.data[mapping.csvColumn]?.trim() || '');
     });
 
     const title = mappedValues.get('title') || '';
@@ -577,14 +588,14 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     }
 
     const orderIndex = mappedValues.get('order_index');
-    if (orderIndex && !Number.isInteger(Number(orderIndex))) {
+    if (orderIndex && (!Number.isSafeInteger(Number(orderIndex)) || Number(orderIndex) < 0)) {
       errors.push(t('importInvalidOrderIndex', { value: orderIndex }));
     }
 
     const rowSectionId = mappedValues.get('section_id');
     if (rowSectionId && (!Number.isInteger(Number(rowSectionId)) || Number(rowSectionId) <= 0)) {
       errors.push(t('importInvalidSectionId', { value: rowSectionId }));
-    } else if (rowSectionId && sectionIdSet.size > 0 && !sectionIdSet.has(rowSectionId.trim())) {
+    } else if (rowSectionId && !sectionIdSet.has(String(Number(rowSectionId)))) {
       errors.push(t('importSectionNotInCurrentSuite', { value: rowSectionId }));
     }
 
@@ -598,10 +609,19 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       errors.push(...validateMultistepData(multistepData, t));
     }
 
+    if ((mappedValues.get('external_key')?.length ?? 0) > 255) {
+      errors.push(t('customFieldValueTooLong', { field: t('externalKey'), max: 255 }));
+    }
+    if (!isValidDateTime(mappedValues.get(CREATED_AT_COLUMN) || '')) {
+      errors.push(t('customFieldInvalidDate', { field: t('created') }));
+    }
+    let missingRequired = !title;
+    const standardErrors = errors.length;
     customFields.forEach((field) => {
       const rawValue = mappedValues.get(`custom_${field.id}`) || '';
       // A configured default satisfies a required field (backend applies it).
       const value = rawValue.trim() ? rawValue : (field.default_value ?? '');
+      if (field.is_required && !value.trim()) missingRequired = true;
 
       if (field.field_type === 'boolean') {
         // CSV booleans accept the wider import set; prepareImportRows
@@ -620,26 +640,36 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       }
     });
 
-    if (!mappedValues.has('priority')) {
+    if (!priority) {
       warnings.push(t('importDefaultPriorityWarning'));
     }
-    if (!mappedValues.has('test_type')) {
+    if (!testType) {
       warnings.push(t('importDefaultTestTypeWarning'));
     }
 
-    return { ...row, errors, warnings, isValid: errors.length === 0 };
+    return { ...row, errors, warnings, missingRequired, customFieldError: errors.length > standardErrors, isValid: errors.length === 0 };
   }, [columnMapping, customFields, hasDuplicateMappedFields, sectionIdSet, t]);
 
-  const validatedRows = useMemo(() => parsedRows.map(validateRow), [parsedRows, validateRow]);
+  // Edits replace only the changed row. Reuse validation until its rules change.
+  const validateCached = useMemo(() => {
+    const cache = new WeakMap<ParsedRow, ValidatedRow>();
+    return (row: ParsedRow) => {
+      const cached = cache.get(row);
+      if (cached) return cached;
+      const validated = validateRow(row);
+      cache.set(row, validated);
+      return validated;
+    };
+  }, [validateRow]);
+  const validatedRows = useMemo(() => step === 'preview' ? parsedRows.map(validateCached) : [], [step, parsedRows, validateCached]);
 
   const stats = useMemo(() => {
-    const total = validatedRows.length;
+    const total = parsedRows.length;
     const valid = validatedRows.filter((row) => row.isValid).length;
-    const invalid = total - valid;
-    const warnings = validatedRows.filter((row) => row.warnings.length > 0).length + parseWarnings.length;
-    const edited = validatedRows.filter((row) => row.isEdited).length;
-    return { total, valid, invalid, warnings, edited };
-  }, [parseWarnings.length, validatedRows]);
+    const invalid = validatedRows.length - valid;
+    const edited = parsedRows.some((row) => row.isEdited);
+    return { total, valid, invalid, edited };
+  }, [parsedRows, validatedRows]);
 
   const previewColumns = useMemo(() => (
     availableColumns.filter((column) => Boolean(mappingByColumn.get(column)?.targetField))
@@ -664,22 +694,43 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     return sectionOptions.find((section) => section.id === selectedSectionId)?.name || `${t('section')} ${selectedSectionId}`;
   }, [sectionOptions, selectedSectionId, t]);
   const existingTitleMap = useMemo(() => new Map(existingTestCases.map((item) => [normalizeTitle(item.title), item.id])), [existingTestCases]);
+  const duplicateKeys = useMemo(() => {
+    const externalFields = new Set(customFields.filter((field) =>
+      [field.name, field.slug || ''].some((name) => normalizeHeader(name) === 'external key'),
+    ).map(({ id }) => id));
+    const references = new Map<string, number>();
+    const externalKeys = new Map<string, number>();
+    for (const item of existingTestCases) {
+      if (item.reference?.trim()) references.set(normalizeTitle(item.reference), item.id);
+      for (const field of item.custom_field_values ?? []) {
+        if (externalFields.has(field.field_definition_id) && field.value?.trim()) externalKeys.set(normalizeTitle(field.value), item.id);
+      }
+    }
+    return { references, externalKeys };
+  }, [customFields, existingTestCases]);
   const duplicateInfoByRow = useMemo(() => {
     const info = new Map<string, DuplicateInfo>();
     const seen = new Set<string>();
     const usedTitles = new Set(existingTitleMap.keys());
+    const counters = new Map<string, number>();
+    const today = new Date().toISOString().slice(0, 10);
+    const reference = columnMapping.find((mapping) => mapping.targetField === 'reference')?.csvColumn;
+    const externalKey = columnMapping.find((mapping) => mapping.targetField === 'external_key')?.csvColumn;
 
     validatedRows.forEach((row) => {
       const title = titlePreviewColumn ? row.data[titlePreviewColumn]?.trim() : '';
       const normalizedTitle = normalizeTitle(title);
-      const existingId = normalizedTitle ? existingTitleMap.get(normalizedTitle) : undefined;
+      const existingId = (reference ? duplicateKeys.references.get(normalizeTitle(row.data[reference] || '')) : undefined)
+        ?? (externalKey ? duplicateKeys.externalKeys.get(normalizeTitle(row.data[externalKey] || '')) : undefined)
+        ?? existingTitleMap.get(normalizedTitle);
       const duplicateInImport = Boolean(normalizedTitle && seen.has(normalizedTitle));
       const isDuplicate = Boolean(existingId || duplicateInImport);
-      const effectiveAction = rowActions[row.id] || duplicateMode;
-      const suggestedTitle = isDuplicate ? getImportedCopyTitle(title || `${t('row')} ${row.rowNumber}`, usedTitles) : undefined;
+      const effectiveAction = (isDuplicate && rowActions[row.id]) || duplicateMode;
+      const suggestedTitle = row.isValid && isDuplicate && effectiveAction === 'create_copy'
+        ? getImportedCopyTitle(title, usedTitles, counters, today) : undefined;
 
       info.set(row.id, { isDuplicate, existingId, duplicateInImport, effectiveAction, suggestedTitle });
-      if (normalizedTitle) {
+      if (row.isValid && normalizedTitle) {
         seen.add(normalizedTitle);
         usedTitles.add(normalizedTitle);
       }
@@ -689,18 +740,15 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     });
 
     return info;
-  }, [duplicateMode, existingTitleMap, rowActions, t, titlePreviewColumn, validatedRows]);
+  }, [columnMapping, duplicateKeys, duplicateMode, existingTitleMap, rowActions, titlePreviewColumn, validatedRows]);
   const importSummary = useMemo(() => {
     let duplicates = 0;
     let willImport = 0;
-    let newRows = 0;
 
     validatedRows.forEach((row) => {
       const duplicateInfo = duplicateInfoByRow.get(row.id);
       if (duplicateInfo?.isDuplicate) {
         duplicates += 1;
-      } else if (row.isValid) {
-        newRows += 1;
       }
       if (row.isValid && (!duplicateInfo?.isDuplicate || !['skip_duplicates', 'create_only'].includes(duplicateInfo.effectiveAction))) {
         willImport += 1;
@@ -708,74 +756,65 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     });
 
     return {
-      newRows,
       duplicates,
       invalid: stats.invalid,
       willImport,
     };
   }, [duplicateInfoByRow, stats.invalid, validatedRows]);
 
-  const missingRequiredMessages = useMemo(() => new Set([
-    t('importTitleRequired'),
-    ...customFields.map((field) => t('fieldRequired', { field: field.name })),
-  ]), [customFields, t]);
-
-  const rowHasMissingRequired = useCallback((row: ValidatedRow) => (
-    row.errors.some((error) => missingRequiredMessages.has(error) || error.toLowerCase().includes('required'))
-  ), [missingRequiredMessages]);
-
-  const rowHasCustomFieldError = useCallback((row: ValidatedRow) => (
-    row.errors.some((error) => customFields.some((field) => error.includes(field.name)))
-  ), [customFields]);
-
   const issueCounts = useMemo(() => ({
     all: validatedRows.length,
-    invalid: validatedRows.filter((row) => !row.isValid).length,
-    duplicates: validatedRows.filter((row) => duplicateInfoByRow.get(row.id)?.isDuplicate).length,
+    invalid: stats.invalid,
+    duplicates: importSummary.duplicates,
     warnings: validatedRows.filter((row) => row.warnings.length > 0).length,
-    missing_required: validatedRows.filter(rowHasMissingRequired).length,
-    custom_field_errors: validatedRows.filter(rowHasCustomFieldError).length,
-  }), [duplicateInfoByRow, rowHasCustomFieldError, rowHasMissingRequired, validatedRows]);
+    missing_required: validatedRows.filter((row) => row.missingRequired).length,
+    custom_field_errors: validatedRows.filter((row) => row.customFieldError).length,
+  }), [stats.invalid, importSummary.duplicates, validatedRows]);
 
   const filteredRows = useMemo(() => {
-    switch (issueFilter) {
-      case 'invalid':
-        return validatedRows.filter((row) => !row.isValid);
-      case 'duplicates':
-        return validatedRows.filter((row) => duplicateInfoByRow.get(row.id)?.isDuplicate);
-      case 'warnings':
-        return validatedRows.filter((row) => row.warnings.length > 0);
-      case 'missing_required':
-        return validatedRows.filter(rowHasMissingRequired);
-      case 'custom_field_errors':
-        return validatedRows.filter(rowHasCustomFieldError);
-      default:
-        return validatedRows;
-    }
-  }, [duplicateInfoByRow, issueFilter, rowHasCustomFieldError, rowHasMissingRequired, validatedRows]);
+    if (issueFilter === 'all') return validatedRows;
+    return validatedRows.filter((row) => {
+      // Keep the editor mounted while the first keystroke resolves an issue.
+      if (row.id === editingRow) return true;
+      switch (issueFilter) {
+        case 'invalid': return !row.isValid;
+        case 'duplicates': return duplicateInfoByRow.get(row.id)?.isDuplicate;
+        case 'warnings': return row.warnings.length > 0;
+        case 'missing_required': return row.missingRequired;
+        case 'custom_field_errors': return row.customFieldError;
+      }
+    });
+  }, [duplicateInfoByRow, editingRow, issueFilter, validatedRows]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / PREVIEW_PAGE_SIZE));
+  const page = Math.min(pageCount, previewPage);
+  const pageRows = filteredRows.slice((page - 1) * PREVIEW_PAGE_SIZE, page * PREVIEW_PAGE_SIZE);
+  useEffect(() => {
+    if (previewScrollRef.current) previewScrollRef.current.scrollTop = 0;
+  }, [issueFilter, page]);
+
+  const canReview = titleMapped && !hasDuplicateMappedFields && stats.total > 0 && !unmappedRequiredCustomFields.length;
+  const completed = lastResult && !lastResult.dry_run && lastResult.imported_rows > 0;
+  const locked = isImporting || Boolean(completed);
+  useEffect(() => {
+    onDirtyChange(!completed && (stats.edited || Object.keys(rowActions).length > 0));
+  }, [completed, onDirtyChange, rowActions, stats.edited]);
+  const changeStep = (next: typeof step) => {
+    if (locked || next === step || (next === 'preview' && !canReview)) return;
+    setStep(next);
+    setIssueFilter('all');
+    setPreviewPage(1);
+    stepRef.current?.scrollIntoView?.({ block: 'start' });
+  };
 
   useEffect(() => {
-    setVirtualScrollTop(0);
-    previewScrollRef.current?.scrollTo({ top: 0 });
-  }, [issueFilter]);
-
-  const virtualRows = useMemo(() => {
-    const visibleCount = Math.ceil(VIRTUAL_VIEWPORT_HEIGHT / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2;
-    const maxStartIndex = Math.max(0, filteredRows.length - visibleCount);
-    const startIndex = Math.min(maxStartIndex, Math.max(0, Math.floor(virtualScrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN));
-    const endIndex = Math.min(filteredRows.length, startIndex + visibleCount);
-    return {
-      rows: filteredRows.slice(startIndex, endIndex),
-      startIndex,
-      offsetTop: startIndex * VIRTUAL_ROW_HEIGHT,
-      bottomPadding: Math.max(0, (filteredRows.length - endIndex) * VIRTUAL_ROW_HEIGHT),
-      totalHeight: filteredRows.length * VIRTUAL_ROW_HEIGHT,
-    };
-  }, [filteredRows, virtualScrollTop]);
+    setLastResult(null);
+  }, [parsedRows, columnMapping, duplicateMode, rowActions, selectedSectionId]);
 
   const allValidRowsSkippedAsDuplicates = stats.valid > 0 && importSummary.willImport === 0 && importSummary.duplicates >= stats.valid;
 
   const updateMapping = (csvColumn: string, value: string) => {
+    setRowActions({});
     setColumnMapping((previous) => previous.map((mapping) => {
       const isCurrentColumn = mapping.csvColumn === csvColumn;
       const nextTargetField = value.startsWith('custom_') ? 'custom_field' : value;
@@ -806,12 +845,23 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   };
 
   const updateCellValue = (rowId: string, csvColumn: string, value: string) => {
-    setParsedRows((previous) => previous.map((row) => (
-      row.id === rowId ? { ...row, data: { ...row.data, [csvColumn]: value }, isEdited: true } : row
-    )));
+    const target = mappingByColumn.get(csvColumn)?.targetField;
+    if (rowActions[rowId] && (target === 'title' || target === 'reference' || target === 'external_key')) {
+      setRowActions((previous) => {
+        const next = { ...previous };
+        delete next[rowId];
+        return next;
+      });
+    }
+    setParsedRows((previous) => previous.map((row) => {
+      if (row.id !== rowId) return row;
+      const data = { ...row.data, [csvColumn]: value };
+      return { ...row, data, isEdited: Object.keys(data).some((key) => data[key] !== row.originalData[key]) };
+    }));
   };
 
   const resetEdits = () => {
+    setRowActions({});
     setParsedRows((previous) => previous.map((row) => ({ ...row, data: row.originalData, isEdited: false })));
   };
 
@@ -990,11 +1040,8 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
         }
       });
 
-      const duplicateInfo = duplicateInfoByRow.get(row.id);
-      if (duplicateInfo?.isDuplicate && duplicateInfo.effectiveAction === 'create_copy' && duplicateInfo.suggestedTitle) {
-        payload.title = duplicateInfo.suggestedTitle;
-      }
-
+      // The API resolves copies after checking title, reference and external key.
+      // Pre-renaming here could append the copy suffix twice.
       return payload;
     });
 
@@ -1015,7 +1062,10 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
             row.existing_id || '',
             row.warning || '',
             row.error || '',
-          ].map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')),
+          ].map((value) => {
+            const text = String(value).replace(/"/g, '""');
+            return `"${/^\s*[=+@-]/.test(text) ? "'" : ''}${text}"`;
+          }).join(',')),
         ].join('\n');
     const blob = new Blob([content], { type: format === 'json' ? 'application/json' : 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -1027,7 +1077,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   };
 
   const handleConfirm = async (dryRun = false) => {
-    if (importPending.current) return;
+    if (importPending.current || locked || !canReview) return;
     const importRows = prepareImportRows();
     if (importRows.length === 0) {
       toast({ title: t('importFailed'), description: t('importNoValidRows'), variant: 'destructive' });
@@ -1039,6 +1089,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
     }
 
     importPending.current = true;
+    onPendingChange(true);
     setIsImporting(true);
     setLastResult(null);
     setProgress({ phase: dryRun ? 'validating' : 'uploading', processedRows: 0, totalRows: importRows.length, message: dryRun ? t('importPhaseValidating') : t('importPhaseUploading') });
@@ -1046,19 +1097,24 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       let idempotencyKey: string | undefined;
       if (!dryRun) {
         const now = Date.now();
+        // Only replay identical submissions. Keep CSV contents out of browser storage.
+        const request = JSON.stringify([duplicateMode, importRows]);
+        const fingerprint = globalThis.crypto?.subtle
+          ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(request)))).join('.')
+          : request;
         let previous = retryKey.current?.storageKey === idempotencyStorageKey ? retryKey.current : null;
         try {
-          const stored = localStorage.getItem(idempotencyStorageKey);
+          const stored = globalThis.crypto?.subtle && localStorage.getItem(idempotencyStorageKey);
           if (!previous && stored) previous = JSON.parse(stored);
         } catch {
           // Keep the retry key in memory when browser storage is unavailable.
         }
-        idempotencyKey = previous?.key && now - previous.createdAt < IDEMPOTENCY_TTL_MS
+        idempotencyKey = previous?.key && previous.fingerprint === fingerprint && now - previous.createdAt < IDEMPOTENCY_TTL_MS
           ? previous.key
           : (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`);
-        retryKey.current = { storageKey: idempotencyStorageKey, key: idempotencyKey, createdAt: now };
+        retryKey.current = { storageKey: idempotencyStorageKey, key: idempotencyKey, createdAt: now, fingerprint };
         try {
-          localStorage.setItem(idempotencyStorageKey, JSON.stringify(retryKey.current));
+          if (globalThis.crypto?.subtle) localStorage.setItem(idempotencyStorageKey, JSON.stringify(retryKey.current));
         } catch {
           // The in-memory key still protects retries from this dialog.
         }
@@ -1070,7 +1126,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
         idempotencyKey,
         onProgress: setProgress,
       });
-      setLastResult(result);
+      setLastResult({ ...result, dry_run: dryRun });
       if (!dryRun) {
         retryKey.current = null;
         try {
@@ -1081,6 +1137,8 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       }
       if (result.errors?.length) {
         toast({ title: t('importCompletedWithIssues'), description: result.message, variant: 'destructive' });
+      } else if (dryRun) {
+        toast({ title: t('validateOnly'), description: result.message });
       } else if (result.warnings?.length || result.skipped_rows > 0) {
         toast({ title: t('importCompletedWithIssues'), description: result.message });
       } else {
@@ -1092,6 +1150,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       toast({ title: t('importFailed'), description: message, variant: 'destructive' });
     } finally {
       importPending.current = false;
+      onPendingChange(false);
       setIsImporting(false);
     }
   };
@@ -1105,8 +1164,22 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       return <span className="text-xs text-muted-foreground">{t('importIgnoredColumn')}</span>;
     }
 
+    if (mapping.targetField === 'section_id') {
+      const selected = value.trim() ? String(Number(value)) : 'default';
+      return (
+        <Select value={selected} onValueChange={(next) => updateCellValue(row.id, column, next === 'default' ? '' : next)}>
+          <SelectTrigger aria-label={t('section')} className="h-9 bg-background"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="default">{selectedSectionName}</SelectItem>
+            {selected !== 'default' && !sectionIdSet.has(selected) && <SelectItem value={selected}>{value}</SelectItem>}
+            {sectionOptions.map((section) => <SelectItem key={section.id} value={section.id}>{section.name} · {section.id}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      );
+    }
+
     if (type === 'textarea') {
-      return <Textarea value={value} onChange={(event) => updateCellValue(row.id, column, event.target.value)} rows={2} className="min-h-[64px] w-full resize-y bg-background text-sm text-foreground" />;
+      return <Textarea aria-label={getPreviewFieldLabel(column)} value={value} onChange={(event) => updateCellValue(row.id, column, event.target.value)} rows={2} className="min-h-[64px] w-full resize-y bg-background text-sm text-foreground" />;
     }
 
     if (type === 'boolean') {
@@ -1115,7 +1188,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       const isFalse = ['false', '0', 'no', 'off'].includes(normalized);
       return (
         <div className="flex h-9 items-center gap-2 rounded-md border bg-background px-3">
-          <Checkbox checked={isTrue} onCheckedChange={(checked) => updateCellValue(row.id, column, checked ? 'true' : 'false')} />
+          <Checkbox aria-label={getPreviewFieldLabel(column)} checked={isTrue || isFalse ? isTrue : 'indeterminate'} onCheckedChange={(checked) => updateCellValue(row.id, column, checked ? 'true' : 'false')} />
           <span className="text-sm text-muted-foreground">{isTrue ? t('yes') : isFalse ? t('no') : t('notSet')}</span>
         </div>
       );
@@ -1130,7 +1203,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
         const isOrphan = value.trim() !== '' && !options.includes(value.trim());
         return (
           <Select value={value} onValueChange={(nextValue) => updateCellValue(row.id, column, nextValue === '__none__' ? '' : nextValue)}>
-            <SelectTrigger className="h-9 w-full bg-background text-foreground">
+            <SelectTrigger aria-label={getPreviewFieldLabel(column)} className="h-9 w-full bg-background text-foreground">
               <SelectValue placeholder={t('selectValue')} />
             </SelectTrigger>
             <SelectContent>
@@ -1177,8 +1250,8 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
       }
     }
 
-    const inputType = ['number', 'date', 'datetime-local'].includes(type) ? type : 'text';
-    return <Input type={inputType} value={value} onChange={(event) => updateCellValue(row.id, column, event.target.value)} className="h-9 w-full bg-background text-foreground" />;
+    // Native date/number controls silently hide invalid CSV values and zoned timestamps.
+    return <Input aria-label={getPreviewFieldLabel(column)} inputMode={type === 'number' ? 'decimal' : 'text'} value={value} onChange={(event) => updateCellValue(row.id, column, event.target.value)} className="h-9 w-full bg-background text-foreground" />;
   };
 
   if (isParsing) {
@@ -1196,15 +1269,16 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   if (parseErrors.length > 0) {
     return (
       <div className="space-y-4 py-2" dir={isRTL ? 'rtl' : 'ltr'}>
-        <div className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-4">
+        <div role="alert" className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-4">
           <X className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
           <div className="min-w-0 space-y-1.5">
             <h3 className="font-medium text-destructive">{t('importCsvCouldNotBeParsed')}</h3>
             {parseErrors.map((error) => <p key={error} className="break-words text-sm text-destructive/90">{error}</p>)}
           </div>
         </div>
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" onClick={onCancel}>{t('cancel')}</Button>
+          <Button onClick={onChooseFile}>{t('selectCSVFile')}</Button>
         </div>
       </div>
     );
@@ -1213,7 +1287,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
   const mappedColumnCount = columnMapping.filter((mapping) => mapping.targetField).length;
 
   return (
-    <div className="space-y-4 py-1" dir={isRTL ? 'rtl' : 'ltr'}>
+    <div ref={stepRef} className="space-y-4 py-1 [overflow-wrap:anywhere]" dir={isRTL ? 'rtl' : 'ltr'}>
       {/* Slim context bar: file info + step indicator */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
@@ -1224,20 +1298,21 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
           <span className="text-muted-foreground/50">·</span>
           <span className="whitespace-nowrap">{stats.total} {t('rows')}</span>
         </div>
-        <div className="flex items-center gap-1 text-xs font-medium">
-          {[
+        <div className="flex flex-wrap items-center gap-1 text-xs font-medium">
+          <Button size="sm" variant="ghost" disabled={isImporting} onClick={onChooseFile}>{t('selectCSVFile')}</Button>
+          {([
             { id: 'mapping', label: t('importStepMap') },
             { id: 'preview', label: t('importStepReview') },
-          ].map((item, index) => {
+          ] as const).map((item, index) => {
             const isActive = item.id === step;
             const isDone = item.id === 'mapping' && step === 'preview';
             return (
               <React.Fragment key={item.id}>
                 {index > 0 && <ChevronRight className={`h-3.5 w-3.5 text-muted-foreground/40 ${isRTL ? 'rotate-180' : ''}`} />}
-                <div className={`flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${isActive ? 'bg-primary text-primary-foreground' : isDone ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>
+                <button type="button" aria-current={isActive ? 'step' : undefined} disabled={locked || (item.id === 'preview' && !canReview)} onClick={() => changeStep(item.id)} className={`flex items-center gap-1.5 rounded-full px-3 py-2 transition-colors enabled:hover:underline disabled:opacity-70 ${isActive ? 'bg-primary text-primary-foreground' : isDone ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>
                   <span className="flex h-4 w-4 items-center justify-center rounded-full bg-background/25 text-[10px] font-semibold">{isDone ? <Check className="h-3 w-3" /> : index + 1}</span>
                   {item.label}
-                </div>
+                </button>
               </React.Fragment>
             );
           })}
@@ -1264,7 +1339,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
               </div>
             </div>
             <Select value={selectedSectionId} onValueChange={setSelectedSectionId}>
-              <SelectTrigger className="h-9 bg-background sm:w-72"><SelectValue placeholder={t('selectSection')} /></SelectTrigger>
+              <SelectTrigger aria-label={t('targetSection')} className="h-9 bg-background sm:w-72"><SelectValue placeholder={t('selectSection')} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">{t('noSection')}</SelectItem>
                 {sectionOptions.map((section) => (
@@ -1302,7 +1377,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                         </div>
                       </div>
                       <Select value={getMappingValue(mapping)} onValueChange={(value) => updateMapping(column, value)}>
-                        <SelectTrigger className="h-9 bg-background sm:w-64"><SelectValue placeholder={t('selectField')} /></SelectTrigger>
+                        <SelectTrigger aria-label={`${t('selectField')}: ${column}`} className="h-9 bg-background sm:w-64"><SelectValue placeholder={t('selectField')} /></SelectTrigger>
                         <SelectContent className="max-h-80">
                           <SelectItem value={IGNORE_FIELD}>{t('ignoreThisColumn')}</SelectItem>
                           {STANDARD_FIELDS.map((field) => <SelectItem key={field.key} value={field.key}>{t(field.labelKey as any)}{field.required ? ` - ${t('importRequiredField')}` : ''}</SelectItem>)}
@@ -1338,17 +1413,18 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
             </div>
           )}
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="sticky bottom-0 z-10 flex flex-col gap-3 border-t bg-background py-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="hidden text-xs text-muted-foreground sm:block">{t('importMapRequiredHint')}</p>
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button variant="outline" onClick={onCancel}>{t('cancel')}</Button>
-              <Button onClick={() => setStep('preview')} disabled={!titleMapped || hasDuplicateMappedFields || stats.total === 0 || unmappedRequiredCustomFields.length > 0}>{t('continueToPreview')}<ChevronRight className={`h-4 w-4 ${isRTL ? 'mr-2 rotate-180' : 'ml-2'}`} /></Button>
+              <Button onClick={() => changeStep('preview')} disabled={!canReview}>{t('continueToPreview')}<ChevronRight className="ms-2 h-4 w-4 rtl:rotate-180" /></Button>
             </div>
           </div>
         </div>
       ) : (
         <div className="space-y-3">
           {/* Consolidated summary strip */}
+          {!completed && <>
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
             {[
               { label: t('totalRows'), value: stats.total, accent: 'text-foreground' },
@@ -1359,7 +1435,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
             ].map((item) => (
               <div key={item.label} className="rounded-lg border bg-card px-3 py-2">
                 <div className={`text-xl font-semibold tabular-nums ${item.accent}`}>{item.value}</div>
-                <div className="truncate text-xs text-muted-foreground">{item.label}</div>
+                <div className="text-xs text-muted-foreground">{item.label}</div>
               </div>
             ))}
           </div>
@@ -1375,13 +1451,13 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
           )}
 
           {/* Toolbar: actions + duplicate handling + filters */}
-          <div className="overflow-hidden rounded-lg border bg-card">
+          <fieldset disabled={locked} className="min-w-0 overflow-hidden rounded-lg border bg-card">
             <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2.5">
-              <Button variant="outline" size="sm" onClick={() => setStep('mapping')}><RotateCcw className="me-1.5 h-3.5 w-3.5" />{t('remapColumns')}</Button>
+              <Button variant="outline" size="sm" onClick={() => changeStep('mapping')}><RotateCcw className="me-1.5 h-3.5 w-3.5" />{t('remapColumns')}</Button>
               <div className="flex min-w-0 items-center gap-2">
                 <Label className="hidden whitespace-nowrap text-xs text-muted-foreground sm:inline">{t('duplicateResolutionMode')}</Label>
                 <Select value={duplicateMode} onValueChange={(value) => setDuplicateMode(value as ImportDuplicateMode)}>
-                  <SelectTrigger className="h-8 w-40 bg-background sm:w-44"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t('duplicateResolutionMode')} className="h-8 w-40 bg-background sm:w-44"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="create_only">{t('duplicateModeCreateOnly')}</SelectItem>
                     <SelectItem value="skip_duplicates">{t('duplicateModeSkip')}</SelectItem>
@@ -1391,7 +1467,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                 </Select>
               </div>
               <Button variant={showBulkEdit ? 'default' : 'outline'} size="sm" onClick={() => setShowBulkEdit((value) => !value)}>{t('bulkEditColumns')}</Button>
-              <Button variant="outline" size="sm" onClick={resetEdits} disabled={stats.edited === 0}><RotateCcw className="me-1.5 h-3.5 w-3.5" />{t('resetEdits')}</Button>
+              <Button variant="outline" size="sm" onClick={resetEdits} disabled={!stats.edited && !Object.keys(rowActions).length}><RotateCcw className="me-1.5 h-3.5 w-3.5" />{t('resetEdits')}</Button>
               <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground ms-auto">
                 <Folder className="h-3.5 w-3.5 shrink-0 text-primary" />
                 <span className="max-w-[180px] truncate" title={selectedSectionName}>{selectedSectionName}</span>
@@ -1403,7 +1479,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                 <div className="space-y-1">
                   <Label className="text-xs text-muted-foreground">{t('field')}</Label>
                   <Select value={bulkEditField} onValueChange={(value) => handleBulkFieldChange(value as BulkEditableField)}>
-                    <SelectTrigger className="h-8 w-40 bg-background"><SelectValue /></SelectTrigger>
+                    <SelectTrigger aria-label={t('field')} className="h-8 w-40 bg-background"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="priority">{t('priority')}</SelectItem>
                       <SelectItem value="section_id">{t('section')}</SelectItem>
@@ -1415,24 +1491,24 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                   <Label className="text-xs text-muted-foreground">{t('value')}</Label>
                   {bulkEditField === 'priority' ? (
                     <Select value={bulkEditValue} onValueChange={setBulkEditValue}>
-                      <SelectTrigger className="h-8 w-40 bg-background"><SelectValue /></SelectTrigger>
+                      <SelectTrigger aria-label={t('priority')} className="h-8 w-40 bg-background"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {['low', 'medium', 'high', 'critical'].map((priority) => <SelectItem key={priority} value={priority}>{priority}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   ) : bulkEditField === 'section_id' ? (
                     <Select value={bulkEditValue || 'none'} onValueChange={(value) => setBulkEditValue(value === 'none' ? '' : value)}>
-                      <SelectTrigger className="h-8 w-48 bg-background"><SelectValue placeholder={t('selectSection')} /></SelectTrigger>
+                      <SelectTrigger aria-label={t('section')} className="h-8 w-48 bg-background"><SelectValue placeholder={t('selectSection')} /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="none">{t('noSection')}</SelectItem>
+                        <SelectItem value="none">{selectedSectionName}</SelectItem>
                         {sectionOptions.map((section) => <SelectItem key={section.id} value={section.id}>{`${'  '.repeat(section.depth)}${section.name}`}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   ) : (
-                    <Input type="datetime-local" value={bulkEditValue} onChange={(event) => setBulkEditValue(event.target.value)} className="h-8 w-52 bg-background" />
+                    <Input aria-label={t('created')} type="datetime-local" value={bulkEditValue} onChange={(event) => setBulkEditValue(event.target.value)} className="h-8 w-52 bg-background" />
                   )}
                 </div>
-                <Button variant="outline" size="sm" onClick={() => applyBulkEdit(bulkEditField, bulkEditValue)} disabled={bulkEditField === 'section_id' && !bulkEditValue}>{t('applyToAllRows')}</Button>
+                <Button variant="outline" size="sm" onClick={() => applyBulkEdit(bulkEditField, bulkEditValue)}>{t('applyToAllRows')}</Button>
                 {bulkEditField === 'created_at' ? <Button variant="outline" size="sm" onClick={() => applyBulkEdit('created_at', getDefaultCreatedAt(), true)}>{t('setEmptyCreationTimesToNow')}</Button> : null}
                 <Button variant="ghost" size="sm" onClick={() => applyBulkEdit('priority', 'medium')}>{t('setAllPriorityMedium')}</Button>
               </div>
@@ -1452,7 +1528,8 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                   <button
                     key={filter}
                     type="button"
-                    onClick={() => setIssueFilter(filter)}
+                    aria-pressed={active}
+                    onClick={() => { setEditingRow(null); setIssueFilter(filter); setPreviewPage(1); }}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${active ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-muted-foreground hover:bg-muted'}`}
                   >
                     {label}
@@ -1461,10 +1538,11 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                 );
               })}
             </div>
-          </div>
+          </fieldset>
+          </>}
 
           {isImporting && (
-            <div className="flex flex-col gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3.5 py-2.5 text-sm md:flex-row md:items-center md:justify-between">
+            <div role="status" className="flex flex-col gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3.5 py-2.5 text-sm md:flex-row md:items-center md:justify-between">
               <div className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin text-primary" />{progress.message || t(`importPhase${progress.phase.charAt(0).toUpperCase()}${progress.phase.slice(1)}` as any)}</div>
               <div className="flex flex-wrap gap-1.5">
                 {progress.totalRows ? <Badge variant="outline">{progress.processedRows || 0} / {progress.totalRows} {t('rows')}</Badge> : null}
@@ -1474,41 +1552,55 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
           )}
 
           {lastResult && (
-            <div className="flex flex-col gap-3 rounded-lg border px-3.5 py-3 text-sm md:flex-row md:items-center md:justify-between">
+            <div role="status" className="flex flex-col gap-3 rounded-lg border px-3.5 py-3 text-sm md:flex-row md:items-center md:justify-between">
               <div>
                 <div className="font-medium">{lastResult.message}</div>
+                {lastResult.errors?.length > 0 && (
+                  <ul className="my-2 max-h-40 overflow-auto text-destructive">
+                    {lastResult.errors.map((error, index) => <li key={index}>{error}</li>)}
+                  </ul>
+                )}
                 <div className="text-muted-foreground">{t('importResultReportHint')}</div>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" onClick={() => downloadImportReport('csv')}>{t('downloadCsvReport')}</Button>
                 <Button variant="outline" size="sm" onClick={() => downloadImportReport('json')}>{t('downloadJsonReport')}</Button>
+                {completed && <Button size="sm" onClick={onCancel}>{t('done')}</Button>}
               </div>
             </div>
           )}
 
           {/* Data preview */}
+          {!completed && <>
           <div className="overflow-hidden rounded-lg border bg-card">
-            <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
               <span className="text-sm font-medium">{t('dataPreview')}</span>
               <span className="text-xs text-muted-foreground">{filteredRows.length} {t('rows')} · {previewColumns.length} {t('columnsMapped')}</span>
+              {pageCount > 1 && <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPreviewPage(page - 1)}>{t('previous')}</Button>
+                <span aria-live="polite">{t('pageOf', { current: page, total: pageCount })}</span>
+                <Button variant="outline" size="sm" disabled={page === pageCount} onClick={() => setPreviewPage(page + 1)}>{t('next')}</Button>
+              </div>}
             </div>
-            <div className="p-0">
+            <fieldset disabled={locked} className="min-w-0 p-0">
               <div
                 ref={previewScrollRef}
-                className="h-[58vh] min-h-[360px] overflow-y-auto overflow-x-hidden bg-muted/10 p-2 md:p-3"
-                onScroll={(event) => setVirtualScrollTop(event.currentTarget.scrollTop)}
+                className="max-h-[52dvh] overflow-y-auto bg-muted/10 p-2 md:p-3"
               >
-                {virtualRows.rows.length === 0 ? (
+                {pageRows.length === 0 ? (
                   <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">{t('importNoRowsMatchFilter')}</div>
                 ) : (
-                  <div style={{ minHeight: virtualRows.totalHeight || undefined }}>
-                    <div style={{ paddingTop: virtualRows.offsetTop, paddingBottom: virtualRows.bottomPadding }} className="space-y-2">
-                      {virtualRows.rows.map((row) => {
+                    <div className="space-y-2">
+                      {pageRows.map((row) => {
                         const duplicateInfo = duplicateInfoByRow.get(row.id);
                         return (
                           <div
                             key={row.id}
-                            className={`rounded-xl border bg-card shadow-xs transition-colors [contain-intrinsic-size:220px] [content-visibility:auto] ${row.isValid ? 'border-border' : 'border-destructive/40 bg-destructive/5'} ${row.isEdited ? 'ring-1 ring-primary/50' : ''}`}
+                            onFocus={(event) => {
+                              if (issueFilter !== 'all' && event.target.matches('input,textarea')) setEditingRow(row.id);
+                            }}
+                            onBlur={() => setEditingRow(null)}
+                            className={`rounded-xl border bg-card shadow-xs transition-colors ${row.isValid ? 'border-border' : 'border-destructive/40 bg-destructive/5'} ${row.isEdited ? 'ring-1 ring-primary/50' : ''}`}
                           >
                             <div className="flex flex-col gap-2 border-b bg-background/80 px-3 py-2 md:flex-row md:items-center md:justify-between">
                               <div className="flex min-w-0 items-center gap-2.5">
@@ -1529,7 +1621,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                                 <div className="flex min-w-0 flex-wrap gap-1.5 md:max-w-[55%] md:justify-end">
                                   {duplicateInfo?.isDuplicate ? (
                                     <Select value={duplicateInfo.effectiveAction} onValueChange={(value) => setRowActions((previous) => ({ ...previous, [row.id]: value as ImportDuplicateMode }))}>
-                                      <SelectTrigger className="h-8 w-full bg-background sm:w-44"><SelectValue /></SelectTrigger>
+                                      <SelectTrigger aria-label={`${t('duplicateResolutionMode')}: ${row.rowNumber}`} className="h-8 w-full bg-background sm:w-44"><SelectValue /></SelectTrigger>
                                       <SelectContent>
                                         <SelectItem value="create_only">{t('rowActionCreateOnly')}</SelectItem>
                                         <SelectItem value="skip_duplicates">{t('rowActionSkip')}</SelectItem>
@@ -1559,16 +1651,15 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
                         );
                       })}
                     </div>
-                  </div>
                 )}
               </div>
-            </div>
+            </fieldset>
           </div>
 
-          <div className="sticky bottom-0 z-30 -mx-1 rounded-xl border bg-background/95 px-3 py-2.5 shadow-lg backdrop-blur-sm supports-backdrop-filter:bg-background/80">
+          <div className="bottom-0 z-30 rounded-xl border bg-background px-3 py-2.5 shadow-lg sm:sticky">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                <Button variant="ghost" size="sm" onClick={() => setStep('mapping')} disabled={isImporting}><RotateCcw className="me-1.5 h-3.5 w-3.5" />{t('back')}</Button>
+                <Button variant="ghost" size="sm" onClick={() => changeStep('mapping')} disabled={isImporting}><RotateCcw className="me-1.5 h-3.5 w-3.5" />{t('back')}</Button>
                 <span className="text-muted-foreground">
                   {t('importSummaryWillImport')}: <span className="font-semibold text-foreground tabular-nums">{importSummary.willImport}</span>
                   {stats.invalid > 0 ? <span className="ms-1 text-xs">· {t('importInvalidRowsSkipped')}</span> : null}
@@ -1584,6 +1675,7 @@ export function ImportPreview({ file, testSuiteId, sectionId, customFields, onCo
               </div>
             </div>
           </div>
+          </>}
         </div>
       )}
     </div>
