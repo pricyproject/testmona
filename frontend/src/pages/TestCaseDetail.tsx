@@ -49,6 +49,7 @@ import { entityKey, entitySeq, testCaseAutomationToken } from '@/lib/utils';
 import { copyToClipboard } from '@/utils/clipboard';
 import { loadProjectParameters, paramsToMap, referencedKeys, resolveParameters } from '@/utils/parameters';
 import { unescapeMarkdown } from '@/utils/markdown';
+import { decodeStoredText } from '@/utils/testSuites';
 import { CustomFieldDefinition, CustomFieldValue, Requirement, TestCase } from '@/types';
 import type { SectionTreeNode } from '@/components/SectionTree';
 import { useAuthStore } from '@/stores/authStore';
@@ -212,7 +213,15 @@ export function TestCaseDetail() {
           return;
         }
 
-        setTestCase(testCaseData);
+        setTestCase({
+          ...testCaseData,
+          title: decodeStoredText(testCaseData.title),
+          reference: decodeStoredText(testCaseData.reference ?? ''),
+          description: decodeStoredText(testCaseData.description ?? ''),
+          preconditions: decodeStoredText(testCaseData.preconditions ?? ''),
+          steps: decodeStoredText(testCaseData.steps ?? ''),
+          expected_result: decodeStoredText(testCaseData.expected_result ?? ''),
+        });
         setLinkedRequirements(Array.isArray(testCaseData.linked_requirements) ? testCaseData.linked_requirements : []);
 
         const projectForCustomFields = owningProjectId;
@@ -908,7 +917,7 @@ export function TestCaseDetail() {
                     </span>
                   ) : t('noSection')}
                 />
-                <PropertyRow label={t('testSuite')} value={testSuite?.name || `${t('suite')} ${testCase.test_suite_id}`} />
+                <PropertyRow label={t('testSuite')} value={testSuite?.name ? decodeStoredText(testSuite.name) : `${t('suite')} ${testCase.test_suite_id}`} />
                 {hasReference && (
                   <PropertyRow
                     label={t('reference')}

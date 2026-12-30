@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { getStepError } from '@/utils/testCaseSteps';
+import { decodeStoredText } from '@/utils/testSuites';
 import { invalidateSuiteProjectData, useTestSuites } from '@/hooks/queries/testSuites';
 import { useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
 import type { SectionTreeNode } from '@/components/SectionTree';
@@ -282,7 +283,7 @@ export function TestCaseEdit() {
 
         if (!isMounted) return;
         const loadedFormData = {
-          title: testCaseData.title || '',
+          title: decodeStoredText(testCaseData.title || ''),
           description: testCaseData.description || '',
           preconditions: testCaseData.preconditions || '',
           steps: testCaseData.steps || '',
@@ -295,7 +296,7 @@ export function TestCaseEdit() {
             : testCaseData.tags
               ? String(testCaseData.tags).split(',').map((name) => name.trim()).filter(Boolean)
               : [],
-          reference: testCaseData.reference || '',
+          reference: decodeStoredText(testCaseData.reference || ''),
           test_suite_id: suiteId,
           section_id: sectionId,
           is_multistep: isMultistep,
