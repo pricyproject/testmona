@@ -42,7 +42,8 @@ import { WatchButton } from '@/components/WatchButton';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useToast } from '@/hooks/use-toast';
-import { api, customFieldsAPI, datasetsAPI, getApiErrorMessage, sectionsAPI, testCasesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { api, datasetsAPI, getApiErrorMessage, sectionsAPI, testCasesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { useTestCaseCustomFields } from '@/hooks/queries/testCaseCustomFields';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { entityKey, entitySeq, testCaseAutomationToken } from '@/lib/utils';
@@ -110,9 +111,8 @@ export function TestCaseDetail() {
   const [showLinkedRequirements, setShowLinkedRequirements] = useState(true);
   const [linkedRequirements, setLinkedRequirements] = useState<Requirement[]>([]);
   const [linkedRequirementsLoading, setLinkedRequirementsLoading] = useState(false);
-  const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
-  const [customFieldsLoading, setCustomFieldsLoading] = useState(false);
-  const [customFieldsError, setCustomFieldsError] = useState(false);
+  const customFieldsQuery = useTestCaseCustomFields(testSuite?.project_id ?? testCase?.project_id ?? null);
+  const { fields: customFields, isLoading: customFieldsLoading, isError: customFieldsError } = customFieldsQuery;
   const [isValidatingProject, setIsValidatingProject] = useState(false);
   // Set when the URL number resolves to a case that lives in another project
   // (a stale bookmark, or a link that carried a global id across projects).
@@ -174,8 +174,6 @@ export function TestCaseDetail() {
     setRevisionsFailed(false);
     setTestRunHistory([]);
     setLinkedRequirements([]);
-    setCustomFields([]);
-    setCustomFieldsError(false);
   };
 
   useEffect(() => {
@@ -227,26 +225,6 @@ export function TestCaseDetail() {
           expected_result: decodeStoredText(testCaseData.expected_result ?? ''),
         });
         setLinkedRequirements(Array.isArray(testCaseData.linked_requirements) ? testCaseData.linked_requirements : []);
-
-        const projectForCustomFields = owningProjectId;
-        if (projectForCustomFields && !Number.isNaN(projectForCustomFields)) {
-          setCustomFieldsLoading(true);
-          customFieldsAPI.getDefinitions(projectForCustomFields, 'test_case', controller.signal)
-            .then((fields) => {
-              if (isMounted) setCustomFields(Array.isArray(fields) ? fields : []);
-            })
-            .catch((customFieldError) => {
-              if (isMounted) {
-                console.error('Failed to fetch custom field definitions:', customFieldError);
-                setCustomFieldsError(true);
-              }
-            })
-            .finally(() => {
-              if (isMounted) setCustomFieldsLoading(false);
-            });
-        } else {
-          setCustomFields([]);
-        }
 
         if (testCaseData.section) {
           const { id, name } = testCaseData.section;
@@ -450,7 +428,7 @@ export function TestCaseDetail() {
     return rows.filter((row) => row.value.trim() || row.field?.is_required || !row.field);
   }, [customFields, testCase]);
 
-  const hasCustomFieldRows = customFieldsLoading || customFieldsError || customFieldRows.length > 0;
+  const hasCustomFieldRows = customFieldsQuery.enabled && (customFieldsLoading || customFieldsError || customFieldRows.length > 0);
 
   const handleExecute = () => {
     if (casePath) navigate(`${casePath}/execute`);
@@ -1018,6 +996,7 @@ export function TestCaseDetail() {
                   ) : customFieldsError ? (
                     <div className="space-y-3">
                       <p className="text-sm text-destructive" role="alert">{t('failedToLoadCustomFields')}</p>
+                      <Button variant="outline" disabled={customFieldsQuery.isFetching} onClick={() => void customFieldsQuery.refetch()}>{t('retry')}</Button>
                       {customFieldRows.length > 0 && (
                         <div className="space-y-3">
                           {customFieldRows.map((row) => (

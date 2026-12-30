@@ -104,6 +104,7 @@ import { getCustomFieldValidationError as validateCustomFieldValueShared, parseM
 import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
 import { CustomFieldDefinition, SharedStep, TestCase } from '@/types';
 import { useRequirementOptions } from '@/hooks/queries/requirements';
+import { useTestCaseCustomFields } from '@/hooks/queries/testCaseCustomFields';
 import { Section } from '@/types/testCases';
 import { getStepError } from '@/utils/testCaseSteps';
 import { CASE_TAG_COUNT_LIMIT, CASE_TEXT_LIMIT, caseTagError, caseTextError, exceedsCaseTextLimit } from '@/utils/testCaseValidation';
@@ -144,7 +145,6 @@ const getSuiteIdFromSelectionValue = (value: string): number | null => {
 type AIAssistantAction = 'suggest_steps' | 'improve_expected_result' | 'add_negative_cases' | 'convert_to_gherkin' | 'split_broad_case';
 type CaseSortField = 'id' | 'title' | 'created_at' | 'order_index';
 const EMPTY_TEST_CASES: TestCase[] = [];
-const EMPTY_CUSTOM_FIELDS: CustomFieldDefinition[] = [];
 const LazyContentEditor = lazy(() => import('@/components/ui/content-editor').then(({ ContentEditor }) => ({ default: ContentEditor })));
 const ImportPreview = lazy(() => import('@/components/ImportPreview').then(({ ImportPreview }) => ({ default: ImportPreview })));
 
@@ -447,14 +447,10 @@ export function TestCases() {
   });
   const aiStatus = aiStatusQuery.data;
 
-  const customFieldsQuery = useQuery<CustomFieldDefinition[]>({
-    queryKey: ['testCasesPage', 'customFields', currentProjectId],
-    queryFn: ({ signal }) => customFieldsAPI.getDefinitions(currentProjectId!, 'test_case', signal),
-    enabled: currentProjectId != null,
-  });
-  const customFields = customFieldsQuery.data ?? EMPTY_CUSTOM_FIELDS;
+  const customFieldsQuery = useTestCaseCustomFields(currentProjectId);
+  const customFields = customFieldsQuery.fields;
   const isCustomFieldsLoading = customFieldsQuery.isLoading;
-  const customFieldsUnavailable = isCustomFieldsLoading || customFieldsQuery.isError;
+  const customFieldsUnavailable = customFieldsQuery.isFetching || customFieldsQuery.isError;
 
   // Load user preferences
   useEffect(() => {
@@ -1758,14 +1754,14 @@ export function TestCases() {
           .map(async (tc) => {
             const [testSteps, customFieldValues] = await Promise.all([
               tc.test_steps ?? (tc.is_multistep ? testCasesAPI.getSteps(tc.id) : []),
-              tc.custom_field_values ?? customFieldsAPI.getValues(tc.id),
+              customFieldsQuery.enabled ? tc.custom_field_values ?? customFieldsAPI.getValues(tc.id) : [],
             ]);
             return { ...tc, test_steps: testSteps, custom_field_values: customFieldValues };
           })
       );
       const exportCustomFields = customFields.length > 0
         ? customFields
-        : currentProjectId
+        : currentProjectId && customFieldsQuery.enabled
           ? await customFieldsAPI.getDefinitions(currentProjectId, 'test_case')
           : [];
 

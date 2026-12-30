@@ -6,6 +6,7 @@ import { CASE_TAG_COUNT_LIMIT, CASE_TEXT_LIMIT, caseTagError, caseTextError } fr
 import { decodeStoredText } from '@/utils/testSuites';
 import { invalidateSuiteProjectData, useTestSuites } from '@/hooks/queries/testSuites';
 import { useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
+import { useTestCaseCustomFields } from '@/hooks/queries/testCaseCustomFields';
 import type { SectionTreeNode } from '@/components/SectionTree';
 import { testCaseRevisionKeys } from '@/hooks/queries/testCaseRevisions';
 import { Badge } from '@/components/ui/badge';
@@ -129,12 +130,11 @@ export function TestCaseEdit() {
   const permissions = useProjectPermissions(routeProjectId ?? currentProjectId);
   const [caseCanEdit, setCaseCanEdit] = useState<boolean | null>(null);
   const canWrite = caseCanEdit ?? permissions.canWrite;
-  const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
+  const customFieldsQuery = useTestCaseCustomFields(currentProjectId);
+  const { fields: customFields, isLoading: customFieldsLoading } = customFieldsQuery;
+  const customFieldsError = customFieldsQuery.isError ? t('failedToLoadCustomFields') : null;
   const [customFieldValues, setCustomFieldValues] = useState<Record<number, string>>({});
   const [existingCustomFieldValueIds, setExistingCustomFieldValueIds] = useState<Record<number, number>>({});
-  const [customFieldsLoading, setCustomFieldsLoading] = useState(false);
-  const [customFieldsError, setCustomFieldsError] = useState<string | null>(null);
-  const [customFieldsReload, setCustomFieldsReload] = useState(0);
   const [touchedCustomFields, setTouchedCustomFields] = useState<Record<number, boolean>>({});
   const [initialCustomFieldValues, setInitialCustomFieldValues] = useState<Record<number, string>>({});
   const [testTypeOptions, setTestTypeOptions] = useState<SelectOption[]>([]);
@@ -401,35 +401,6 @@ export function TestCaseEdit() {
     loadTestTypes();
     return () => { cancelled = true; };
   }, [currentProjectId, routeProjectId, language, t]);
-
-  useEffect(() => {
-    if (!currentProjectId) {
-      setCustomFields([]);
-      setCustomFieldsError(null);
-      return;
-    }
-    const controller = new AbortController();
-    let cancelled = false;
-    (async () => {
-      setCustomFieldsLoading(true);
-      setCustomFieldsError(null);
-      try {
-        const fields = await customFieldsAPI.getDefinitions(currentProjectId, 'test_case', controller.signal);
-        if (!cancelled) setCustomFields(Array.isArray(fields) ? fields : []);
-      } catch (error) {
-        if (cancelled) return;
-        console.error('Failed to load custom fields:', error);
-        setCustomFields([]);
-        setCustomFieldsError(t('failedToLoadCustomFields'));
-      } finally {
-        if (!cancelled) setCustomFieldsLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [currentProjectId, customFieldsReload]);
 
   // Reusable datasets this case can iterate over during a run.
   useEffect(() => {
@@ -915,7 +886,7 @@ export function TestCaseEdit() {
   };
 
   const handleSave = async () => {
-    if (!canWrite || saving || customFieldsLoading) return;
+    if (!canWrite || saving || customFieldsQuery.isFetching) return;
     if (customFieldsError) {
       toast({
         variant: 'destructive',
@@ -1428,7 +1399,7 @@ export function TestCaseEdit() {
                   <div className="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
                     <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>{customFieldsError}</span>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setCustomFieldsReload((n) => n + 1)}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void customFieldsQuery.refetch()}>
                       {t('retry')}
                     </Button>
                   </div>
@@ -1707,7 +1678,7 @@ export function TestCaseEdit() {
             {canWrite && (
             <Button
               onClick={handleSave}
-              disabled={saving || customFieldsLoading || !!customFieldsError || formData.title.trim().length === 0 || formData.test_suite_id === null}
+              disabled={saving || customFieldsQuery.isFetching || !!customFieldsError || formData.title.trim().length === 0 || formData.test_suite_id === null}
             >
               {saving ? (
                 <>
