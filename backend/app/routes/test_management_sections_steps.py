@@ -169,8 +169,7 @@ def register_section_step_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         # Snapshot the existing steps so we record a revision only when the step
-        # content actually changes. The editor re-POSTs steps on every save, so
-        # an unconditional revision here would spawn empty/duplicate entries.
+        # content actually changes, including when a client retries a save.
         def _steps_signature(items):
             return [
                 (
@@ -183,9 +182,9 @@ def register_section_step_routes(app):
 
         before_signature = _steps_signature(crud.get_test_case_steps(db, test_case_id=test_case_id))
 
-        if steps:
-            crud.update_test_case(db, test_case_id, schemas.TestCaseUpdate(is_multistep=True))
-
+        # The replacement commits this change together with the rows. A failed
+        # insert must leave the previous mode and its steps intact.
+        test_case.is_multistep = bool(steps)
         created_steps = crud.create_test_case_steps(db, test_case_id=test_case_id, steps=steps)
 
         # Multistep steps live in their own table, so changes here don't flow

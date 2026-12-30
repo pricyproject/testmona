@@ -982,8 +982,10 @@ export function TestCaseEdit() {
       //     blocked above.
       //   - section_id: explicit null clears the assignment server-side, which would
       //     otherwise be impossible because exclude_unset drops undefined fields.
+      // The step endpoint switches modes in the transaction replacing the rows.
+      const { is_multistep, ...caseFields } = formData;
       const payload = {
-        ...formData,
+        ...caseFields,
         title: formData.title.trim(),
         test_suite_id: formData.test_suite_id,
         section_id: formData.section_id,
@@ -997,7 +999,7 @@ export function TestCaseEdit() {
 
       // The step endpoint replaces every row, including its database identity.
       if (stepsChanged) {
-        await testCasesAPI.createWithSteps(numericId, formData.is_multistep ? testSteps : []);
+        await testCasesAPI.createWithSteps(numericId, is_multistep ? testSteps : []);
         savedSteps.current = nextSteps;
       }
 
