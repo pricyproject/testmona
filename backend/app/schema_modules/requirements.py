@@ -579,15 +579,7 @@ class RequirementLinkedTestCaseBulkResponse(BaseModel):
 
 
 class RequirementLinkedTestCaseCreate(TestCaseCreate):
-    title: str = Field(min_length=1, max_length=255)
-    reference: Optional[str] = Field(default=None, max_length=255)
-
-    @field_validator("title")
-    @classmethod
-    def validate_title(cls, value: str) -> str:
-        if not html.unescape(value).strip():
-            raise ValueError("Title must not be blank")
-        return value.strip()
+    """Linked and standalone cases share the same write constraints."""
 
 
 class RequirementLinkedTestCaseHistoryItem(BaseModel):

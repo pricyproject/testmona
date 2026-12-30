@@ -339,9 +339,19 @@ class TestCaseBase(BaseModel):
         return v
 
 
+def _validate_case_title(value: Optional[str]) -> str:
+    if value is None or not html.unescape(value).strip():
+        raise ValueError("Title must not be blank")
+    return value.strip()
+
+
 class TestCaseCreate(TestCaseBase):
-    test_suite_id: int
+    title: str = Field(min_length=1, max_length=255)
+    reference: Optional[str] = Field(default=None, max_length=255)
+    test_suite_id: int = Field(gt=0)
     test_steps: Optional[List['TestCaseStepCreate']] = None  # Multi-step support; test_case_id is assigned by the API
+
+    validate_title = field_validator("title")(_validate_case_title)
 
 
 class TestCaseReorder(BaseModel):
@@ -351,7 +361,7 @@ class TestCaseReorder(BaseModel):
 
 
 class TestCaseUpdate(BaseModel):
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, min_length=1, max_length=255)
     description: Optional[str] = None
     test_type: Optional[str] = None
     preconditions: Optional[str] = None
@@ -359,13 +369,22 @@ class TestCaseUpdate(BaseModel):
     expected_result: Optional[str] = None  # Legacy simple text field - kept for backward compatibility
     priority: Optional[str] = None
     status: Optional[str] = None
-    reference: Optional[str] = None  # Reference field for requirements, JIRA tickets, etc.
+    reference: Optional[str] = Field(default=None, max_length=255)
     tags: Optional[List[str]] = None  # Tag names; null = leave unchanged, [] = clear
     section_id: Optional[int] = None
-    test_suite_id: Optional[int] = None
+    test_suite_id: Optional[int] = Field(default=None, gt=0)
     order_index: Optional[int] = None
     is_multistep: Optional[bool] = None  # Flag to indicate multistep format
     dataset_id: Optional[int] = None  # Reusable data set this case iterates over (null detaches)
+
+    validate_title = field_validator("title")(_validate_case_title)
+
+    @field_validator("test_suite_id")
+    @classmethod
+    def validate_suite(cls, value: Optional[int]) -> int:
+        if value is None:
+            raise ValueError("Test suite must not be null")
+        return value
 
     @field_validator('tags', mode='before')
     @classmethod

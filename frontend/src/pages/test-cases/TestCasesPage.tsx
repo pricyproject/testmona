@@ -106,6 +106,7 @@ import { CustomFieldDefinition, SharedStep, TestCase } from '@/types';
 import { useRequirementOptions } from '@/hooks/queries/requirements';
 import { Section } from '@/types/testCases';
 import { getStepError } from '@/utils/testCaseSteps';
+import { CASE_TEXT_LIMIT, caseTextError, exceedsCaseTextLimit } from '@/utils/testCaseValidation';
 import { invalidateSuiteProjectData } from '@/hooks/queries/testSuites';
 import { SortableTestCaseRow } from '@/components/TestCases/SortableTestCaseRow';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
@@ -1171,14 +1172,12 @@ export function TestCases() {
   // Validation functions
   const validateField = (field: string, value: any): string => {
     switch (field) {
-      case 'title':
-        if (!value || !value.trim()) {
-          return t('testCaseTitleRequired');
-        }
-        if (value.trim().length < 3) {
-          return t('titleMinLength');
-        }
-        return '';
+      case 'title': {
+        const error = caseTextError(value, '');
+        return error ? t(error) : '';
+      }
+      case 'reference':
+        return exceedsCaseTextLimit(value) ? t('importReferenceTooLong') : '';
       case 'test_type':
         if (!value) {
           return t('testTypeRequired');
@@ -1208,6 +1207,8 @@ export function TestCases() {
     // Validate standard fields
     const titleError = validateField('title', testCaseForm.title);
     if (titleError) errors.title = titleError;
+    const referenceError = validateField('reference', testCaseForm.reference);
+    if (referenceError) errors.reference = referenceError;
 
     const typeError = validateField('test_type', testCaseForm.test_type);
     if (typeError) errors.test_type = typeError;
@@ -1280,6 +1281,7 @@ export function TestCases() {
 
   const handleFieldChange = (field: keyof typeof testCaseForm, value: string) => {
     setTestCaseForm(prev => ({ ...prev, [field]: value }));
+    if (field === 'reference') setValidationErrors(prev => ({ ...prev, reference: validateField(field, value) }));
   };
 
   // Tags are a string[] of names (chip input); validated by count.
@@ -2420,7 +2422,7 @@ export function TestCases() {
                         value={suiteName}
                         onChange={(event) => setSuiteName(event.target.value)}
                         placeholder={t('enterSuiteName')}
-                        maxLength={200}
+                        maxLength={CASE_TEXT_LIMIT}
                       />
                       <div className="flex justify-between text-xs text-gray-500">
                         <span>{t('enterSuiteName')}</span>
@@ -2519,7 +2521,7 @@ export function TestCases() {
                         {validationErrors.title
                           ? <span className="text-red-500">{validationErrors.title}</span>
                           : <span />}
-                        <span className="ms-auto tabular-nums">{testCaseForm.title.length}/200</span>
+                        <span className="ms-auto tabular-nums">{testCaseForm.title.length}/{CASE_TEXT_LIMIT}</span>
                       </div>
                     </div>
 
@@ -2529,6 +2531,7 @@ export function TestCases() {
                         onChange={(value) => handleFieldChange('reference', value)}
                         projectId={currentProjectId ?? undefined}
                       />
+                      {validationErrors.reference && <p role="alert" className="text-xs text-destructive">{validationErrors.reference}</p>}
                     </div>
 
                     <div className="space-y-1.5">

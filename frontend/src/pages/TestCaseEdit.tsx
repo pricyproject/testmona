@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { getStepError } from '@/utils/testCaseSteps';
+import { CASE_TEXT_LIMIT, caseTextError } from '@/utils/testCaseValidation';
 import { decodeStoredText } from '@/utils/testSuites';
 import { invalidateSuiteProjectData, useTestSuites } from '@/hooks/queries/testSuites';
 import { useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
@@ -676,11 +677,12 @@ export function TestCaseEdit() {
       const draftSteps = Array.isArray(draft.test_steps) ? normalizeAISteps(draft.test_steps) : [];
       const title = (draftTitleOverrides[index] ?? draft.title ?? '').trim();
       const stepError = draftSteps.length > 0 && getStepError(draftSteps);
-      if (!title || stepError) {
+      const textError = caseTextError(title, formData.reference);
+      if (textError || stepError) {
         toast({
           variant: 'destructive',
           title: t('validationError'),
-          description: stepError ? t(stepError.key, { row: stepError.row }) : t('titleRequired'),
+          description: stepError ? t(stepError.key, { row: stepError.row }) : t(textError),
         });
         return null;
       }
@@ -926,11 +928,12 @@ export function TestCaseEdit() {
       return;
     }
 
-    if (!formData.title || formData.title.trim().length === 0) {
+    const textError = caseTextError(formData.title, formData.reference);
+    if (textError) {
       toast({
         variant: 'destructive',
         title: t('validationError'),
-        description: t('titleRequired'),
+        description: t(textError),
       });
       return;
     }
@@ -1164,6 +1167,7 @@ export function TestCaseEdit() {
               id="title"
               value={formData.title}
               onChange={(e) => handleInputChange('title', e.target.value)}
+              maxLength={CASE_TEXT_LIMIT}
               placeholder={t('enterTestCaseTitle')}
               className="w-full"
               required
@@ -1860,7 +1864,7 @@ export function TestCaseEdit() {
                           value={draftTitleOverrides[index] ?? draft.title ?? ''}
                           onChange={(event) => setDraftTitleOverrides((prev) => ({ ...prev, [index]: event.target.value }))}
                           disabled={created || creatingDrafts}
-                          maxLength={255}
+                          maxLength={CASE_TEXT_LIMIT}
                           className="h-8 max-w-md flex-1 text-sm font-medium"
                         />
                         {typeof draft.confidence === 'number' && <Badge variant="outline">{t('aiConfidence', { confidence: Math.round(draft.confidence * 100) })}</Badge>}
