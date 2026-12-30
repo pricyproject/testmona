@@ -1,10 +1,5 @@
-/* Import Vazir Matn font for Persian */
-@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100;200;300;400;500;600;700;800;900&display=swap')
-layer(base);
-
-/* Import Noto Sans Arabic font for Arabic */
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@100;200;300;400;500;600;700;800;900&display=swap')
-layer(base);
+@import '@fontsource-variable/vazirmatn' layer(base);
+@import '@fontsource-variable/noto-sans-arabic' layer(base);
 
 /* highlight.js theme for ContentEditor code blocks */
 @import 'highlight.js/styles/github-dark.css' layer(base);
@@ -157,21 +152,21 @@ layer(base);
   /* RTL and Persian font support */
   [dir="rtl"][lang="fa"],
   [dir="rtl"][lang="fa"] * {
-    font-family: 'Vazirmatn', 'Inter', system-ui, -apple-system, sans-serif !important;
+    font-family: 'Vazirmatn Variable', 'Inter', system-ui, -apple-system, sans-serif !important;
   }
   
   /* RTL and Arabic font support */
   [dir="rtl"][lang="ar"],
   [dir="rtl"][lang="ar"] * {
-    font-family: 'Noto Sans Arabic', 'Inter', system-ui, -apple-system, sans-serif !important;
+    font-family: 'Noto Sans Arabic Variable', 'Inter', system-ui, -apple-system, sans-serif !important;
   }
   
   [dir="rtl"] .font-mono {
-    font-family: 'Vazirmatn', 'Courier New', monospace;
+    font-family: 'Vazirmatn Variable', 'Courier New', monospace;
   }
   
   [dir="rtl"][lang="ar"] .font-mono {
-    font-family: 'Noto Sans Arabic', 'Courier New', monospace;
+    font-family: 'Noto Sans Arabic Variable', 'Courier New', monospace;
   }
   
   /* Keep code editors in LTR with appropriate fonts */
