@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { isAxiosError } from 'axios';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -85,7 +86,9 @@ export function TestCaseDetail() {
   const { toast } = useToast();
   const { id, projectId } = useParams<{ id: string; projectId?: string }>();
   // The URL carries the per-project sequence; resolve it to the global test-case id.
-  const { id: resolvedTcId, loading: tcIdLoading } = useResolvedEntityId(projectId, 'test-cases', id);
+  const { id: resolvedTcId, loading: tcIdLoading, error: resolutionError, retry } = useResolvedEntityId(projectId, 'test-cases', id);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
   const role = normalizeRole(useAuthStore((state) => state.user?.role));
   const canViewRevisions = role === USER_ROLES.ADMIN || role === USER_ROLES.MANAGER;
   const navigate = useNavigate();
@@ -176,6 +179,8 @@ export function TestCaseDetail() {
       setLoading(true);
       setIsValidatingProject(true);
       setWrongProject(false);
+      setLoadError(null);
+      setIsDeleteDialogOpen(false);
       resetDetailState();
       setExecutionHistoryStatus('loading');
 
@@ -271,7 +276,10 @@ export function TestCaseDetail() {
             setExecutionHistoryStatus('error');
           });
       } catch (error) {
-        if (isMounted) console.error('Failed to fetch test case:', error);
+        if (isMounted) {
+          console.error('Failed to fetch test case:', error);
+          setLoadError(error);
+        }
       } finally {
         if (isMounted) {
           setLoading(false);
@@ -288,7 +296,7 @@ export function TestCaseDetail() {
     };
     // resetDetailState only closes over setters (stable), so it doesn't belong in deps.
 
-  }, [id, projectId, resolvedTcId, tcIdLoading, canViewRevisions]);
+  }, [id, projectId, resolvedTcId, tcIdLoading, canViewRevisions, attempt]);
 
   // Load the attached dataset (if any) for read-only display.
   const attachedDatasetId = testCase?.dataset_id;
@@ -542,6 +550,21 @@ export function TestCaseDetail() {
           <div className="h-96 animate-pulse rounded-2xl bg-slate-200 dark:bg-slate-800" />
           <div className="h-96 animate-pulse rounded-2xl bg-slate-200 dark:bg-slate-800" />
         </div>
+      </div>
+    );
+  }
+
+  const failure = resolutionError ?? loadError;
+  if (failure && !(isAxiosError(failure) && failure.response?.status === 404)) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center px-4" dir={isRTL ? 'rtl' : 'ltr'}>
+        <Card className="max-w-lg text-center">
+          <CardHeader><CardTitle>{t('failedToLoadTestCase')}</CardTitle></CardHeader>
+          <CardContent className="flex flex-wrap justify-center gap-2">
+            <Button variant="outline" onClick={navigateBack}>{t('backToTestCases')}</Button>
+            <Button onClick={() => resolutionError ? retry() : setAttempt(previous => previous + 1)}>{t('retry')}</Button>
+          </CardContent>
+        </Card>
       </div>
     );
   }
