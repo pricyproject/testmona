@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { ContentEditor } from '@/components/ui/content-editor';
 import { ReferenceField } from '@/components/ui/reference-field';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
+import { CustomFieldSelect } from '@/components/TestCases/CustomFieldSelect';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   AlertDialog,
@@ -1437,50 +1438,9 @@ export function TestCaseEdit() {
                         </div>
                       </div>
 
-                      {field.field_type === 'boolean' ? (
-                        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-                          <Checkbox
-                            id={`custom-field-${field.id}`}
-                            checked={effectiveValue === 'true'}
-                            disabled={!canWrite}
-                            onCheckedChange={(checked) => handleCustomFieldChange(field.id, checked === true)}
-                          />
-                          <Label htmlFor={`custom-field-${field.id}`} className="text-sm text-slate-700 dark:text-slate-300">
-                            {effectiveValue === 'true' ? t('true') : effectiveValue === 'false' ? t('false') : t('notSet')}
-                          </Label>
-                          {field.is_required && effectiveValue !== 'true' && effectiveValue !== 'false' && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 px-2 text-xs"
-                              onClick={() => handleCustomFieldChange(field.id, false)}
-                            >
-                              {t('setDefaultFalse')}
-                            </Button>
-                          )}
-                        </div>
-                      ) : field.field_type === 'select' ? (
-                        <Select
-                          value={effectiveValue || '__none__'}
-                          disabled={!canWrite}
-                          onValueChange={(value) => handleCustomFieldChange(field.id, value === '__none__' ? '' : value)}
-                        >
-                          <SelectTrigger id={`custom-field-${field.id}`} className="bg-white dark:bg-slate-900" aria-invalid={!!fieldError} aria-describedby={fieldError ? `custom-field-${field.id}-error` : undefined}>
-                            <SelectValue placeholder={t('customFieldValue')} />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="__none__">{t('clearValue')}</SelectItem>
-                            {effectiveValue && !fieldOptions.includes(effectiveValue) && (
-                              <SelectItem value={effectiveValue}>{effectiveValue}</SelectItem>
-                            )}
-                            {fieldOptions.map((option) => (
-                              <SelectItem key={option} value={option}>
-                                {option}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                      {field.field_type === 'boolean' || field.field_type === 'select' ? (
+                        <CustomFieldSelect id={`custom-field-${field.id}`} field={field} value={effectiveValue}
+                          error={fieldError} disabled={!canWrite} onChange={value => handleCustomFieldChange(field.id, value)} />
                       ) : field.field_type === 'multiselect' ? (
                         <div id={`custom-field-${field.id}`} role="group" aria-label={field.name} className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                           {fieldOptions.length === 0 && selectedValues.length === 0 ? (

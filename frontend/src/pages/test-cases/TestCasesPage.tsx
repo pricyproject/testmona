@@ -111,6 +111,7 @@ import { CASE_TAG_COUNT_LIMIT, CASE_TEXT_LIMIT, caseTagError, caseTextError, exc
 import { invalidateSuiteProjectData } from '@/hooks/queries/testSuites';
 import { SortableTestCaseRow } from '@/components/TestCases/SortableTestCaseRow';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
+import { CustomFieldSelect } from '@/components/TestCases/CustomFieldSelect';
 import { TestCaseSearchBar, SearchSuggestionGroup } from '@/components/TestCases/TestCaseSearchBar';
 import { parseSearchQuery, quoteSearchValue, testCaseMatchesQuery } from '@/components/TestCases/searchQuery';
 import { SavedFilters } from '@/components/SavedFilters';
@@ -2940,10 +2941,8 @@ export function TestCases() {
                           const id = `field-${field.id}`;
                           const value = customFieldValues[field.id] ?? field.default_value ?? '';
                           const error = validationErrors[`custom_${field.id}`];
-                          const options = field.field_type === 'boolean'
-                            ? [{ value: 'true', label: t('yes') }, { value: 'false', label: t('no') }]
-                            : parseCustomFieldOptions(field.options).map((option) => ({ value: option, label: option }));
-                          const selectedOptions = parseMultiSelectValues(value);
+                          const selectedOptions = field.field_type === 'multiselect' ? parseMultiSelectValues(value) : [];
+                          const options = [...new Set([...parseCustomFieldOptions(field.options), ...selectedOptions])];
                           return (
                             <div key={field.id} className="space-y-1.5">
                               <Label id={`${id}-label`} htmlFor={id} className="text-xs font-medium text-muted-foreground">
@@ -2958,32 +2957,24 @@ export function TestCases() {
                               {field.field_type === 'multiselect' ? (
                                 <div role="group" aria-labelledby={`${id}-label`} className="flex flex-wrap gap-3">
                                   {options.map((option, index) => (
-                                    <label key={option.value} className="flex items-center gap-2 text-sm">
+                                    <label key={option} className="flex items-center gap-2 text-sm">
                                       <Checkbox
                                         ref={index === 0 ? (element) => { customFieldRefs.current[field.id] = element; } : undefined}
-                                        checked={selectedOptions.includes(option.value)}
+                                        checked={selectedOptions.includes(option)}
                                         onCheckedChange={(checked) => handleCustomFieldChange(field.id, formatMultiSelectValues(
                                           checked === true
-                                            ? [...selectedOptions, option.value]
-                                            : selectedOptions.filter((selected) => selected !== option.value)
+                                            ? [...selectedOptions, option]
+                                            : selectedOptions.filter((selected) => selected !== option)
                                         ))}
                                       />
-                                      {option.label}
+                                      {option}
                                     </label>
                                   ))}
                                 </div>
                               ) : ['boolean', 'select'].includes(field.field_type) ? (
-                                <Select value={value} dir={isRTL ? 'rtl' : 'ltr'} onValueChange={(next) => handleCustomFieldChange(field.id, next === '__none__' ? '' : next)}>
-                                  <SelectTrigger id={id} ref={(element) => { customFieldRefs.current[field.id] = element; }} aria-required={field.is_required || undefined} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined}>
-                                    <SelectValue placeholder={field.description || field.name} />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    <SelectItem value="__none__">{t('clearValue')}</SelectItem>
-                                    {options.map((option) => (
-                                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
+                                <CustomFieldSelect id={id} field={field} value={value} error={error}
+                                  triggerRef={element => { customFieldRefs.current[field.id] = element; }}
+                                  onChange={next => handleCustomFieldChange(field.id, next)} />
                               ) : (
                                 <Input
                                   id={id}
