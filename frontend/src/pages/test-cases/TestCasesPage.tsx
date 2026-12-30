@@ -104,6 +104,7 @@ import { getCustomFieldValidationError as validateCustomFieldValueShared, parseM
 import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
 import { CustomFieldDefinition, Requirement, SharedStep, TestCase } from '@/types';
 import { Section } from '@/types/testCases';
+import { getStepError } from '@/utils/testCaseSteps';
 import { SortableTestCaseRow } from '@/components/TestCases/SortableTestCaseRow';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
 import { TestCaseSearchBar, SearchSuggestionGroup } from '@/components/TestCases/TestCaseSearchBar';
@@ -1632,6 +1633,12 @@ export function TestCases() {
         description: t('fixValidationErrorsBeforeCreating'),
         variant: "destructive",
       });
+      return;
+    }
+
+    const stepError = testCaseForm.is_multistep && getStepError(testSteps);
+    if (stepError) {
+      toast({ title: t('validationError'), description: t(stepError.key, { row: stepError.row }), variant: 'destructive' });
       return;
     }
 
