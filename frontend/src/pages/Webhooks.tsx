@@ -80,57 +80,17 @@ interface DeliveryRow {
   updated_at?: string | null;
 }
 
-const isPrivateIPv4 = (octets: number[]): boolean => {
-  const [first, second, third] = octets;
-  return (
-    first === 0 ||
-    first === 10 ||
-    first === 127 ||
-    (first === 100 && second >= 64 && second <= 127) ||
-    (first === 169 && second === 254) ||
-    (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 0 && third === 0) ||
-    (first === 192 && second === 168) ||
-    (first === 198 && (second === 18 || second === 19)) ||
-    (first === 198 && second === 51 && third === 100) ||
-    (first === 203 && second === 0 && third === 113) ||
-    first >= 224
-  );
-};
-
-const isPrivateWebhookHost = (host: string): boolean => {
-  const normalized = host.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
-  if (normalized === 'localhost' || normalized.endsWith('.localhost')) return true;
-  if (normalized.includes(':')) {
-    // IPv6 literal (brackets stripped by the URL parser).
-    if (normalized === '::1' || normalized.startsWith('fe80:')) return true;
-    const firstHextet = normalized.split(':')[0];
-    if (/^(fc|fd)[0-9a-f]{0,2}$/.test(firstHextet)) return true; // fc00::/7 unique-local
-    const mapped = normalized.match(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (mapped) return isPrivateIPv4(mapped.slice(1).map(Number));
-    return false;
-  }
-  const ipv4 = normalized.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!ipv4) return false;
-  const octets = ipv4.slice(1).map(Number);
-  if (octets.some((part) => part > 255)) return true;
-  return isPrivateIPv4(octets);
-};
-
+// Private network and privileged port policies depend on server configuration.
 const isValidWebhookUrl = (value: string): boolean => {
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return false;
+  if (trimmed.length > 2048 || /[\s\\#]/.test(trimmed) || !/^https?:\/\/[^/?]/i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
-    const port = parsed.port ? Number(parsed.port) : null;
+    const authority = trimmed.split('/')[2].split('?')[0];
     return (
-      ['http:', 'https:'].includes(parsed.protocol) &&
       Boolean(parsed.hostname) &&
-      !parsed.username &&
-      !parsed.password &&
-      !parsed.hash &&
-      (port === null || port >= 1024 || port === 80 || port === 443) &&
-      !isPrivateWebhookHost(parsed.hostname)
+      !/[@%]|:$/.test(authority) &&
+      parsed.port !== '0'
     );
   } catch {
     return false;
@@ -164,8 +124,13 @@ interface FormErrors {
 
 export function Webhooks() {
   const { projectId } = useParams<{ projectId: string }>();
+  return <ProjectWebhooks key={projectId} projectId={projectId} />;
+}
+
+function ProjectWebhooks({ projectId }: { projectId?: string }) {
   const navigate = useNavigate();
-  const numericProjectId = projectId ? Number(projectId) : null;
+  const numericProjectId = projectId && /^\d+$/.test(projectId) && Number.isSafeInteger(Number(projectId))
+    ? Number(projectId) : null;
   const { t } = useTranslation();
   const { formatDateTime } = useDateFormat();
   const formatWhen = (value?: string | null): string => (value ? formatDateTime(value) || '-' : '-');
@@ -184,6 +149,7 @@ export function Webhooks() {
   const [error, setError] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
   const deliveriesSeqRef = useRef(0);
+  const deliveryDialogSeq = useRef(0);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingHook, setEditingHook] = useState<WebhookRow | null>(null);
@@ -229,7 +195,11 @@ export function Webhooks() {
   };
 
   const load = async () => {
-    if (!numericProjectId) return;
+    if (!numericProjectId) {
+      setError(t('invalidProjectId'));
+      setIsLoading(false);
+      return;
+    }
     const seq = ++loadSeqRef.current;
     setIsLoading(true);
     setError(null);
@@ -347,7 +317,9 @@ export function Webhooks() {
           rotate_secret: formRotateSecret,
         });
         const { secret: rotatedSecret, ...row } = (updated ?? {}) as WebhookRow & { secret?: string };
-        setHooks((prev) => prev.map((h) => (h.id === editingHook.id ? { ...h, ...row, id: h.id } : h)));
+        setHooks((prev) => prev.map((h) => (h.id === editingHook.id ? {
+          ...h, ...row, last_delivery_status: h.last_delivery_status, last_delivery_at: h.last_delivery_at,
+        } : h)));
         if (rotatedSecret) {
           setCreatedSecret(rotatedSecret);
           setCreatedHookId(editingHook.id);
@@ -418,11 +390,17 @@ export function Webhooks() {
     }
   };
 
+  const updateSummary = (latest: DeliveryRow) => {
+    setHooks((prev) => prev.map((hook) => hook.id === latest.subscription_id
+      ? { ...hook, last_delivery_status: latest.status, last_delivery_at: latest.created_at }
+      : hook));
+  };
+
   const handleSendTest = async (hook: WebhookRow) => {
-    if (!numericProjectId || busyPingId !== null) return;
+    if (!numericProjectId || !hook.is_active || busyPingId !== null) return;
     setBusyPingId(hook.id);
     try {
-      await webhooksAPI.test(numericProjectId, hook.id);
+      updateSummary(await webhooksAPI.test(numericProjectId, hook.id));
       toast({ title: t('success'), description: t('webhookPingSent') });
     } catch (err) {
       toast({
@@ -445,6 +423,8 @@ export function Webhooks() {
     try {
       const rows = await webhooksAPI.deliveries(numericProjectId, hook.id, limit);
       if (seq !== deliveriesSeqRef.current) return;
+      setDeliveriesError(null);
+      if (rows?.[0]) updateSummary(rows[0]);
       setDeliveries(Array.isArray(rows) ? rows : []);
     } catch (err) {
       if (seq !== deliveriesSeqRef.current) return;
@@ -460,6 +440,7 @@ export function Webhooks() {
 
   const openDeliveries = async (hook: WebhookRow) => {
     if (!numericProjectId) return;
+    ++deliveryDialogSeq.current;
     setDeliveriesFor(hook);
     setDeliveries([]);
     setDeliveriesError(null);
@@ -470,12 +451,29 @@ export function Webhooks() {
 
   // Keep a pending delivery's status live while the dialog is open.
   useEffect(() => {
-    if (!deliveriesFor || !deliveries.some((d) => d.status === 'pending')) return;
-    const timer = setInterval(() => {
+    if (!deliveriesFor || isDeliveriesLoading || deliveriesError || !deliveries.some((d) => d.status === 'pending')) return;
+    const timer = setTimeout(() => {
       void fetchDeliveries(deliveriesFor, deliveriesLimit, true);
     }, 3000);
-    return () => clearInterval(timer);
-  }, [deliveriesFor, deliveriesLimit, deliveries]);
+    return () => clearTimeout(timer);
+  }, [deliveriesFor, deliveriesLimit, deliveries, isDeliveriesLoading, deliveriesError]);
+
+  useEffect(() => {
+    if (!numericProjectId || deliveriesFor || !hooks.some((h) => h.last_delivery_status === 'pending')) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const rows: WebhookRow[] = await webhooksAPI.list(numericProjectId);
+        if (!cancelled) setHooks(rows);
+      } catch (err) {
+        if (!cancelled) setError(getApiErrorMessage(err, t('failedToLoadWebhooks')));
+      }
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [hooks, deliveriesFor, numericProjectId]);
 
   const loadMoreDeliveries = async () => {
     if (!deliveriesFor) return;
@@ -486,10 +484,17 @@ export function Webhooks() {
 
   const redeliver = async (delivery: DeliveryRow) => {
     if (!numericProjectId || !deliveriesFor || busyDeliveryIds[delivery.id]) return;
+    const dialogSeq = deliveryDialogSeq.current;
     setBusyDeliveryIds((prev) => ({ ...prev, [delivery.id]: true }));
     try {
       const updated = await webhooksAPI.redeliver(numericProjectId, deliveriesFor.id, delivery.id);
-      setDeliveries((prev) => prev.map((d) => (d.id === delivery.id ? updated : d)));
+      if (deliveries[0]?.id === delivery.id) updateSummary(updated);
+      if (dialogSeq === deliveryDialogSeq.current) {
+        ++deliveriesSeqRef.current;
+        setIsDeliveriesLoading(false);
+        setDeliveriesError(null);
+        setDeliveries((prev) => prev.map((d) => (d.id === delivery.id ? updated : d)));
+      }
       toast({ title: t('success'), description: t('webhookDeliveryQueued') });
     } catch (err) {
       toast({
@@ -517,10 +522,12 @@ export function Webhooks() {
         textarea.style.position = 'fixed';
         textarea.style.opacity = '0';
         document.body.appendChild(textarea);
-        textarea.select();
-        const ok = document.execCommand('copy');
-        document.body.removeChild(textarea);
-        if (!ok) throw new Error('copy failed');
+        try {
+          textarea.select();
+          if (!document.execCommand('copy')) throw new Error('copy failed');
+        } finally {
+          textarea.remove();
+        }
         setSecretSaved(true);
         toast({ title: t('copied'), description: t('webhookSecretCopied') });
         return;
@@ -531,6 +538,7 @@ export function Webhooks() {
   };
 
   const showHttpWarning = formUrl.trim().toLowerCase().startsWith('http://');
+  const createdHook = hooks.find((hook) => hook.id === createdHookId);
   const formTitle = createdSecret
     ? secretIsRotation
       ? t('webhookSecretRotated')
@@ -651,7 +659,7 @@ export function Webhooks() {
                       <Switch
                         checked={hook.is_active}
                         onCheckedChange={(value) => handleToggleActive(hook, value)}
-                        disabled={!canManageProject || isPermissionsLoading || busyToggleId === hook.id}
+                        disabled={!canManageProject || isPermissionsLoading || busyToggleId !== null}
                         aria-label={`${t('active')}: ${hook.name}`}
                       />
                     </TableCell>
@@ -674,7 +682,7 @@ export function Webhooks() {
                           onClick={() => handleSendTest(hook)}
                           title={t('webhookSendPing')}
                           aria-label={`${t('webhookSendPing')}: ${hook.name}`}
-                          disabled={!canManageProject || isPermissionsLoading || !hook.is_active || busyPingId === hook.id}
+                          disabled={!canManageProject || isPermissionsLoading || !hook.is_active || busyPingId !== null}
                         >
                           {busyPingId === hook.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                         </Button>
@@ -756,11 +764,11 @@ export function Webhooks() {
                   <Copy className="h-4 w-4" />
                   {t('copy')}
                 </Button>
-                {createdHookId !== null && canManageProject && (
+                {createdHook?.is_active && canManageProject && (
                   <Button
                     variant="outline"
-                    onClick={() => handleSendTest({ id: createdHookId } as WebhookRow)}
-                    disabled={busyPingId === createdHookId}
+                    onClick={() => handleSendTest(createdHook)}
+                    disabled={busyPingId !== null}
                     className="gap-2"
                   >
                     {busyPingId === createdHookId ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -980,7 +988,12 @@ export function Webhooks() {
       </AlertDialog>
 
       {/* Deliveries viewer */}
-      <Dialog open={Boolean(deliveriesFor)} onOpenChange={(open) => !open && setDeliveriesFor(null)}>
+      <Dialog open={Boolean(deliveriesFor)} onOpenChange={(open) => {
+        if (open) return;
+        ++deliveryDialogSeq.current;
+        ++deliveriesSeqRef.current;
+        setDeliveriesFor(null);
+      }}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle>{t('webhookDeliveries')}</DialogTitle>

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import Depends, HTTPException, Path, Query, Request
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import models, rbac, schemas
@@ -210,10 +211,14 @@ def register_tokens_and_webhooks_routes(app) -> None:
         # surface webhook health without a second round-trip per row.
         latest: dict[int, models.WebhookDelivery] = {}
         if rows:
+            latest_ids = (
+                db.query(func.max(models.WebhookDelivery.id))
+                .filter(models.WebhookDelivery.subscription_id.in_([row.id for row in rows]))
+                .group_by(models.WebhookDelivery.subscription_id)
+            )
             deliveries = (
                 db.query(models.WebhookDelivery)
-                .filter(models.WebhookDelivery.subscription_id.in_([row.id for row in rows]))
-                .order_by(models.WebhookDelivery.created_at.desc(), models.WebhookDelivery.id.desc())
+                .filter(models.WebhookDelivery.id.in_(latest_ids))
                 .all()
             )
             for delivery in deliveries:
@@ -390,9 +395,15 @@ def register_tokens_and_webhooks_routes(app) -> None:
         )
         return rows
 
+    delivery_errors = {
+        409: {"description": "Webhook inactive or delivery not eligible for retry"},
+        503: {"description": "Webhook delivery worker unavailable"},
+    }
+
     @app.post(
         "/projects/{project_id}/webhooks/{webhook_id}/deliveries/{delivery_id}/redeliver",
         response_model=schemas.WebhookDeliveryView,
+        responses=delivery_errors,
         dependencies=[Depends(require_project_feature("webhooks"))],
     )
     def redeliver_webhook(
@@ -422,9 +433,16 @@ def register_tokens_and_webhooks_routes(app) -> None:
             raise HTTPException(status_code=409, detail="Only failed deliveries can be redelivered")
         if not sub.is_active:
             raise HTTPException(status_code=409, detail="Webhook is inactive")
-        return webhook_service.redeliver(db, delivery)
+        try:
+            queued = webhook_service.redeliver(db, delivery)
+        except webhook_service.DeliveryUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if queued is None:
+            raise HTTPException(status_code=409, detail="Delivery is no longer failed")
+        return queued
 
     @app.post("/projects/{project_id}/webhooks/{webhook_id}/test", response_model=schemas.WebhookDeliveryView,
+              responses=delivery_errors,
               dependencies=[Depends(require_project_feature("webhooks"))])
     def test_webhook(
         project_id: int = Path(..., ge=1),
@@ -443,16 +461,18 @@ def register_tokens_and_webhooks_routes(app) -> None:
         # The ``ping`` event isn't in SUPPORTED_EVENTS by design (we don't
         # want users to subscribe to it). Bypass the fan-out path and
         # enqueue directly against this one subscription.
-        delivery = webhook_service.enqueue_delivery(
-            db,
-            sub,
-            event="ping",
-            payload={
-                "event": "ping",
-                "subscription_id": sub.id,
-                "project_id": project_id,
-                "triggered_by": current_user.id,
-                "triggered_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
-        return delivery
+        try:
+            return webhook_service.enqueue_delivery(
+                db,
+                sub,
+                event="ping",
+                payload={
+                    "event": "ping",
+                    "subscription_id": sub.id,
+                    "project_id": project_id,
+                    "triggered_by": current_user.id,
+                    "triggered_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        except webhook_service.DeliveryUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
