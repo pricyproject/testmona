@@ -4579,6 +4579,7 @@ export const en = {
   aiCreateAsNewTestCase: 'Create as new test case',
   aiDraftCreated: 'Created',
   aiDraftsCreateHint: 'These are separate test cases. Create the ones you want - your current case stays untouched.',
+  aiDraftCustomFieldsHint: 'New cases copy required custom fields from this form. Optional fields use project defaults.',
   aiStepCount: '{count} steps',
   aiStepsAppended: '{count} steps appended.',
   aiSelectAtLeastOneStep: 'Select at least one step to apply.',

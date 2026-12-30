@@ -154,6 +154,7 @@ export function TestCaseEdit() {
   const [creatingDraftIndex, setCreatingDraftIndex] = useState<number | null>(null);
   const [creatingAllDrafts, setCreatingAllDrafts] = useState(false);
   const creatingDrafts = creatingAllDrafts || creatingDraftIndex !== null;
+  const draftCreationDisabled = creatingDrafts || !canWrite || customFieldsQuery.isFetching || !!customFieldsError;
   const [createdDraftInfo, setCreatedDraftInfo] = useState<Record<number, { id: number; project_seq?: number | null; title: string }>>({});
   const [draftTitleOverrides, setDraftTitleOverrides] = useState<Record<number, string>>({});
   // Suggest Steps: how to apply (replace vs append) and which steps are selected.
@@ -628,8 +629,15 @@ export function TestCaseEdit() {
   // Drafts (negative cases / split) are separate test cases; create them in the
   // current suite/section without disturbing the case being edited. New cases
   // inherit the source case's reference (traceability) and carry an origin tag.
+  const draftValue = (field: CustomFieldDefinition) =>
+    field.is_required ? getEffectiveCustomFieldValue(field) : field.default_value;
+  const validateDraftFields = () => {
+    const invalid = customFields.map(field => validateCustomFieldValue(field, draftValue(field), t)).find(Boolean);
+    if (invalid) toast({ variant: 'destructive', title: t('validationError'), description: invalid });
+    return !invalid;
+  };
   const createDraftAsTestCase = async (draft: any, index: number) => {
-    if (!canWrite) return null;
+    if (draftCreationDisabled) return null;
     if (!formData.test_suite_id) {
       toast({ variant: 'destructive', title: t('validationError'), description: t('testSuiteRequired') });
       return null;
@@ -657,8 +665,10 @@ export function TestCaseEdit() {
         toast({ variant: 'destructive', title: t('validationError'), description: t(tagsError, { max: CASE_TAG_COUNT_LIMIT }) });
         return null;
       }
+      if (!validateDraftFields()) return null;
       const created = await testCasesAPI.create({
         title,
+        custom_fields: caseFieldPayload(customFields, draftValue),
         description: draft.description || '',
         preconditions: draft.preconditions || '',
         steps: draft.steps || '',
@@ -693,6 +703,7 @@ export function TestCaseEdit() {
   const createAllDrafts = async () => {
     const drafts = aiAssistantResult?.drafts;
     if (!Array.isArray(drafts) || drafts.length === 0) return;
+    if (!validateDraftFields()) return;
     setCreatingAllDrafts(true);
     try {
       for (let index = 0; index < drafts.length; index += 1) {
@@ -1719,13 +1730,16 @@ export function TestCaseEdit() {
                     size="sm"
                     variant="outline"
                     onClick={createAllDrafts}
-                    disabled={creatingDrafts || aiAssistantResult.drafts.every((_: any, index: number) => !!createdDraftInfo[index])}
+                    disabled={draftCreationDisabled || aiAssistantResult.drafts.every((_: any, index: number) => !!createdDraftInfo[index])}
                   >
                     {creatingAllDrafts ? <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} /> : <CopyPlus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />}
                     {t('aiCreateAll')}
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">{t('aiDraftsCreateHint')}</p>
+                {customFieldsError ? <p role="alert">{customFieldsError}</p> : customFields.length > 0 && (
+                  <p className="text-xs text-muted-foreground">{t('aiDraftCustomFieldsHint')}</p>
+                )}
                 {aiAssistantResult.drafts.map((draft: any, index: number) => {
                   const createdInfo = createdDraftInfo[index];
                   const created = !!createdInfo;
@@ -1749,7 +1763,7 @@ export function TestCaseEdit() {
                           type="button"
                           size="sm"
                           variant={created ? 'outline' : 'default'}
-                          disabled={created || creatingDrafts}
+                          disabled={created || draftCreationDisabled}
                           onClick={() => createDraftAsTestCase(draft, index)}
                         >
                           {creatingDraftIndex === index ? (
