@@ -1697,30 +1697,26 @@ export function TestCases() {
       const linkedRequirementIds = linkedRequirements
         .map((requirement) => Number(requirement.id))
         .filter((id) => Number.isInteger(id) && id > 0);
-      if (linkedRequirementIds.length > 0) {
-        try {
-          await Promise.all(
-            linkedRequirementIds.map((requirementId) =>
-              requirementsAPI.bulkUpdateTestCases(requirementId, {
-                test_case_ids: [createdTestCase.id],
-                action: 'link',
-              })
-            )
-          );
-        } catch (linkError) {
-          console.error('Failed to link requirements to the new test case:', linkError);
-          toast({
-            title: t('warning'),
-            description: t('failedToLinkRequirements'),
-            variant: 'destructive',
-          });
-        }
+      const linkResults = await Promise.allSettled(linkedRequirementIds.map(requirementId =>
+        requirementsAPI.bulkUpdateTestCases(requirementId, {
+          test_case_ids: [createdTestCase.id],
+          action: 'link',
+        })
+      ));
+      const failedLinks = linkResults.filter(result => result.status === 'rejected');
+      if (failedLinks.length) {
+        console.error('Failed to link requirements to the new test case:', failedLinks);
+        toast({
+          title: t('warning'),
+          description: t('failedToLinkRequirements'),
+          variant: 'destructive',
+        });
       }
 
       resetTestCaseForm();
       setIsDialogOpen(false);
 
-      if (failedCustomFieldNames.length === 0) {
+      if (!failedLinks.length && !failedCustomFieldNames.length) {
         toast({
           title: t('success'),
           description: t('testCaseCreatedSuccessfully', {section: getSelectedScopeName()}),
@@ -1733,7 +1729,7 @@ export function TestCases() {
       console.error('Error creating test case:', error);
       toast({
         title: t('error'),
-        description: t('failedToCreateTestCase'),
+        description: getApiErrorMessage(error, t('failedToCreateTestCase')),
         variant: "destructive",
       });
     } finally {
