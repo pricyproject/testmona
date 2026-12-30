@@ -1428,10 +1428,9 @@ export function TestCaseEdit() {
                       ) : (
                         <Input
                           id={`custom-field-${field.id}`}
-                          type={field.field_type === 'number' ? 'number' : 'text'}
-                          step={field.field_type === 'number' ? (field.validation_rules?.integer_only ? '1' : 'any') : undefined}
-                          min={field.field_type === 'number' && typeof field.validation_rules?.min_value === 'number' ? field.validation_rules.min_value : undefined}
-                          max={field.field_type === 'number' && typeof field.validation_rules?.max_value === 'number' ? field.validation_rules.max_value : undefined}
+                          type="text"
+                          inputMode={field.field_type === 'number' ? 'decimal' : undefined}
+                          aria-required={field.is_required}
                           value={effectiveValue || ''}
                           disabled={!canWrite}
                           aria-invalid={!!fieldError}

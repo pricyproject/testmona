@@ -2941,8 +2941,8 @@ export function TestCases() {
                                 <Input
                                   id={id}
                                   ref={(element) => { customFieldRefs.current[field.id] = element; }}
-                                  type={field.field_type}
-                                  step={field.field_type === 'number' && !field.validation_rules?.integer_only ? 'any' : undefined}
+                                  type={field.field_type === 'date' ? 'date' : 'text'}
+                                  inputMode={field.field_type === 'number' ? 'decimal' : undefined}
                                   value={field.field_type === 'date' ? value.slice(0, 10) : value}
                                   onChange={(event) => handleCustomFieldChange(field.id, event.target.value)}
                                   placeholder={field.description}
