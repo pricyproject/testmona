@@ -120,6 +120,8 @@ import { BulkEditTestCasesDialog } from '@/components/BulkEditTestCasesDialog';
 const CUSTOM_FIELD_FILTER_ALL = 'all';
 const CUSTOM_FIELD_FILTER_ANY_VALUE = '__any__';
 const CUSTOM_FIELD_FILTER_NO_VALUE = '__none__';
+const encodeFieldOption = (option: string) =>
+  option.startsWith('__') ? `__option__${option}` : option;
 const SUITE_SELECTION_PREFIX = 'suite:';
 const UNSECTIONED_SELECTION_SUFFIX = ':unsectioned';
 
@@ -951,7 +953,7 @@ export function TestCases() {
   useEffect(() => {
     // Don't wipe a saved filter while definitions are still loading (the
     // list is empty then, so every id looks stale).
-    if (customFieldsQuery.isLoading) return;
+    if (customFieldsQuery.isFetching || customFieldsQuery.isError) return;
     if (
       customFieldFilterId !== CUSTOM_FIELD_FILTER_ALL &&
       !customFields.some((field) => String(field.id) === customFieldFilterId)
@@ -959,37 +961,12 @@ export function TestCases() {
       setCustomFieldFilterId(CUSTOM_FIELD_FILTER_ALL);
       setCustomFieldFilterValue(CUSTOM_FIELD_FILTER_ANY_VALUE);
     }
-  }, [customFieldFilterId, customFields, customFieldsQuery.isLoading]);
+  }, [customFieldFilterId, customFields, customFieldsQuery.isFetching, customFieldsQuery.isError]);
 
   const getTestCaseCustomFieldValue = (testCase: TestCase, fieldId: number): unknown => {
     return (testCase.custom_field_values || []).find(
       (fieldValue) => fieldValue.field_definition_id === fieldId
     )?.value;
-  };
-
-  const parseMultiSelectCustomFieldValue = (value: unknown): string[] => {
-    if (Array.isArray(value)) {
-      return value.map((item) => normalizeSearchValue(item));
-    }
-
-    if (typeof value !== 'string') {
-      return normalizeSearchValue(value) ? [normalizeSearchValue(value)] : [];
-    }
-
-    try {
-      const parsedValue = JSON.parse(value);
-      if (Array.isArray(parsedValue)) {
-        return parsedValue.map((item) => normalizeSearchValue(item));
-      }
-    } catch {
-      // Fall back to comma-separated values for legacy serialized data.
-    }
-
-    return value.split(',').map((item) => normalizeSearchValue(item)).filter(Boolean);
-  };
-
-  const isTruthyCustomFieldValue = (value: unknown): boolean => {
-    return ['true', '1', 'yes', 'on'].includes(normalizeSearchValue(value));
   };
 
   const matchesCustomFieldFilter = (testCase: TestCase): boolean => {
@@ -999,13 +976,16 @@ export function TestCases() {
 
     const rawValue = getTestCaseCustomFieldValue(testCase, selectedCustomFieldFilter.id);
     const normalizedValue = normalizeSearchValue(rawValue);
+    const choices = selectedCustomFieldFilter.field_type === 'multiselect'
+      ? parseMultiSelectValues(String(rawValue ?? '')) : undefined;
+    const hasValue = choices ? choices.length > 0 : !!normalizedValue;
     const normalizedFilterValue = normalizeSearchValue(customFieldFilterValue);
 
     if (customFieldFilterValue === CUSTOM_FIELD_FILTER_ANY_VALUE) {
-      return true;
+      return hasValue;
     }
     if (customFieldFilterValue === CUSTOM_FIELD_FILTER_NO_VALUE) {
-      return !normalizedValue;
+      return !hasValue;
     }
     if (!normalizedFilterValue) {
       return true;
@@ -1015,11 +995,13 @@ export function TestCases() {
     }
 
     if (selectedCustomFieldFilter.field_type === 'boolean') {
-      return isTruthyCustomFieldValue(rawValue) === (customFieldFilterValue === 'true');
+      return customFieldFilterValue === 'true'
+        ? ['true', '1', 'yes', 'on'].includes(normalizedValue)
+        : ['false', '0', 'no', 'off'].includes(normalizedValue);
     }
 
-    if (selectedCustomFieldFilter.field_type === 'multiselect') {
-      return parseMultiSelectCustomFieldValue(rawValue).includes(normalizedFilterValue);
+    if (choices) {
+      return choices.some(option => encodeFieldOption(option) === customFieldFilterValue);
     }
 
     if (selectedCustomFieldFilter.field_type === 'number') {
@@ -1031,7 +1013,7 @@ export function TestCases() {
     }
 
     if (selectedCustomFieldFilter.field_type === 'select') {
-      return normalizedValue === normalizedFilterValue;
+      return encodeFieldOption(String(rawValue).trim()) === customFieldFilterValue;
     }
 
     return normalizedValue.includes(normalizedFilterValue);
@@ -3532,7 +3514,7 @@ export function TestCases() {
                         <SelectItem value={CUSTOM_FIELD_FILTER_ANY_VALUE}>{t('anyCustomFieldValue')}</SelectItem>
                         <SelectItem value={CUSTOM_FIELD_FILTER_NO_VALUE}>{t('customFieldNoValue')}</SelectItem>
                         {parseCustomFieldOptions(selectedCustomFieldFilter?.options).map((option) => (
-                          <SelectItem key={option} value={option}>
+                          <SelectItem key={option} value={encodeFieldOption(option)}>
                             {option}
                           </SelectItem>
                         ))}
@@ -3545,7 +3527,7 @@ export function TestCases() {
                       aria-label={t('customFieldValue')}
                       placeholder={t('enterCustomFieldValue')}
                       value={customFieldFilterValue === CUSTOM_FIELD_FILTER_ANY_VALUE ? '' : customFieldFilterValue}
-                      onChange={(event) => setCustomFieldFilterValue(event.target.value)}
+                      onChange={(event) => setCustomFieldFilterValue(event.target.value || CUSTOM_FIELD_FILTER_ANY_VALUE)}
                       className="w-44"
                     />
                   )}
