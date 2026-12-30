@@ -100,7 +100,7 @@ import { normalizeRole, USER_ROLES } from '@/utils/roles';
 import type { ContentEditorProps } from '@/components/ui/content-editor';
 import { ReferenceField } from '@/components/ui/reference-field';
 import { customFieldsAPI, parseCustomFieldOptions } from '@/lib/api';
-import { getCustomFieldValidationError as validateCustomFieldValueShared, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
+import { getCustomFieldValidationError as validateCustomFieldValueShared, normalizeCustomFieldValue, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
 import { CustomFieldDefinition, SharedStep, TestCase } from '@/types';
 import { useRequirementOptions } from '@/hooks/queries/requirements';
@@ -1653,7 +1653,7 @@ export function TestCases() {
 
       const createdTestCase = await testCasesAPI.create(newTestCase);
       const customFieldValueRequests = customFields.flatMap((field) => {
-        const value = customFieldValues[field.id] ?? field.default_value;
+        const value = normalizeCustomFieldValue(field, customFieldValues[field.id] ?? field.default_value);
         return value?.trim() ? [{ field, promise: customFieldsAPI.createValue({
           field_definition_id: field.id,
           test_case_id: createdTestCase.id,

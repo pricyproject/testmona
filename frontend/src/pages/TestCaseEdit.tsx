@@ -40,7 +40,7 @@ import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { loadProjectParameters } from '@/utils/parameters';
 import { CustomFieldDefinition } from '@/types';
 import { DateField } from '@/components/ui/DateField';
-import { getCustomFieldValidationError as validateCustomFieldValue, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
+import { getCustomFieldValidationError as validateCustomFieldValue, normalizeCustomFieldValue, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 
@@ -786,16 +786,18 @@ export function TestCaseEdit() {
     }));
   };
 
-  // Effective value: an explicitly set value wins (including ''), otherwise
-  // the definition default applies — same semantics as the create modal.
+  // An absent optional row can mean the user explicitly cleared a default.
+  // Only seed missing required fields, and persist that seed on save.
+  const missingFieldValue = (field: CustomFieldDefinition): string =>
+    field.is_required ? field.default_value ?? '' : '';
   const getEffectiveCustomFieldValue = (field: CustomFieldDefinition): string =>
-    customFieldValues[field.id] ?? field.default_value ?? '';
+    customFieldValues[field.id] ?? missingFieldValue(field);
 
   const handleCustomFieldMultiSelectToggle = (field: CustomFieldDefinition, option: string, checked: boolean) => {
     const fieldId = field.id;
     setTouchedCustomFields((prev) => ({ ...prev, [fieldId]: true }));
     setCustomFieldValues((prev) => {
-      const current = parseMultiSelectValues(prev[fieldId] ?? field.default_value ?? '');
+      const current = parseMultiSelectValues(prev[fieldId] ?? missingFieldValue(field));
       const next = checked
         ? [...current, option]
         : current.filter((value) => value !== option);
@@ -807,8 +809,18 @@ export function TestCaseEdit() {
     });
   };
 
-  const getCustomFieldValidationError = (field: CustomFieldDefinition): string =>
-    validateCustomFieldValue(field, getEffectiveCustomFieldValue(field), t);
+  const getCustomFieldValidationError = (field: CustomFieldDefinition): string => {
+    const raw = getEffectiveCustomFieldValue(field);
+    const value = normalizeCustomFieldValue(field, raw);
+    if (existingCustomFieldValueIds[field.id]) {
+      // Old values may have been stored under different validation rules.
+      if (raw === initialCustomFieldValues[field.id] && value.trim()) return '';
+      if (!field.is_required && !value.trim() && !permissions.canDelete) {
+        return t('customFieldClearRestricted', { field: field.name });
+      }
+    }
+    return validateCustomFieldValue(field, raw, t);
+  };
 
   const customFieldValidationErrors = useMemo(() => {
     const errors: Record<number, string> = {};
@@ -820,22 +832,15 @@ export function TestCaseEdit() {
       }
     });
     return errors;
-  }, [customFields, customFieldValues, touchedCustomFields, language]);
+  }, [customFields, customFieldValues, touchedCustomFields, initialCustomFieldValues, existingCustomFieldValueIds, permissions.canDelete, language]);
 
   const syncCustomFieldValues = async (testCaseId: number): Promise<{ failedFields: string[] }> => {
     const results = await Promise.allSettled(customFields.map(async (field) => {
       const rawValue = getEffectiveCustomFieldValue(field);
-      let value = field.field_type === 'boolean'
-        ? (rawValue === 'true' || rawValue === 'false' ? rawValue : '')
-        : (rawValue === undefined || rawValue === null ? '' : String(rawValue));
-      if (field.field_type === 'multiselect') {
-        const allowedOptions = new Set(parseCustomFieldOptions(field.options));
-        const sanitizedValues = parseMultiSelectValues(value).filter((selectedOption) => allowedOptions.has(selectedOption));
-        value = formatMultiSelectValues(sanitizedValues);
-      }
+      const value = normalizeCustomFieldValue(field, rawValue);
       // Only sync fields the user actually changed: re-saving untouched
       // legacy values would fail the whole save if rules tightened since.
-      const initialRaw = initialCustomFieldValues[field.id] ?? field.default_value ?? '';
+      const initialRaw = initialCustomFieldValues[field.id] ?? '';
       if (rawValue === initialRaw) return;
       const existingValueId = existingCustomFieldValueIds[field.id];
 
@@ -946,15 +951,20 @@ export function TestCaseEdit() {
       return;
     }
 
-    const customFieldError = customFields
-      .map(getCustomFieldValidationError)
-      .find(Boolean);
+    const invalidFields = customFields.filter(field => getCustomFieldValidationError(field));
 
-    if (customFieldError) {
+    if (invalidFields.length) {
+      setTouchedCustomFields(previous => ({
+        ...previous, ...Object.fromEntries(invalidFields.map(field => [field.id, true])),
+      }));
+      const firstInvalid = invalidFields[0];
+      const control = document.getElementById(`custom-field-${firstInvalid.id}`);
+      control?.scrollIntoView({ block: 'center' });
+      (control?.querySelector<HTMLElement>('button, input') ?? control)?.focus();
       toast({
         variant: 'destructive',
         title: t('validationError'),
-        description: customFieldError,
+        description: getCustomFieldValidationError(firstInvalid),
       });
       return;
     }
@@ -1410,7 +1420,7 @@ export function TestCaseEdit() {
                 {!customFieldsLoading && !customFieldsError && customFields.map((field) => {
                   const fieldError = customFieldValidationErrors[field.id];
                   const fieldOptions = parseCustomFieldOptions(field.options);
-                  const effectiveValue = customFieldValues[field.id] ?? field.default_value ?? '';
+                  const effectiveValue = getEffectiveCustomFieldValue(field);
                   const selectedValues = parseMultiSelectValues(effectiveValue);
 
                   return (
