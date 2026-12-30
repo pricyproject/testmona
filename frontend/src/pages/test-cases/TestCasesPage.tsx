@@ -1483,13 +1483,17 @@ export function TestCases() {
   };
 
   const handleInsertSharedStep = async (sharedStep: SharedStep) => {
-    // Add the shared step to test steps
-    setTestSteps(prev => [...prev, {
-      step_number: prev.length + 1,
-      action: sharedStep.action,
-      expected_result: sharedStep.expected_result,
-      step_type: 'manual'
-    }]);
+    setTestSteps(prev => {
+      const last = prev[prev.length - 1];
+      const steps = last && !last.action.trim() && !last.expected_result.trim() && last.step_type === 'manual'
+        ? prev.slice(0, -1) : prev;
+      return [...steps, {
+        step_number: steps.length + 1,
+        action: sharedStep.action,
+        expected_result: sharedStep.expected_result,
+        step_type: 'manual'
+      }];
+    });
 
     // Increment usage count
     try {
