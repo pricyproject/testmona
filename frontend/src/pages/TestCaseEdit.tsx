@@ -41,10 +41,12 @@ import { getCustomFieldValidationError as validateCustomFieldValue, parseMultiSe
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 
-type TestCasePriority = 'low' | 'medium' | 'high' | 'critical';
+type TestCasePriority = string;
 type TestCaseStatus = 'active' | 'inactive' | 'archived';
 type TestCaseType = string;
 type SelectOption = { value: string; label: string };
+const definitionOptions = (definitions: { name: string }[]): SelectOption[] =>
+  definitions.filter(({ name }) => name).map(({ name }) => ({ value: name.toLowerCase(), label: name }));
 type AIAssistantAction = 'suggest_steps' | 'improve_expected_result' | 'add_negative_cases' | 'convert_to_gherkin' | 'split_broad_case';
 
 // Each action maps to the kind of output the assistant returns, which drives how
@@ -133,6 +135,7 @@ export function TestCaseEdit() {
   const [touchedCustomFields, setTouchedCustomFields] = useState<Record<number, boolean>>({});
   const [initialCustomFieldValues, setInitialCustomFieldValues] = useState<Record<number, string>>({});
   const [testTypeOptions, setTestTypeOptions] = useState<SelectOption[]>([]);
+  const [priorityOptions, setPriorityOptions] = useState<SelectOption[]>([]);
   const [testTypesLoading, setTestTypesLoading] = useState(false);
   const [datasets, setDatasets] = useState<TestDataset[]>([]);
   const [globalParams, setGlobalParams] = useState<GlobalParameter[]>([]);
@@ -363,35 +366,26 @@ export function TestCaseEdit() {
     const optionsProjectId = routeProjectId ?? currentProjectId;
     if (!optionsProjectId) {
       setTestTypeOptions([]);
+      setPriorityOptions([]);
       return;
     }
     let cancelled = false;
     const loadTestTypes = async () => {
       setTestTypesLoading(true);
       try {
-        const definitions = await enumsAPI.getTestTypes(optionsProjectId);
+        const [types, priorities] = await Promise.allSettled([
+          enumsAPI.getTestTypes(optionsProjectId),
+          enumsAPI.getPriorities(optionsProjectId),
+        ]);
         if (cancelled) return;
-        const options = (Array.isArray(definitions) ? definitions : [])
-          .filter((definition: any) => definition?.name)
-          .map((definition: any) => ({
-            value: String(definition.name).toLowerCase(),
-            label: String(definition.name),
-          }));
-
-        setTestTypeOptions(options);
+        setTestTypeOptions(types.status === 'fulfilled' ? definitionOptions(types.value) : []);
+        setPriorityOptions(priorities.status === 'fulfilled' ? definitionOptions(priorities.value) : []);
+        if (types.status === 'rejected') throw types.reason;
+        if (priorities.status === 'rejected') throw priorities.reason;
       } catch (error) {
         if (cancelled) return;
-        console.error('Failed to load test type definitions:', error);
-        setTestTypeOptions([
-          { value: 'manual', label: t('manual') },
-          { value: 'automated', label: t('automated') },
-          { value: 'smoke', label: t('smoke') },
-          { value: 'regression', label: 'Regression' },
-          { value: 'integration', label: 'Integration' },
-          { value: 'security', label: t('security') },
-          { value: 'performance', label: t('performance') },
-          { value: 'usability', label: 'Usability' },
-        ]);
+        console.error('Failed to load project definitions:', error);
+        toast({ title: t('error'), description: t('failedToLoadEnums'), variant: 'destructive' });
       } finally {
         if (!cancelled) setTestTypesLoading(false);
       }
@@ -1234,10 +1228,12 @@ export function TestCaseEdit() {
                   <SelectValue placeholder={t('selectPriority')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="low">{t('low')}</SelectItem>
-                  <SelectItem value="medium">{t('medium')}</SelectItem>
-                  <SelectItem value="high">{t('high')}</SelectItem>
-                  <SelectItem value="critical">{t('critical')}</SelectItem>
+                  {!priorityOptions.some(option => option.value === formData.priority) && (
+                    <SelectItem value={formData.priority}>{formData.priority}</SelectItem>
+                  )}
+                  {priorityOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
