@@ -100,7 +100,7 @@ import { normalizeRole, USER_ROLES } from '@/utils/roles';
 import type { ContentEditorProps } from '@/components/ui/content-editor';
 import { ReferenceField } from '@/components/ui/reference-field';
 import { customFieldsAPI, parseCustomFieldOptions } from '@/lib/api';
-import { getCustomFieldValidationError as validateCustomFieldValueShared, normalizeCustomFieldValue, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
+import { getCustomFieldValidationError as validateCustomFieldValueShared, caseFieldPayload, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
 import { CustomFieldDefinition, SharedStep, TestCase } from '@/types';
 import { useRequirementOptions } from '@/hooks/queries/requirements';
@@ -1636,6 +1636,7 @@ export function TestCases() {
       reference: testCaseForm.reference,
       tags: testCaseForm.tags,
       preconditions: testCaseForm.preconditions,
+      custom_fields: caseFieldPayload(customFields, field => customFieldValues[field.id] ?? field.default_value),
       steps: testCaseForm.steps,
       expected_result: testCaseForm.expected_result,
       test_type: testCaseForm.test_type,
@@ -1652,27 +1653,6 @@ export function TestCases() {
       setIsCreating(true);
 
       const createdTestCase = await testCasesAPI.create(newTestCase);
-      const customFieldValueRequests = customFields.flatMap((field) => {
-        const value = normalizeCustomFieldValue(field, customFieldValues[field.id] ?? field.default_value);
-        return value?.trim() ? [{ field, promise: customFieldsAPI.createValue({
-          field_definition_id: field.id,
-          test_case_id: createdTestCase.id,
-          value,
-        }) }] : [];
-      });
-
-      const customFieldResults = await Promise.allSettled(customFieldValueRequests.map((request) => request.promise));
-      const failedCustomFieldNames = customFieldResults.flatMap((result, index) =>
-        result.status === 'rejected' ? [customFieldValueRequests[index]?.field.name || String(customFieldValueRequests[index]?.field.id ?? '')] : [],
-      );
-      if (failedCustomFieldNames.length > 0) {
-        console.error('Failed to save some custom field values:', customFieldResults);
-        toast({
-          title: t('failedToSaveCustomField'),
-          description: t('customFieldsPartialFailure', { fields: failedCustomFieldNames.join(', ') }),
-          variant: 'destructive',
-        });
-      }
 
       // The create schema doesn't carry requirement links; persist them against
       // the freshly-created case so the dialog's selections aren't silently lost.
@@ -1699,7 +1679,7 @@ export function TestCases() {
       resetTestCaseForm();
       setIsDialogOpen(false);
 
-      if (!failedLinks.length && !failedCustomFieldNames.length) {
+      if (!failedLinks.length) {
         toast({
           title: t('success'),
           description: t('testCaseCreatedSuccessfully', {section: getSelectedScopeName()}),

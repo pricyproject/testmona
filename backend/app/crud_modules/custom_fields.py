@@ -693,6 +693,62 @@ def _canonicalize_custom_field_value(raw_value, field_definition: CustomFieldDef
     return text
 
 
+def stage_case_field_changes(
+    db: Session,
+    project_id: int,
+    changes: dict[int, Optional[str]],
+    *,
+    existing: Optional[TestCase] = None,
+    can_clear: bool = False,
+) -> list[CustomFieldValue]:
+    """Validate the entire form before staging changes in its case transaction."""
+    definitions = {
+        field.id: field for field in db.query(CustomFieldDefinition).filter(
+            CustomFieldDefinition.project_id == project_id
+        ).all() if field_definition_applies_to(field, "test_case")
+    }
+    if changes.keys() - definitions.keys():
+        raise ValueError("A custom field is no longer available for this project and entity")
+    saved: dict[int, CustomFieldValue] = {}
+    if existing is not None:
+        # Serialize first writes to a field that has no value row to lock yet.
+        db.query(TestCase.id).filter(TestCase.id == existing.id).with_for_update().one()
+        rows = db.query(CustomFieldValue).filter(
+            CustomFieldValue.test_case_id == existing.id
+        ).populate_existing().all()
+        for row in rows:
+            if row.field_definition_id in saved and row.field_definition_id in changes:
+                raise ValueError("Multiple stored values exist for this custom field")
+            saved[row.field_definition_id] = row
+    pending: list[tuple[int, Optional[str]]] = []
+    for field_id, field in definitions.items():
+        row = saved.get(field_id)
+        if existing is not None and field_id not in changes:
+            if field.is_required and not (row and (row.value or "").strip()):
+                raise ValueError(f"Field '{field.name}' is required")
+            continue
+        raw = changes.get(field_id, field.default_value)
+        value = _canonicalize_custom_field_value(raw, field) if raw and raw.strip() else None
+        error = validate_custom_field_value(value, field)
+        if error:
+            raise ValueError(error)
+        if not value and row and not can_clear:
+            raise PermissionError(f"Insufficient permissions to clear '{field.name}'")
+        pending.append((field_id, value))
+
+    additions: list[CustomFieldValue] = []
+    for field_id, value in pending:
+        row = saved.get(field_id)
+        if row is not None:
+            if value is None:
+                db.delete(row)
+            else:
+                row.value = value
+        elif value is not None:
+            additions.append(CustomFieldValue(field_definition_id=field_id, value=value))
+    return additions
+
+
 def create_custom_field_value(db: Session, value: CustomFieldValueCreate, user_id: Optional[int] = None):
     # Get field definition to validate against
     field_definition = db.query(CustomFieldDefinition).filter(

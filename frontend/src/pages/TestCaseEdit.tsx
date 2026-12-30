@@ -34,17 +34,19 @@ import {
 } from '@/components/ui/alert-dialog';
 import { ArrowLeft, Save, Trash2, Plus, AlertTriangle, RefreshCw, Loader2, Sparkles, ListChecks, Target, FileCode2, Split, ShieldAlert, Check, CopyPlus, ExternalLink, type LucideIcon } from 'lucide-react';
 import { ToastAction } from '@/components/ui/toast';
-import { aiManagerAPI, AIManagerStatus, getApiErrorMessage, testCasesAPI, testSuitesAPI, customFieldsAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { aiManagerAPI, AIManagerStatus, getApiErrorMessage, testCasesAPI, testSuitesAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { loadProjectParameters } from '@/utils/parameters';
-import { CustomFieldDefinition } from '@/types';
+import { CustomFieldDefinition, type CustomFieldValue } from '@/types';
 import { DateField } from '@/components/ui/DateField';
-import { getCustomFieldValidationError as validateCustomFieldValue, normalizeCustomFieldValue, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
+import { getCustomFieldValidationError as validateCustomFieldValue, caseFieldPayload, normalizeCustomFieldValue, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/hooks/useTranslation';
 
 type TestCasePriority = string;
+const fieldValuesById = (rows: CustomFieldValue[] = []): Record<number, string> =>
+  Object.fromEntries(rows.map(row => [row.field_definition_id, row.value ?? '']));
 type TestCaseStatus = 'active' | 'inactive' | 'archived';
 type TestCaseType = string;
 type SelectOption = { value: string; label: string };
@@ -135,7 +137,6 @@ export function TestCaseEdit() {
   const { fields: customFields, isLoading: customFieldsLoading } = customFieldsQuery;
   const customFieldsError = customFieldsQuery.isError ? t('failedToLoadCustomFields') : null;
   const [customFieldValues, setCustomFieldValues] = useState<Record<number, string>>({});
-  const [existingCustomFieldValueIds, setExistingCustomFieldValueIds] = useState<Record<number, number>>({});
   const [touchedCustomFields, setTouchedCustomFields] = useState<Record<number, boolean>>({});
   const [initialCustomFieldValues, setInitialCustomFieldValues] = useState<Record<number, string>>({});
   const [testTypeOptions, setTestTypeOptions] = useState<SelectOption[]>([]);
@@ -270,20 +271,7 @@ export function TestCaseEdit() {
 
         const suiteId = (testCaseData as any).test_suite_id ?? null;
         const sectionId = (testCaseData as any).section_id ?? null;
-        const existingCustomValues = ((testCaseData as any).custom_field_values || []).reduce(
-          (
-            values: {
-              fieldValues: Record<number, string>;
-              valueIds: Record<number, number>;
-            },
-            fieldValue: { id: number; field_definition_id: number; value?: string | null }
-          ) => {
-            values.fieldValues[fieldValue.field_definition_id] = fieldValue.value || '';
-            values.valueIds[fieldValue.field_definition_id] = fieldValue.id;
-            return values;
-          },
-          { fieldValues: {}, valueIds: {} }
-        );
+        const existingCustomValues = fieldValuesById(testCaseData.custom_field_values);
 
         const isMultistep = parseBooleanFlag((testCaseData as any).is_multistep);
 
@@ -309,10 +297,9 @@ export function TestCaseEdit() {
           dataset_id: (testCaseData as any).dataset_id ?? null,
         };
         setFormData(loadedFormData);
-        setCustomFieldValues(existingCustomValues.fieldValues);
+        setCustomFieldValues(existingCustomValues);
         setTouchedCustomFields({});
-        setInitialCustomFieldValues(existingCustomValues.fieldValues);
-        setExistingCustomFieldValueIds(existingCustomValues.valueIds);
+        setInitialCustomFieldValues(existingCustomValues);
 
         let loadedSteps: any[] = [];
         if (isMultistep) {
@@ -327,7 +314,7 @@ export function TestCaseEdit() {
         pristineSnapshot.current = JSON.stringify({
           formData: loadedFormData,
           testSteps: loadedSteps,
-          customFieldValues: existingCustomValues.fieldValues,
+          customFieldValues: existingCustomValues,
         });
 
       } catch (error) {
@@ -812,7 +799,7 @@ export function TestCaseEdit() {
   const getCustomFieldValidationError = (field: CustomFieldDefinition): string => {
     const raw = getEffectiveCustomFieldValue(field);
     const value = normalizeCustomFieldValue(field, raw);
-    if (existingCustomFieldValueIds[field.id]) {
+    if (initialCustomFieldValues[field.id] !== undefined) {
       // Old values may have been stored under different validation rules.
       if (raw === initialCustomFieldValues[field.id] && value.trim()) return '';
       if (!field.is_required && !value.trim() && !permissions.canDelete) {
@@ -832,64 +819,7 @@ export function TestCaseEdit() {
       }
     });
     return errors;
-  }, [customFields, customFieldValues, touchedCustomFields, initialCustomFieldValues, existingCustomFieldValueIds, permissions.canDelete, language]);
-
-  const syncCustomFieldValues = async (testCaseId: number): Promise<{ failedFields: string[] }> => {
-    const results = await Promise.allSettled(customFields.map(async (field) => {
-      const rawValue = getEffectiveCustomFieldValue(field);
-      const value = normalizeCustomFieldValue(field, rawValue);
-      // Only sync fields the user actually changed: re-saving untouched
-      // legacy values would fail the whole save if rules tightened since.
-      const initialRaw = initialCustomFieldValues[field.id] ?? '';
-      if (rawValue === initialRaw) return;
-      const existingValueId = existingCustomFieldValueIds[field.id];
-
-      if (existingValueId && value.trim() === '') {
-        await customFieldsAPI.deleteValue(existingValueId);
-        setExistingCustomFieldValueIds((previous) => {
-          const next = { ...previous };
-          delete next[field.id];
-          return next;
-        });
-        return;
-      }
-
-      if (existingValueId) {
-        await customFieldsAPI.updateValue(existingValueId, { value });
-        return;
-      }
-
-      if (value.trim() !== '') {
-        const createdValue = await customFieldsAPI.createValue({
-          field_definition_id: field.id,
-          test_case_id: testCaseId,
-          value,
-        });
-        setExistingCustomFieldValueIds((previous) => ({ ...previous, [field.id]: createdValue.id }));
-      }
-    }));
-
-    const failedFields: string[] = [];
-    results.forEach((outcome, index) => {
-      if (outcome.status === 'rejected') {
-        const fieldName = customFields[index]?.name || `Field #${customFields[index]?.id ?? '?'}`;
-        failedFields.push(fieldName);
-        console.error(`Failed to sync custom field "${fieldName}":`, outcome.reason);
-      }
-    });
-
-    setInitialCustomFieldValues((prev) => {
-      const next = { ...prev };
-      results.forEach((outcome, index) => {
-        if (outcome.status !== 'fulfilled') return;
-        const field = customFields[index];
-        next[field.id] = getEffectiveCustomFieldValue(field);
-      });
-      return next;
-    });
-
-    return { failedFields };
-  };
+  }, [customFields, customFieldValues, touchedCustomFields, initialCustomFieldValues, permissions.canDelete, language]);
 
   const handleSave = async () => {
     if (!canWrite || saving || customFieldsQuery.isFetching) return;
@@ -981,13 +911,15 @@ export function TestCaseEdit() {
       const { is_multistep, ...caseFields } = formData;
       const payload = {
         ...caseFields,
+        custom_fields: caseFieldPayload(customFields, getEffectiveCustomFieldValue, initialCustomFieldValues),
         title: formData.title.trim(),
         test_suite_id: formData.test_suite_id,
         section_id: formData.section_id,
       };
 
-      await testCasesAPI.update(numericId, payload);
+      const updated = await testCasesAPI.update(numericId, payload);
       caseUpdated = true;
+      setInitialCustomFieldValues(fieldValuesById(updated.custom_field_values));
       // Until all writes succeed, even reverting to the original form may
       // require another save to undo changes already persisted on the server.
       pristineSnapshot.current = '';
@@ -996,17 +928,6 @@ export function TestCaseEdit() {
       if (stepsChanged) {
         await testCasesAPI.createWithSteps(numericId, is_multistep ? testSteps : []);
         savedSteps.current = nextSteps;
-      }
-
-      const { failedFields } = await syncCustomFieldValues(numericId);
-
-      if (failedFields.length > 0) {
-        toast({
-          variant: 'destructive',
-          title: t('failedToSaveCustomField'),
-          description: t('customFieldsPartialFailure', { fields: failedFields.join(', ') }),
-        });
-        return;
       }
 
       pristineSnapshot.current = null;

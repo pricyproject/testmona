@@ -409,6 +409,24 @@ class TestCaseUpdate(BaseModel):
         return data
 
 
+class TestCaseFieldInput(BaseModel):
+    custom_fields: Optional[Dict[int, Optional[str]]] = Field(
+        default=None,
+        exclude=True,
+        description="Values keyed by test-case field definition ID. On create, omitted keys use defaults. "
+                    "On edit, omitted keys stay unchanged. Null clears an optional field. "
+                    "Omit the map for legacy clients that manage fields separately.",
+    )
+
+
+class TestCaseFormCreate(TestCaseCreate, TestCaseFieldInput):
+    """Create the case and its supplied custom fields in one transaction."""
+
+
+class TestCaseFormUpdate(TestCaseUpdate, TestCaseFieldInput):
+    """Apply case edits and custom field changes in one transaction."""
+
+
 class TestCase(TestCaseBase):
     id: int
     project_seq: Optional[int] = None  # per-project sequence (URLs/badges)

@@ -15,6 +15,21 @@ export function normalizeCustomFieldValue(field: CustomFieldDefinition, raw?: st
   }
 }
 
+export function caseFieldPayload(
+  fields: CustomFieldDefinition[],
+  valueFor: (field: CustomFieldDefinition) => string | null | undefined,
+  initial?: Record<number, string>,
+): Record<number, string | null> {
+  const changes: Record<number, string | null> = {};
+  for (const field of fields) {
+    const raw = valueFor(field) ?? '';
+    if (initial && raw === (initial[field.id] ?? '')) continue;
+    const value = normalizeCustomFieldValue(field, raw);
+    changes[field.id] = value.trim() ? value : null;
+  }
+  return changes;
+}
+
 export const parseMultiSelectValues = (value: string | undefined | null): string[] => {
   if (!value) return [];
   const trimmed = value.trim();

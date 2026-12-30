@@ -9,6 +9,7 @@ from functools import partial
 
 from .. import crud, schemas, auth, rbac, models
 from ..feature_guard import require_any_project_feature, require_project_feature
+from ..features import is_feature_enabled
 from ..database import get_db
 from ..auth import get_current_active_user
 from ..models import TestCase, TestResult, TestRun, User, TestCaseRevision, ResultStatus, canonical_result_status
@@ -17,6 +18,27 @@ from ..services.test_case_service import initialize_created_test_case
 from .test_management_helpers import *
 
 logger = logging.getLogger(__name__)
+
+
+def _case_field_changes(
+    db: Session, project_id: int, changes: Optional[dict[int, Optional[str]]],
+    user: schemas.User, existing: Optional[TestCase] = None,
+) -> list[models.CustomFieldValue]:
+    if changes is None:
+        return []
+    if not is_feature_enabled(db.get(models.Project, project_id), "custom_fields"):
+        if changes:
+            raise HTTPException(status_code=403, detail="Custom fields are disabled for this project")
+        return []
+    try:
+        return crud.stage_case_field_changes(
+            db, project_id, changes, existing=existing,
+            can_clear=existing is not None and rbac.has_permission(user, "delete", project_id, db),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def register_case_routes(app):
@@ -255,7 +277,7 @@ def register_case_routes(app):
     @app.post("/test-cases", response_model=schemas.TestCaseWithRelations,
               dependencies=[Depends(require_project_feature("test_cases"))])
     def create_test_case(
-        test_case: schemas.TestCaseCreate, 
+        test_case: schemas.TestCaseFormCreate,
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
@@ -291,7 +313,15 @@ def register_case_routes(app):
         
         # Test suites are already required to be in projects, so this ensures
         # all test cases are assigned to projects through their test suite
-        db_test_case = crud.create_test_case(db=db, test_case=test_case, created_by=current_user.id)
+        field_values = _case_field_changes(db, test_suite.project_id, test_case.custom_fields, current_user)
+        db_test_case = crud.create_test_case(db=db, test_case=test_case, created_by=current_user.id, commit=False)
+        for value in field_values:
+            value.test_case_id = db_test_case.id
+        db.add_all(field_values)
+        crud.safe_commit(db)
+        db.refresh(db_test_case)
+        if field_values:
+            logger.info("Created case %s with %s custom field values by user %s", db_test_case.id, len(field_values), current_user.id)
 
         initialize_created_test_case(
             db,
@@ -512,7 +542,7 @@ def register_case_routes(app):
              dependencies=[Depends(require_project_feature("test_cases"))])
     def update_test_case(
         test_case_id: int,
-        test_case: schemas.TestCaseUpdate,
+        test_case: schemas.TestCaseFormUpdate,
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user),
     ):
@@ -596,6 +626,11 @@ def register_case_routes(app):
         if 'tags' in update_fields:
             update_fields['tags'] = crud.tags_cache_from_names(update_fields['tags'] or [])
 
+        if test_case.custom_fields is not None:
+            if test_case.test_suite_id is not None and new_test_suite.project_id != original_project_id:
+                raise HTTPException(status_code=400, detail="Custom field edits require a suite in the same project")
+            additions = _case_field_changes(db, original_project_id, test_case.custom_fields, current_user, original_test_case)
+            original_test_case.custom_field_values.extend(additions)
         db_test_case = crud.update_test_case(db, test_case_id=test_case_id, test_case=test_case)
         if db_test_case is None:
             raise HTTPException(status_code=404, detail="Test case not found")
@@ -647,7 +682,8 @@ def register_case_routes(app):
                 entity_type=EntityType.TEST_CASE.value,
                 entity_id=db_test_case.id,
                 project_id=original_project_id,
-                description=f"Test case updated: {db_test_case.title or 'Untitled'}",
+                description=f"Test case updated: {db_test_case.title or 'Untitled'}"
+                            + (f"; custom field IDs: {sorted(test_case.custom_fields)}" if test_case.custom_fields else ""),
             )
             audit_service.create_audit_trail(audit_data)
         except Exception:
