@@ -42,9 +42,18 @@ export const customFieldsAPI = {
     const params = new URLSearchParams();
     if (projectId !== undefined) params.append('project_id', String(projectId));
     if (entityType) params.append('entity_type', entityType);
-    const qs = params.toString();
-    const response = await api.get(`/custom-fields/definitions${qs ? `?${qs}` : ''}`, { signal });
-    return response.data;
+    const pageSize = 1000;
+    const fields = new Map<number, CustomFieldDefinition>();
+    params.set('limit', String(pageSize));
+    for (let offset = 0; ; offset += pageSize) {
+      params.set('skip', String(offset));
+      const { data } = await api.get<CustomFieldDefinition[]>(`/custom-fields/definitions?${params}`, { signal });
+      if (!Array.isArray(data)) throw new Error('Invalid custom field definitions response');
+      const before = fields.size;
+      data.forEach(field => fields.set(field.id, field));
+      if (data.length < pageSize) return [...fields.values()];
+      if (fields.size === before) throw new Error('Custom field pagination did not advance');
+    }
   },
   createDefinition: async (customField: any) => {
     const response = await api.post('/custom-fields/definitions', customField);
