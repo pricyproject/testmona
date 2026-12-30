@@ -544,6 +544,12 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
         return None if not field_definition.is_required else f"Field '{field_definition.name}' is required"
 
     field_type = field_definition.field_type
+    if field_type == CustomFieldType.MULTISELECT:
+        selected_values = list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip()))
+        if not selected_values:
+            return f"Field '{field_definition.name}' must contain a selection"
+    else:
+        selected_values = [normalized_value]
 
     # Basic type parsing applies even when the field defines no rules:
     # a number field must hold a number, a date field a date.
@@ -574,11 +580,6 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
         if isinstance(raw_options, dict):
             raw_options = raw_options.get('values') or raw_options.get('options') or []
         valid_options = [str(o).strip() for o in raw_options] if isinstance(raw_options, list) else []
-        selected_values = (
-            list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip()))
-            if field_type == CustomFieldType.MULTISELECT
-            else [normalized_value]
-        )
         invalid_values = [v for v in selected_values if v not in valid_options]
         if invalid_values:
             return (
@@ -666,11 +667,7 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
             # length — a single select always holds exactly one option.
             min_length = rules.get('min_length')
             max_length = rules.get('max_length')
-            selected_count = (
-                len(list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip())))
-                if field_type == CustomFieldType.MULTISELECT
-                else 1
-            )
+            selected_count = len(selected_values)
 
             if isinstance(min_length, int) and not isinstance(min_length, bool) and selected_count < min_length:
                 return f"Field '{field_definition.name}' needs at least {min_length} option(s)"
@@ -747,6 +744,8 @@ def create_custom_field_value(db: Session, value: CustomFieldValueCreate, user_i
             )
 
     effective_value = _canonicalize_custom_field_value(effective_value, field_definition)
+    if effective_value is None:
+        raise ValueError(f"Field '{field_definition.name}' must not be empty")
 
     # Validate value against field definition rules
     validation_error = validate_custom_field_value(effective_value, field_definition)

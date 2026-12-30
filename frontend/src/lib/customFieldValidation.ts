@@ -3,6 +3,18 @@ import type { CustomFieldDefinition } from '@/types';
 
 type Translate = (key: string, params?: Record<string, unknown>) => string;
 
+const MAX_FIELD_LENGTH = 10000;
+
+export function normalizeCustomFieldValue(field: CustomFieldDefinition, raw?: string | null): string {
+  const value = raw ?? '';
+  switch (field.field_type) {
+    case 'boolean': return value.trim().toLowerCase();
+    case 'select': return value.trim();
+    case 'multiselect': return formatMultiSelectValues(parseMultiSelectValues(value));
+    default: return value;
+  }
+}
+
 export const parseMultiSelectValues = (value: string | undefined | null): string[] => {
   if (!value) return [];
   const trimmed = value.trim();
@@ -34,10 +46,12 @@ export function getCustomFieldValidationError(
   rawValue: string | undefined | null,
   t: Translate,
 ): string {
-  const value = rawValue ?? '';
+  const value = normalizeCustomFieldValue(field, rawValue);
   const trimmed = value.trim();
   const rules = field.validation_rules || {};
   const name = field.name;
+  const length = Array.from(value).length;
+  if (length > MAX_FIELD_LENGTH) return t('customFieldValueTooLong', { field: name, max: MAX_FIELD_LENGTH });
 
   if (field.field_type === 'boolean') {
     if (trimmed === '') {
@@ -54,12 +68,8 @@ export function getCustomFieldValidationError(
 
   const options = parseCustomFieldOptions(field.options);
 
-  if (field.field_type === 'select' && options.length > 0 && !options.includes(trimmed)) {
-    return t('fieldMustBeOneOf', { field: name, options: options.join(', ') });
-  }
-
-  if (field.field_type === 'multiselect') {
-    const selected = parseMultiSelectValues(value);
+  if (field.field_type === 'multiselect' || field.field_type === 'select') {
+    const selected = field.field_type === 'multiselect' ? parseMultiSelectValues(value) : [trimmed];
     if (options.length > 0) {
       const invalid = selected.filter((option) => !options.includes(option));
       if (invalid.length > 0) {
@@ -76,10 +86,11 @@ export function getCustomFieldValidationError(
   }
 
   if (field.field_type === 'text') {
-    if (typeof rules.min_length === 'number' && trimmed.length < rules.min_length) {
+    const textLength = trimmed === value ? length : Array.from(trimmed).length;
+    if (typeof rules.min_length === 'number' && textLength < rules.min_length) {
       return t('customFieldValueTooShort', { field: name, min: rules.min_length });
     }
-    if (typeof rules.max_length === 'number' && trimmed.length > rules.max_length) {
+    if (typeof rules.max_length === 'number' && textLength > rules.max_length) {
       return t('customFieldValueTooLong', { field: name, max: rules.max_length });
     }
     if (typeof rules.regex_pattern === 'string' && rules.regex_pattern) {
@@ -96,7 +107,7 @@ export function getCustomFieldValidationError(
 
   if (field.field_type === 'number') {
     const num = Number(trimmed);
-    if (!Number.isFinite(num)) {
+    if (!Number.isFinite(num) || !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) {
       return t('fieldMustBeValidNumber', { field: name });
     }
     if (rules.integer_only && !Number.isInteger(num)) {
@@ -112,18 +123,18 @@ export function getCustomFieldValidationError(
   }
 
   if (field.field_type === 'date') {
-    const dateValue = Date.parse(trimmed);
-    if (Number.isNaN(dateValue)) {
+    const dateValue = parseCustomFieldDate(trimmed);
+    if (!Number.isFinite(dateValue)) {
       return t('customFieldInvalidDate', { field: name });
     }
     if (typeof rules.min_date === 'string' && rules.min_date) {
-      const minTime = Date.parse(rules.min_date.slice(0, 10));
+      const minTime = parseCustomFieldDate(rules.min_date);
       if (!Number.isNaN(minTime) && dateValue < minTime) {
         return t('customFieldDateTooEarly', { field: name, date: rules.min_date.slice(0, 10) });
       }
     }
     if (typeof rules.max_date === 'string' && rules.max_date) {
-      const maxTime = Date.parse(rules.max_date.slice(0, 10));
+      const maxTime = parseCustomFieldDate(rules.max_date);
       if (!Number.isNaN(maxTime) && dateValue > maxTime) {
         return t('customFieldDateTooLate', { field: name, date: rules.max_date.slice(0, 10) });
       }
@@ -139,4 +150,18 @@ export function getCustomFieldValidationError(
   }
 
   return '';
+}
+
+// Date.parse rolls invalid calendar dates into the next month and interprets
+// timestamps without an offset in local time. The server treats them as UTC.
+export function parseCustomFieldDate(value: string): number {
+  const iso = value.trim();
+  const day = iso.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(iso)
+    || day.startsWith('0000')) return NaN;
+  const parsedDay = Date.parse(day);
+  if (!Number.isFinite(parsedDay) || new Date(parsedDay).toISOString().slice(0, 10) !== day) return NaN;
+  if (iso === day) return parsedDay;
+  if (Number(iso.slice(11, 13)) >= 24) return NaN;
+  return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`);
 }
