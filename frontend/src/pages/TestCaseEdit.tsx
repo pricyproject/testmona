@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { getStepError } from '@/utils/testCaseSteps';
 import { testCasesPageKeys } from '@/hooks/queries/testCasesPage';
 import { testCaseRevisionKeys } from '@/hooks/queries/testCaseRevisions';
 import { Badge } from '@/components/ui/badge';
@@ -198,7 +199,7 @@ export function TestCaseEdit() {
   }, [isDirty]);
 
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [originalIsMultistep, setOriginalIsMultistep] = useState(false);
+  const savedSteps = useRef<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -288,13 +289,14 @@ export function TestCaseEdit() {
         setCustomFieldValues(existingCustomValues.fieldValues);
         setInitialCustomFieldValues(existingCustomValues.fieldValues);
         setExistingCustomFieldValueIds(existingCustomValues.valueIds);
-        setOriginalIsMultistep(isMultistep);
 
         let loadedSteps: any[] = [];
         if (isMultistep) {
-          loadedSteps = testCaseData.test_steps ?? await testCasesAPI.getSteps(numericId);
+          loadedSteps = [...(testCaseData.test_steps ?? await testCasesAPI.getSteps(numericId))]
+            .sort((a, b) => a.step_number - b.step_number);
         }
         if (!isMounted) return;
+        savedSteps.current = isMultistep ? JSON.stringify(loadedSteps) : null;
         setTestSteps(loadedSteps);
         // Baseline for the unsaved-changes guard, captured only once everything
         // the form renders has been applied.
@@ -1003,6 +1005,14 @@ export function TestCaseEdit() {
       return;
     }
 
+    const nextSteps = formData.is_multistep ? JSON.stringify(testSteps) : null;
+    const stepsChanged = nextSteps !== savedSteps.current;
+    const stepError = stepsChanged && formData.is_multistep && getStepError(testSteps);
+    if (stepError) {
+      toast({ title: t('validationError'), description: t(stepError.key, { row: stepError.row }), variant: 'destructive' });
+      return;
+    }
+
     const customFieldError = customFields
       .map(getCustomFieldValidationError)
       .find(Boolean);
@@ -1034,14 +1044,11 @@ export function TestCaseEdit() {
       await testCasesAPI.update(numericId, payload);
       caseUpdated = true;
 
-      // Avoid an extra round-trip when the user was never in multistep mode
-      // and didn't toggle on — there's nothing to clear.
-      if (formData.is_multistep) {
-        await testCasesAPI.createWithSteps(numericId, testSteps);
-      } else if (originalIsMultistep) {
-        await testCasesAPI.createWithSteps(numericId, []);
+      // The step endpoint replaces every row, including its database identity.
+      if (stepsChanged) {
+        await testCasesAPI.createWithSteps(numericId, formData.is_multistep ? testSteps : []);
+        savedSteps.current = nextSteps;
       }
-      setOriginalIsMultistep(formData.is_multistep);
 
       const { failedFields } = await syncCustomFieldValues(numericId);
 
