@@ -636,7 +636,11 @@ export function TestCases() {
   // `?create=1` opens the create dialog once for dashboard quick actions.
   const createFromQueryHandled = useRef(false);
   useEffect(() => {
-    if (!createFromQuery || createFromQueryHandled.current || !currentTestSuiteId || !canWrite) return;
+    if (!createFromQuery) {
+      createFromQueryHandled.current = false;
+      return;
+    }
+    if (createFromQueryHandled.current || !currentTestSuiteId || !canWrite) return;
     createFromQueryHandled.current = true;
     handleOpenModal();
     setSearchParams((previous) => {
@@ -1739,22 +1743,9 @@ export function TestCases() {
   };
 
   // Helper function to get selected scope name for creation and messages.
-  const getSelectedScopeName = () => {
-    if (selectedTestSuite === 'all') {
-      const activeSuite = testSuites.find((suite) => suite.id === currentTestSuiteId);
-      return activeSuite ? `${activeSuite.name} / ${t('unsectioned')}` : t('noSection');
-    }
-
-    const selectedSuiteId = getSuiteIdFromSelectionValue(selectedTestSuite);
-    if (selectedSuiteId) {
-      const suiteName = testSuites.find((suite) => suite.id === selectedSuiteId)?.name || t('suiteName');
-      return isUnsectionedSelectionValue(selectedTestSuite)
-        ? `${suiteName} / ${t('unsectioned')}`
-        : suiteName;
-    }
-
-    return selectedSection?.name || t('noSection');
-  };
+  const getSelectedScopeName = () => currentTestSuite
+    ? `${currentTestSuite.name} / ${selectedSection?.name ?? t('unsectioned')}`
+    : t('noSection');
 
   // Helper function to build breadcrumb path for selected section
   const getBreadcrumbPath = (): Section[] => {
@@ -2511,7 +2502,7 @@ export function TestCases() {
                     </DialogDescription>
                   </div>
                 </div>
-                {selectedTestSuite !== 'all' && (
+                {currentTestSuiteId && (
                   <div className="mt-3 flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 py-2 text-sm text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300">
                     <Folder className="h-4 w-4 shrink-0" />
                     <span className="truncate">{t('testCaseWillBeAddedTo')} <strong className="font-semibold">{getSelectedScopeName()}</strong></span>
