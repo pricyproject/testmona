@@ -53,6 +53,8 @@ export interface Tag {
 
 export interface TestCase {
   id: number;
+  can_edit?: boolean | null;
+  can_delete?: boolean | null;
   project_seq?: number | null;
   title: string;
   description?: string;

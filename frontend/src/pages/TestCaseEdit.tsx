@@ -126,7 +126,9 @@ export function TestCaseEdit() {
     return [...flat.values()];
   }, [sectionsQuery.data]);
   const routeProjectId = projectId ? Number(projectId) : null;
-  const { canWrite } = useProjectPermissions(routeProjectId ?? currentProjectId);
+  const permissions = useProjectPermissions(routeProjectId ?? currentProjectId);
+  const [caseCanEdit, setCaseCanEdit] = useState<boolean | null>(null);
+  const canWrite = caseCanEdit ?? permissions.canWrite;
   const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
   const [customFieldValues, setCustomFieldValues] = useState<Record<number, string>>({});
   const [existingCustomFieldValueIds, setExistingCustomFieldValueIds] = useState<Record<number, number>>({});
@@ -245,6 +247,7 @@ export function TestCaseEdit() {
         const testCaseData = await testCasesAPI.getById(numericId);
         if (!isMounted) return;
         setLoadedCaseSequence(testCaseData.project_seq ?? null);
+        setCaseCanEdit(testCaseData.can_edit ?? null);
 
         // Legacy case URLs have no project parameter. Resolve the owner before
         // loading project-specific options or checking permissions.
@@ -1080,8 +1083,9 @@ export function TestCaseEdit() {
           <ArrowLeft className={`h-4 w-4 ${isRTL ? 'mr-0 ml-2' : 'mr-2'}`} />
           {t('back')}
         </Button>
-        <h1 className="text-2xl font-bold">{t('editTestCase')}</h1>
+        <h1 className="text-2xl font-bold">{canWrite ? t('editTestCase') : t('readOnlyAccess')}</h1>
       </div>
+      {!canWrite && <p role="status" className="mb-4 text-muted-foreground">{t('readOnlyAccessDescription')}</p>}
 
       <Card>
         <CardHeader>
@@ -1092,7 +1096,7 @@ export function TestCaseEdit() {
             </p>
           )}
         </CardHeader>
-        <CardContent className="space-y-6">
+        <CardContent className="space-y-6" inert={!canWrite}>
           <div className="rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50/80 to-purple-50/40 p-4 dark:border-indigo-900/60 dark:from-indigo-950/30 dark:to-purple-950/20">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">

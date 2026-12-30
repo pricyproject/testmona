@@ -147,7 +147,9 @@ export function TestCaseDetail() {
   }, [testCase]);
 
   const effectiveProjectId = projectId || testSuite?.project_id?.toString() || testCase?.project_id?.toString();
-  const { canWrite, canDelete } = useProjectPermissions(effectiveProjectId ? Number(effectiveProjectId) : null);
+  const permissions = useProjectPermissions(effectiveProjectId ? Number(effectiveProjectId) : null);
+  const canWrite = testCase?.can_edit ?? permissions.canWrite;
+  const canDelete = testCase?.can_delete ?? permissions.canDelete;
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const casePath = testCase && (
