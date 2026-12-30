@@ -2,6 +2,9 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { getStepError } from '@/utils/testCaseSteps';
+import { useTestSuites } from '@/hooks/queries/testSuites';
+import { useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
+import type { SectionTreeNode } from '@/components/SectionTree';
 import { testCasesPageKeys } from '@/hooks/queries/testCasesPage';
 import { testCaseRevisionKeys } from '@/hooks/queries/testCaseRevisions';
 import { Badge } from '@/components/ui/badge';
@@ -28,7 +31,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { ArrowLeft, Save, Trash2, Plus, AlertTriangle, RefreshCw, Loader2, Sparkles, ListChecks, Target, FileCode2, Split, ShieldAlert, Check, CopyPlus, ExternalLink, type LucideIcon } from 'lucide-react';
 import { ToastAction } from '@/components/ui/toast';
-import { aiManagerAPI, AIManagerStatus, testCasesAPI, testSuitesAPI, sectionsAPI, customFieldsAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { aiManagerAPI, AIManagerStatus, testCasesAPI, testSuitesAPI, customFieldsAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { loadProjectParameters } from '@/utils/parameters';
@@ -104,11 +107,21 @@ export function TestCaseEdit() {
   // Multistep test case steps state
   const [testSteps, setTestSteps] = useState<any[]>([]);
   const [isValidatingProject, setIsValidatingProject] = useState(false);
-  const [sectionOptions, setSectionOptions] = useState<{ id: number; name: string; indent: number }[]>([]);
-  const [sectionsLoading, setSectionsLoading] = useState(false);
-  const [testSuiteOptions, setTestSuiteOptions] = useState<{ id: number; name: string }[]>([]);
-  const [testSuitesLoading, setTestSuitesLoading] = useState(false);
   const [currentProjectId, setCurrentProjectId] = useState<number | null>(null);
+  const suitesQuery = useTestSuites(currentProjectId);
+  const { data: testSuiteOptions = [], isLoading: testSuitesLoading } = suitesQuery;
+  const sectionsQuery = useTestSuiteSections(currentProjectId, formData.test_suite_id, Boolean(currentProjectId && formData.test_suite_id));
+  const sectionsLoading = sectionsQuery.isLoading;
+  const sectionOptions = useMemo(() => {
+    const flat = new Map<number, { id: number; name: string; indent: number }>();
+    const visit = (node: SectionTreeNode, indent: number): void => {
+      if (flat.has(node.id)) return;
+      flat.set(node.id, { id: node.id, name: node.name, indent });
+      node.subsections?.forEach(child => visit(child, indent + 1));
+    };
+    sectionsQuery.data?.forEach(node => visit(node, 0));
+    return [...flat.values()];
+  }, [sectionsQuery.data]);
   const routeProjectId = projectId ? Number(projectId) : null;
   const { canWrite } = useProjectPermissions(routeProjectId ?? currentProjectId);
   const [customFields, setCustomFields] = useState<CustomFieldDefinition[]>([]);
@@ -416,76 +429,6 @@ export function TestCaseEdit() {
       controller.abort();
     };
   }, [currentProjectId, customFieldsReload]);
-
-  useEffect(() => {
-    const loadTestSuites = async () => {
-      if (!currentProjectId) {
-        setTestSuiteOptions([]);
-        return;
-      }
-      setTestSuitesLoading(true);
-      try {
-        const testSuites = await testSuitesAPI.getAll(currentProjectId);
-        setTestSuiteOptions(testSuites.map(suite => ({ id: suite.id, name: suite.name })));
-      } catch (error) {
-        console.error('Failed to load test suites:', error);
-        setTestSuiteOptions([]);
-      } finally {
-        setTestSuitesLoading(false);
-      }
-    };
-    loadTestSuites();
-  }, [currentProjectId]);
-
-  useEffect(() => {
-    const loadSections = async () => {
-      if (!currentProjectId || !formData.test_suite_id) {
-        setSectionOptions([]);
-        return;
-      }
-      setSectionsLoading(true);
-      try {
-        const data = await sectionsAPI.getProjectSectionHierarchy(currentProjectId);
-        const hierarchy = data?.hierarchy ?? [];
-        const suiteBlock = hierarchy.find(
-          (h: { test_suite: { id: number } }) => h.test_suite?.id === formData.test_suite_id
-        );
-        
-        if (!suiteBlock) {
-          setSectionOptions([]);
-          return;
-        }
-
-        // Use a Set to track unique section IDs and prevent duplicates
-        const seenSections = new Set<number>();
-        const flat: { id: number; name: string; indent: number }[] = [];
-        
-        const pushSection = (s: { id: number; name: string; subsections?: { id: number; name: string; subsections?: any[] }[] }, indent: number) => {
-          // Skip if we've already seen this section (prevents duplicates)
-          if (seenSections.has(s.id)) {
-            return;
-          }
-          seenSections.add(s.id);
-          flat.push({ id: s.id, name: s.name, indent });
-          (s.subsections ?? []).forEach((sub: { id: number; name: string; subsections?: any[] }) =>
-            pushSection(sub, indent + 1)
-          );
-        };
-        
-        (suiteBlock.sections ?? []).forEach((s: { id: number; name: string; subsections?: { id: number; name: string; subsections?: any[] }[] }) =>
-          pushSection(s, 0)
-        );
-        
-        setSectionOptions(flat);
-      } catch (error) {
-        console.error('Failed to load sections:', error);
-        setSectionOptions([]);
-      } finally {
-        setSectionsLoading(false);
-      }
-    };
-    loadSections();
-  }, [currentProjectId, formData.test_suite_id]);
 
   // Reusable datasets this case can iterate over during a run.
   useEffect(() => {
@@ -1254,6 +1197,9 @@ export function TestCaseEdit() {
                   ))}
                 </SelectContent>
               </Select>
+              {suitesQuery.isError && (
+                <p role="alert">{t('failedToLoadTestSuites')} <Button type="button" variant="link" onClick={() => void suitesQuery.refetch()}>{t('retry')}</Button></p>
+              )}
               {formData.test_suite_id === null && (
                 <p className="text-xs text-red-600 dark:text-red-400 mt-1">{t('testSuiteRequired')}</p>
               )}
@@ -1345,7 +1291,9 @@ export function TestCaseEdit() {
                   ))}
                 </SelectContent>
               </Select>
-              {!sectionsLoading && sectionOptions.length === 0 && formData.test_suite_id && (
+              {sectionsQuery.isError ? (
+                <p role="alert">{t('failedToLoadSections')} <Button type="button" variant="link" onClick={() => void sectionsQuery.refetch()}>{t('retry')}</Button></p>
+              ) : !sectionsLoading && sectionOptions.length === 0 && formData.test_suite_id && (
                 <p className="text-xs text-muted-foreground mt-1">
                   {t('noSectionsFoundForSuite')}
                 </p>
