@@ -104,6 +104,7 @@ export function TestCaseDetail() {
   const [loading, setLoading] = useState(true);
   const [revisions, setRevisions] = useState<any[]>([]);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const [revisionsFailed, setRevisionsFailed] = useState(false);
   const [testRunHistory, setTestRunHistory] = useState<any[]>([]);
   const [executionHistoryStatus, setExecutionHistoryStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   const [showLinkedRequirements, setShowLinkedRequirements] = useState(true);
@@ -170,6 +171,7 @@ export function TestCaseDetail() {
     setTestCase(null);
     setSection(null);
     setRevisions([]);
+    setRevisionsFailed(false);
     setTestRunHistory([]);
     setLinkedRequirements([]);
     setCustomFields([]);
@@ -271,7 +273,9 @@ export function TestCaseDetail() {
               if (isMounted) setRevisions(Array.isArray(data) ? data : []);
             })
             .catch((error: unknown) => {
-              if (isMounted) console.error('Failed to fetch revisions:', error);
+              if (!isMounted) return;
+              console.error('Failed to fetch revisions:', error);
+              setRevisionsFailed(true);
             })
             .finally(() => {
               if (isMounted) setRevisionsLoading(false);
@@ -689,7 +693,7 @@ export function TestCaseDetail() {
             <MetricCard label={t('stepCount')} value={displaySteps.length.toString()} />
             <MetricCard label={t('totalRuns')} value={executionHistoryStatus === 'ready' ? uniqueRunCount.toString() : '—'} />
             <MetricCard label={t('latestResult')} value={executionHistoryStatus !== 'ready' ? '—' : latestExecution ? formatStatusLabel(latestExecution.status, t('unknown')) : t('neverExecuted')} />
-            <MetricCard label={t('revisionCount')} value={canViewRevisions && !revisionsLoading ? revisions.length.toString() : '—'} />
+            <MetricCard label={t('revisionCount')} value={canViewRevisions && !revisionsLoading && !revisionsFailed ? revisions.length.toString() : '—'} />
           </div>
         </div>
 
@@ -1125,7 +1129,7 @@ export function TestCaseDetail() {
               </CardContent>
             </Card>
 
-              {casePath && (revisionsLoading || revisions.length > 0) && (
+              {casePath && canViewRevisions && (revisionsLoading || revisionsFailed || revisions.length > 0) && (
               <Card id="revision-history" className="border-slate-200 shadow-xs dark:border-slate-800">
                 <CardHeader className="flex flex-row items-center justify-between gap-3">
                   <CardTitle className="flex items-center gap-2 text-base">
@@ -1141,6 +1145,10 @@ export function TestCaseDetail() {
                 <CardContent>
                   {revisionsLoading ? (
                     <p className="text-sm text-slate-500">{t('loadingRevisionHistory')}</p>
+                  ) : revisionsFailed ? (
+                    <p role="alert" className="text-sm">
+                      {t('versionsLoadFailed')} <Button variant="link" onClick={openRevisionsPage}>{t('revisionHistory')}</Button>
+                    </p>
                   ) : (
                     <div className="space-y-3">
                       {revisions.slice(0, 5).map((revision) => (
