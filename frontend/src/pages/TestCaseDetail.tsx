@@ -372,11 +372,8 @@ export function TestCaseDetail() {
           step_type: 'manual',
         }));
 
-    if (isMultistepCase) {
-      if (testCase?.test_steps?.length) {
-        return [...testCase.test_steps].sort((left, right) => left.step_number - right.step_number);
-      }
-      return parseLegacyText(testCase?.steps);
+    if (isMultistepCase && testCase?.test_steps?.length) {
+      return [...testCase.test_steps].sort((left, right) => left.step_number - right.step_number);
     }
 
     const parsed = parseLegacyText(testCase?.steps);
@@ -864,7 +861,7 @@ export function TestCaseDetail() {
               </CardContent>
             </Card>
 
-            {!isMultistepCase && (
+            {(!isMultistepCase || (!displaySteps.length && testCase.expected_result)) && (
               <Card className="border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
                 <CardHeader className="pb-3">
                   <CardTitle className="flex items-center gap-2 text-base font-semibold text-slate-950 dark:text-white">
