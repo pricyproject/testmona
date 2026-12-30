@@ -1,11 +1,11 @@
-import { useState, useEffect, useCallback, useId } from 'react';
+import { useState, useId } from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Search, ExternalLink, X } from 'lucide-react';
-import { requirementsAPI } from '@/lib/api';
+import { useRequirementOptions } from '@/hooks/queries/requirements';
 import { Requirement } from '@/types';
 import { useTranslation } from '@/hooks/useTranslation';
 
@@ -28,85 +28,28 @@ export function ReferenceField({
 }: ReferenceFieldProps) {
   const { t, isRTL } = useTranslation();
   const inputId = useId();
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<Requirement[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
   const [showResults, setShowResults] = useState(false);
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const searching = showResults && !disabled && !!projectId && /^req/i.test(value);
+  const options = useRequirementOptions(projectId ?? null, searching);
+  const term = value.slice(3).trim().toLowerCase();
+  const searchResults = searching ? (options.data ?? []).filter(req =>
+    [req.title, req.requirement_id, req.tags].some(text => text?.toLowerCase().includes(term))
+  ) : [];
   
   const finalPlaceholder = placeholder || t('referencePlaceholder');
 
-  // Initialize searchQuery when value prop changes
-  useEffect(() => {
-    if (value && !searchQuery) {
-      setSearchQuery(value);
-    }
-  }, [value, searchQuery]);
-
-  // Debounce search query
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedQuery(searchQuery);
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
-
-  // Search for requirements when debounced query changes
-  useEffect(() => {
-    if (debouncedQuery && projectId && debouncedQuery.startsWith('req')) {
-      searchRequirements(debouncedQuery);
-    } else {
-      setSearchResults([]);
-      setShowResults(false);
-    }
-  }, [debouncedQuery, projectId]);
-
-  const searchRequirements = useCallback(async (query: string) => {
-    if (!projectId) return;
-
-    setIsSearching(true);
-    try {
-      // Extract search term after 'req'
-      const searchTerm = query.replace('req', '').trim();
-      
-      // Get all requirements for the project
-      const requirements = await requirementsAPI.getAll(projectId, 0, 50);
-      
-      // Filter requirements based on search term
-      const filtered = requirements.filter(req => 
-        req.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        req.requirement_id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (req.tags && req.tags.toLowerCase().includes(searchTerm.toLowerCase()))
-      );
-
-      setSearchResults(filtered);
-      setShowResults(true);
-    } catch (error) {
-      console.error('Failed to search requirements:', error);
-      setSearchResults([]);
-    } finally {
-      setIsSearching(false);
-    }
-  }, [projectId]);
-
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const newValue = e.target.value;
-    setSearchQuery(newValue);
-    onChange(newValue);
+    setShowResults(true);
+    onChange(e.target.value);
   };
 
   const selectRequirement = (requirement: Requirement) => {
-    const referenceValue = requirement.requirement_id;
-    onChange(referenceValue);
-    setSearchQuery(referenceValue);
+    onChange(requirement.requirement_id || String(requirement.id));
     setShowResults(false);
   };
 
   const clearInput = () => {
     onChange('');
-    setSearchQuery('');
-    setSearchResults([]);
     setShowResults(false);
   };
 
@@ -154,25 +97,35 @@ export function ReferenceField({
   };
 
   return (
-    <div className={`relative ${className}`} dir={isRTL ? 'rtl' : 'ltr'}>
+    <div className={`relative ${className}`} dir={isRTL ? 'rtl' : 'ltr'}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setShowResults(false);
+      }}
+      onKeyDown={event => {
+        if (searching && event.key === 'Escape') {
+          event.stopPropagation();
+          setShowResults(false);
+        }
+      }}>
       <Label htmlFor={inputId} className="text-sm font-medium">
         {t('reference')}
       </Label>
       <div className="relative mt-1">
         <Input
           id={inputId}
-          value={searchQuery || value}
+          value={value}
           onChange={handleInputChange}
           placeholder={finalPlaceholder}
           disabled={disabled}
           className={isRTL ? 'pl-8 pr-3' : 'pr-8'}
         />
-        {(value || searchQuery) && !disabled && (
+        {value && !disabled && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={clearInput}
+            aria-label={t('clearValue')}
             className={`absolute top-1/2 transform -translate-y-1/2 h-6 w-6 p-0 ${isRTL ? 'left-1' : 'right-1'}`}
           >
             <X className="h-3 w-3" />
@@ -181,10 +134,12 @@ export function ReferenceField({
       </div>
 
       {/* Search Results Dropdown */}
-      {showResults && (
-        <Card className="absolute z-10 w-full mt-1 max-h-60 overflow-y-auto">
+      {searching && (
+        <Card className="relative z-10 w-full mt-1 max-h-60 overflow-y-auto" onMouseDown={event => event.preventDefault()}>
           <CardContent className="p-0">
-            {isSearching ? (
+            {options.isError ? (
+              <p role="alert">{t('failedToLoadRequirements')} <Button type="button" variant="link" onClick={() => void options.refetch()}>{t('retry')}</Button></p>
+            ) : options.isLoading ? (
               <div className="p-3 text-center text-sm text-gray-500">
                 <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600 mx-auto mb-2"></div>
                 {t('searchingRequirements')}
@@ -192,10 +147,11 @@ export function ReferenceField({
             ) : searchResults.length > 0 ? (
               <div className="py-1">
                 {searchResults.map((requirement) => (
-                  <div
+                  <button
+                    type="button"
                     key={requirement.id}
                     onClick={() => selectRequirement(requirement)}
-                    className="px-3 py-2 hover:bg-gray-50 cursor-pointer border-b last:border-b-0"
+                    className="w-full px-3 py-2 text-start hover:bg-muted cursor-pointer border-b last:border-b-0"
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex-1 min-w-0">
@@ -231,20 +187,20 @@ export function ReferenceField({
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
-            ) : searchQuery.startsWith('req') ? (
+            ) : (
               <div className="p-3 text-center text-sm text-gray-500">
                 {t('noRequirementsFound')}
               </div>
-            ) : null}
+            )}
           </CardContent>
         </Card>
       )}
 
       {/* Display current reference value */}
-      {value && !searchQuery && (
+      {value && !searching && (
         <div className="mt-2">
           {isJiraLink(value) ? (
             <div className="flex items-center gap-2">

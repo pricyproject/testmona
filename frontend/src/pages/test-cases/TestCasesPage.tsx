@@ -102,7 +102,8 @@ import { ReferenceField } from '@/components/ui/reference-field';
 import { customFieldsAPI, parseCustomFieldOptions } from '@/lib/api';
 import { getCustomFieldValidationError as validateCustomFieldValueShared, parseMultiSelectValues, formatMultiSelectValues } from '@/lib/customFieldValidation';
 import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCasesPage';
-import { CustomFieldDefinition, Requirement, SharedStep, TestCase } from '@/types';
+import { CustomFieldDefinition, SharedStep, TestCase } from '@/types';
+import { useRequirementOptions } from '@/hooks/queries/requirements';
 import { Section } from '@/types/testCases';
 import { getStepError } from '@/utils/testCaseSteps';
 import { invalidateSuiteProjectData } from '@/hooks/queries/testSuites';
@@ -258,9 +259,7 @@ export function TestCases() {
 
   // Requirements linking state
   const [linkedRequirements, setLinkedRequirements] = useState<Array<{id: string, title: string, reference: string}>>([]);
-  const [availableRequirements, setAvailableRequirements] = useState<Array<{id: string, title: string, reference: string}>>([]);
   const [isRequirementDialogOpen, setIsRequirementDialogOpen] = useState(false);
-  const [loadingRequirements, setLoadingRequirements] = useState(false);
   const [requirementSearchQuery, setRequirementSearchQuery] = useState('');
 
   // Shared steps state
@@ -1441,30 +1440,12 @@ export function TestCases() {
   };
 
   // Requirements linking functions
-  const loadAvailableRequirements = async () => {
-    if (!currentProjectId || loadingRequirements) return;
-    setLoadingRequirements(true);
-    try {
-      const requirements: Requirement[] = [];
-      const pageSize = 100;
-      for (let offset = 0; ; offset += pageSize) {
-        const page: Requirement[] = await requirementsAPI.getAll(currentProjectId, offset, pageSize);
-        requirements.push(...page);
-        if (page.length < pageSize) break;
-      }
-      setAvailableRequirements(requirements.map((req) => ({
-        id: req.id.toString(),
-        title: req.title,
-        reference: req.requirement_id || req.id.toString()
-      })));
-    } catch (error) {
-      console.error('Failed to load requirements:', error);
-      setAvailableRequirements([]);
-      toast({ title: t('error'), description: t('failedToLoadRequirements'), variant: 'destructive' });
-    } finally {
-      setLoadingRequirements(false);
-    }
-  };
+  const requirementsQuery = useRequirementOptions(currentProjectId, isRequirementDialogOpen);
+  const availableRequirements = useMemo(() => (requirementsQuery.data ?? []).map(req => ({
+    id: String(req.id),
+    title: req.title,
+    reference: req.requirement_id || String(req.id),
+  })), [requirementsQuery.data]);
 
   // Shared steps functions
   const loadAvailableSharedSteps = async () => {
@@ -2543,7 +2524,6 @@ export function TestCases() {
                     </div>
 
                     <div className="space-y-1.5">
-                      <Label htmlFor="reference" className="text-xs font-medium text-muted-foreground">{t('reference')}</Label>
                       <ReferenceField
                         value={testCaseForm.reference}
                         onChange={(value) => handleFieldChange('reference', value)}
@@ -2699,10 +2679,7 @@ export function TestCases() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => {
-                        loadAvailableRequirements();
-                        setIsRequirementDialogOpen(true);
-                      }}
+                      onClick={() => setIsRequirementDialogOpen(true)}
                     >
                       <Plus className="h-4 w-4 me-2" />
                       {t('linkRequirements')}
@@ -4102,7 +4079,9 @@ export function TestCases() {
 
             {/* Requirements List */}
             <div className="space-y-2 max-h-60 overflow-y-auto">
-              {loadingRequirements ? (
+              {requirementsQuery.isError ? (
+                <p role="alert">{t('failedToLoadRequirements')} <Button type="button" variant="link" onClick={() => void requirementsQuery.refetch()}>{t('retry')}</Button></p>
+              ) : requirementsQuery.isLoading ? (
                 <p role="status" className="p-3 text-center text-sm text-muted-foreground">{t('loading')}</p>
               ) : filteredRequirements.length > 0 ? (
                 filteredRequirements.map((requirement) => {
