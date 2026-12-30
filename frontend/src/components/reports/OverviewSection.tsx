@@ -24,8 +24,9 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { formatNumber } from '@/utils/datetime';
+import { formatDurationSeconds } from '@/utils/timeFormat';
 import { ReportsData } from '@/hooks/useReportsData';
-import { DashboardWidgetDef, SectionKey } from '@/components/reports/reportsUtils';
+import { DashboardWidgetDef, SectionKey, formatReportMetric } from '@/components/reports/reportsUtils';
 
 interface WidgetMeta {
   def: string;
@@ -63,7 +64,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
   const releaseDeadline = dashboardAnalytics?.upcoming_items?.milestone?.target_date
     ? formatDate(dashboardAnalytics.upcoming_items.milestone.target_date, { dateStyle: 'medium', timeZone: 'UTC' })
     : (dashboardAnalytics?.upcoming_items?.release_deadline && dashboardAnalytics.upcoming_items.release_deadline !== 'N/A'
-        ? dashboardAnalytics.upcoming_items.release_deadline
+        ? formatDate(dashboardAnalytics.upcoming_items.release_deadline, { dateStyle: 'medium', timeZone: 'UTC' })
         : t('notAvailable'));
 
   // Series the user has switched off from the legend.
@@ -136,15 +137,15 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
   // Per-widget metadata: definition (for tooltip), whether a rising value is good,
   // and a drill-down target (an in-page section or an external route).
   const widgetMeta: Record<string, WidgetMeta> = {
-    coverage: { def: t('reports_widgetDefCoverage'), goodOnUp: true, drill: { section: 'activity' } },
+    coverage: { def: t('reports_widgetDefCoverage'), goodOnUp: true, drill: { section: 'coverage-risk' } },
     passRate: { def: t('reports_widgetDefPassRate'), goodOnUp: true, drill: { section: 'coverage-risk' } },
     failureTrends: {
       def: t('reports_widgetDefFailureTrends'),
       goodOnUp: false,
-      drill: { href: buildListUrl(`/projects/${selectedProject}/defects`, { source: 'reports' }) },
+      drill: { section: 'coverage-risk' },
     },
     flakiness: { def: t('reports_widgetDefFlakiness'), goodOnUp: false, drill: { section: 'coverage-risk' } },
-    cycleTime: { def: t('reports_widgetDefCycleTime'), goodOnUp: false, drill: { section: 'activity' } },
+    cycleTime: { def: t('reports_widgetDefCycleTime'), goodOnUp: false, drill: { href: `/projects/${selectedProject}/test-runs` } },
     defectDensity: {
       def: t('reports_widgetDefDefectDensity'),
       goodOnUp: false,
@@ -195,13 +196,14 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
       return isGood ? 'text-green-600' : 'text-red-600';
     })();
 
-    const valueSuffix = widget.id === 'cycleTime' ? 'h' : widget.id === 'defectDensity' ? '' : '%';
+    const value = data.current == null ? t('notAvailable') : formatReportMetric(widget.id, fmtMetric(data.current), t);
 
     const handleDrill = () => {
       if (!m || isEditMode) return;
       if (m.drill.section) {
         // Navigate so the drilled-into section becomes a real, linkable URL.
-        navigate({ pathname: `/projects/${selectedProject}/reports/${m.drill.section}`, search });
+        ctx.setGranularFilter('all');
+        navigate({ pathname: `/projects/${selectedProject}/reports/${m.drill.section}`, search, hash: '#insights' });
       } else if (m.drill.href) {
         navigate(m.drill.href);
       }
@@ -221,7 +223,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
             handleDrill();
           }
         }}
-        aria-label={interactive ? `${t(widget.title as any)}: ${fmtMetric(data.current)}${valueSuffix}` : undefined}
+        aria-label={interactive ? `${t(widget.title as any)}: ${value}` : undefined}
       >
         <CardHeader className="pb-2">
           <div className="flex items-center justify-between gap-1">
@@ -237,9 +239,9 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
           <div className="flex items-end justify-between">
             <div>
               <div className="text-2xl font-bold tabular-nums">
-                {fmtMetric(data.current)}{valueSuffix}
+                <bdi>{value}</bdi>
               </div>
-              <div className="flex items-center gap-1 text-sm">
+              {data.change != null && <div className="flex items-center gap-1 text-sm">
                 {data.trend === 'up' ? (
                   <TrendingUp className={`h-4 w-4 ${trendColor}`} />
                 ) : data.trend === 'down' ? (
@@ -248,9 +250,9 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                   <Activity className={`h-4 w-4 ${trendColor}`} />
                 )}
                 <span className={`${trendColor} tabular-nums`}>
-                  {fmtMetric(Math.abs(data.change))}{valueSuffix}
+                  {formatReportMetric(widget.id, fmtMetric(Math.abs(data.change)), t, true)}
                 </span>
-              </div>
+              </div>}
             </div>
             <div className="text-3xl opacity-20">
               {widget.id === 'coverage' && <Target />}
@@ -313,7 +315,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
           ) : !trendPoints.length || !trendStats.hasSignal ? (
             <div className="flex h-72 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-4 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
               <Activity className="mb-2 h-8 w-8 text-gray-400" />
-              {t('reports_noTrendData')}
+              {ctx.errorByTab.dashboard || t('reports_noTrendData')}
             </div>
           ) : (
             <>
@@ -325,7 +327,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               </div>}
               {/* Charts stay LTR internally; RTL users instead get a reversed time
                   axis so the direction of time reads correctly in every locale. */}
-              <div className="mt-1 h-72" dir="ltr" role="img" aria-label={t('reports_trendChartAria', { executed: trendStats.executed, pass: Math.round(trendStats.avgPassRate) })}>
+              <div className="mt-1 h-72" dir="ltr" role="img" aria-label={trendStats.executed > 0 ? t('reports_trendChartAria', { executed: trendStats.executed, pass: Math.round(trendStats.avgPassRate) }) : t('reports_trendExecuted', { count: fmtMetric(0) })}>
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={trendPoints} margin={{ top: 12, right: 12, left: -8, bottom: 0 }}>
                     <defs>
@@ -410,19 +412,19 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
                       stroke="#10b981"
                       strokeWidth={2.5}
                       fill="url(#trendPassFill)"
+                      dot={{ r: 2 }}
                       activeDot={{ r: 4 }}
                     />
                     <Line
                       yAxisId="rate"
                       type="monotone"
                       dataKey="failureRate"
-                      connectNulls
                       name={seriesLabel('failureRate')}
                       hide={!!hiddenSeries.failureRate}
                       stroke="#f43f5e"
                       strokeWidth={2}
                       strokeDasharray="5 4"
-                      dot={false}
+                      dot={{ r: 2 }}
                       activeDot={{ r: 4 }}
                     />
                   </ComposedChart>
@@ -522,7 +524,7 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
 
       {renderQualityTrendChart()}
 
-      {dashboardAnalytics && <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      {!isLoading && dashboardAnalytics && <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -563,13 +565,11 @@ export function OverviewSection({ ctx }: { ctx: ReportsData }) {
               </div>
               <div className="flex items-center justify-between text-sm">
                 <span>{t('reports_avgExecutionTime')}</span>
-                <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.team_performance?.avg_execution_time ?? 0)}h</Badge>
+                <Badge variant="secondary">{formatDurationSeconds(dashboardAnalytics.team_performance?.avg_execution_seconds, t, t('notAvailable'))}</Badge>
               </div>
               <div className="flex items-center justify-between text-sm">
-                <span>{t('reports_productivityScore')}</span>
-                {(dashboardAnalytics?.team_performance?.productivity_score ?? 0) > 0
-                  ? <Badge className="bg-green-600">{fmtMetric(dashboardAnalytics?.team_performance?.productivity_score ?? 0)}%</Badge>
-                  : <Badge variant="secondary">{fmtMetric(dashboardAnalytics?.team_performance?.productivity_score ?? 0)}%</Badge>}
+                <span>{t('reports_executionsPerDay')}</span>
+                <Badge variant="secondary">{fmtMetric(dashboardAnalytics.team_performance.executions_per_day)}</Badge>
               </div>
             </div>
           </CardContent>

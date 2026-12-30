@@ -129,18 +129,20 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
       label: formatDate(day.date, { month: 'short', day: 'numeric', timeZone: 'UTC' }),
       added: Number(day.added || 0),
       modified: Number(day.modified || 0),
+      deleted: Number(day.deleted || 0),
       executed: Number(day.executed || 0),
     }));
     // Prefer the backend's range-wide summary; fall back to summing the points.
     const summary = testActivity?.summary || {};
-    const sumOf = (key: 'added' | 'modified' | 'executed') =>
+    const sumOf = (key: 'added' | 'modified' | 'executed' | 'deleted') =>
       points.reduce((acc, p) => acc + p[key], 0);
     const totals = {
       added: Number(summary.total_added ?? sumOf('added')),
       modified: Number(summary.total_modified ?? sumOf('modified')),
       executed: Number(summary.total_executed ?? sumOf('executed')),
+      deleted: Number(summary.total_deleted ?? sumOf('deleted')),
     };
-    const hasSignal = points.some((p) => p.added + p.modified + p.executed > 0);
+    const hasSignal = points.some((p) => p.added + p.modified + p.executed + p.deleted > 0);
     return { points, totals, hasSignal };
   }, [testActivity, formatDate]);
 
@@ -187,9 +189,10 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
             <p className="text-sm text-gray-500 dark:text-gray-400">{t('reports_activityChartSubtitle')}</p>
           </div>
           {!chartLoading && chart.hasSignal && (
-            <div className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
               <ChartTotal color="bg-emerald-500" label={t('reports_activityLegendAdded')} value={chart.totals.added} />
               <ChartTotal color="bg-blue-500" label={t('reports_activityLegendModified')} value={chart.totals.modified} />
+              <ChartTotal color="bg-rose-500" label={t('reports_activityKpiDeleted')} value={chart.totals.deleted} />
               <ChartTotal color="bg-violet-500" label={t('reports_activityLegendExecuted')} value={chart.totals.executed} />
             </div>
           )}
@@ -206,7 +209,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
           </div>
         ) : (
           <>
-            <div className="h-72" dir="ltr" role="img" aria-label={t('reports_activityChartAria', { added: fmtNum(chart.totals.added), modified: fmtNum(chart.totals.modified), executed: fmtNum(chart.totals.executed) })}>
+            <div className="h-72" dir="ltr" role="img" aria-label={t('reports_activityChartAria', { added: fmtNum(chart.totals.added), modified: fmtNum(chart.totals.modified), deleted: fmtNum(chart.totals.deleted), executed: fmtNum(chart.totals.executed) })}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chart.points} margin={{ top: 8, right: 8, left: -16, bottom: 0 }} barGap={2} barCategoryGap="22%">
                   <CartesianGrid strokeDasharray="4 6" vertical={false} stroke="currentColor" className="text-gray-200 dark:text-gray-700" />
@@ -218,6 +221,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
                   />
                   <Bar dataKey="added" name={t('reports_activityLegendAdded')} stackId="a" fill="#10b981" maxBarSize={28} />
                   <Bar dataKey="modified" name={t('reports_activityLegendModified')} stackId="a" fill="#3b82f6" maxBarSize={28} />
+                  <Bar dataKey="deleted" name={t('reports_activityKpiDeleted')} stackId="a" fill="#f43f5e" maxBarSize={28} />
                   <Bar dataKey="executed" name={t('reports_activityLegendExecuted')} stackId="a" fill="#8b5cf6" radius={[4, 4, 0, 0]} maxBarSize={28} />
                 </BarChart>
               </ResponsiveContainer>
@@ -226,6 +230,7 @@ export function ActivitySection({ ctx }: { ctx: ReportsData }) {
               items={[
                 { color: 'bg-emerald-500', label: t('reports_activityLegendAdded') },
                 { color: 'bg-blue-500', label: t('reports_activityLegendModified') },
+                { color: 'bg-rose-500', label: t('reports_activityKpiDeleted') },
                 { color: 'bg-violet-500', label: t('reports_activityLegendExecuted') },
               ]}
             />

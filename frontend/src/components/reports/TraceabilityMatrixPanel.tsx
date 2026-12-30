@@ -143,9 +143,9 @@ export function TraceabilityMatrixPanel({ ctx }: { ctx: ReportsData }) {
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400">{t('reports_coveragePercentLabel')}</p>
                 <p className="text-2xl font-bold mt-1">
-                  {fmtNum(traceabilityData?.total_requirements
-                    ? Math.round((traceabilityData.covered_requirements / traceabilityData.total_requirements) * 100)
-                    : 0)}%
+                  {traceabilityData.total_requirements
+                    ? `${formatNumber(traceabilityData.coverage_percentage, language, { maximumFractionDigits: 2 })}%`
+                    : '—'}
                 </p>
               </div>
               <TrendingUp className="h-8 w-8 text-blue-600" />

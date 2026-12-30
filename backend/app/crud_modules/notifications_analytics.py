@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import re
 from .. import schemas
 from ..services.execution_timing import apply_test_result_execution_timing
+from ..services.analytics_shared import REPORT_DAYS, normalize_result_status, period_results, run_cycle_hours, upcoming_queries
 from ..services.user_lifecycle import (
     create_user_invitation,
     delete_user_invitation,
@@ -1086,31 +1087,11 @@ def delete_dashboard_widget(db: Session, widget_id: int):
 
 
 # Analytics aggregation functions
-def _normalized_result_status(status: str) -> str:
-    status_map = {
-        "pass": "passed",
-        "passed": "passed",
-        "fail": "failed",
-        "failed": "failed",
-        "block": "blocked",
-        "blocked": "blocked",
-        "skip": "skipped",
-        "skipped": "skipped",
-        "not_started": "not_started",
-    }
-    return status_map.get((status or "").lower(), (status or "").lower())
-
-
 def calculate_project_kpis(
     db: Session, project_id: int, time_period: str = "7d", *, period_end: datetime | None = None,
 ) -> dict[str, int | float]:
-    from datetime import datetime, timedelta
-    from ..models import Defect, TestRun, TestResult, TestCase, TestSuite
-    from sqlalchemy import func
-    
-    time_mapping = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
-    days = time_mapping.get(time_period, 7)
-    current_end_date = period_end or datetime.now()
+    days = REPORT_DAYS[time_period]
+    current_end_date = period_end or datetime.now(timezone.utc)
     current_start_date = current_end_date - timedelta(days=days)
 
     total_test_cases = db.query(TestCase).join(TestSuite).filter(
@@ -1119,20 +1100,10 @@ def calculate_project_kpis(
         TestCase.created_at < current_end_date,
     ).count()
 
-    current_results = db.query(TestResult).join(TestRun).join(
-        TestCase, TestCase.id == TestResult.test_case_id
-    ).join(TestSuite, TestSuite.id == TestCase.test_suite_id).filter(
-        TestRun.project_id == project_id,
-        TestSuite.project_id == project_id,
-        TestResult.executed_at >= current_start_date,
-        TestResult.executed_at < current_end_date,
-        # Ghost results of soft-deleted cases must not inflate KPIs.
-        (TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False)),
+    executed_results = period_results(db, project_id, current_start_date, current_end_date).with_entities(
+        TestResult.test_case_id, TestResult.status, TestResult.execution_time, TestResult.executed_by,
     ).all()
-
-    current_statuses = [_normalized_result_status(result.status) for result in current_results]
-    executed_statuses = {"passed", "failed", "blocked", "skipped"}
-    executed_results = [result for result in current_results if _normalized_result_status(result.status) in executed_statuses]
+    current_statuses = [normalize_result_status(result.status) for result in executed_results]
     
     total_tests = len(executed_results)
     passed_tests = current_statuses.count("passed")
@@ -1144,27 +1115,14 @@ def calculate_project_kpis(
     executed_test_cases = len({result.test_case_id for result in executed_results})
     coverage = (executed_test_cases / total_test_cases * 100) if total_test_cases > 0 else 0
     
-    execution_times = [result.execution_time for result in executed_results if result.execution_time is not None]
-    avg_execution_time = (sum(execution_times) / len(execution_times) / 3600) if execution_times else 0
+    execution_times = [result.execution_time for result in executed_results if result.execution_time is not None and result.execution_time >= 0]
+    avg_seconds = sum(execution_times) / len(execution_times) if execution_times else 0
     
-    completed_runs = db.query(TestRun).filter(
-        TestRun.project_id == project_id,
-        TestRun.status.in_(["completed", "passed", "failed"]),
-        TestRun.created_at >= current_start_date,
-        TestRun.created_at < current_end_date,
-        TestRun.completed_at < current_end_date,
-        TestRun.completed_at >= TestRun.created_at,
-    ).all()
-    cycle_times = [
-        (run.completed_at - run.created_at).total_seconds() / 3600
-        for run in completed_runs
-        if run.created_at and run.completed_at
-    ]
+    cycle_times = run_cycle_hours(db, project_id, current_start_date, current_end_date)
     cycle_time = sum(cycle_times) / len(cycle_times) if cycle_times else 0
     
     test_case_results = {}
-    for result in current_results:
-        normalized_status = _normalized_result_status(result.status)
+    for result, normalized_status in zip(executed_results, current_statuses):
         if normalized_status in {"passed", "failed"}:
             test_case_results.setdefault(result.test_case_id, set()).add(normalized_status)
     flaky_tests = len([
@@ -1182,6 +1140,10 @@ def calculate_project_kpis(
     productivity_score = min(100, (total_tests / days) * 10) if days > 0 else 0
     
     return {
+        "total_test_cases": total_test_cases,
+        "timed_runs": len(cycle_times),
+        "timed_results": len(execution_times),
+        "active_testers": len({r.executed_by for r in executed_results if r.executed_by is not None}),
         "coverage": round(coverage, 1),
         "pass_rate": round(pass_rate, 1),
         "failure_trends": round(current_failure_rate, 1),
@@ -1193,104 +1155,59 @@ def calculate_project_kpis(
         "failed_tests": failed_tests,
         "blocked_tests": blocked_tests,
         "skipped_tests": skipped_tests,
-        "avg_execution_time": round(avg_execution_time, 2),
+        "avg_execution_time": round(avg_seconds / 3600, 2),
+        "avg_execution_seconds": round(avg_seconds, 2),
         "productivity_score": round(productivity_score, 1)
     }
 
 
-def generate_dashboard_analytics(db: Session, project_id: int, time_period: str = "7d"):
-    from datetime import datetime, timedelta
-    from ..models import Defect, TestRun, TestResult, TestCase, TestSuite
+def generate_dashboard_analytics(db: Session, project_id: int, time_period: str = "7d") -> dict:
 
-    time_mapping = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
-    days = time_mapping.get(time_period, 7)
-    now = datetime.now()
+    days = REPORT_DAYS[time_period]
+    now = datetime.now(timezone.utc)
     current_period_start = now - timedelta(days=days)
     kpis = calculate_project_kpis(db, project_id, time_period, period_end=now)
     previous_kpis = calculate_project_kpis(db, project_id, time_period, period_end=current_period_start)
     
     # Calculate trends
-    def calculate_trend(current: int | float, previous: int | float) -> dict[str, int | float | str]:
-        if previous == 0:
-            if current == 0:
-                return {"current": current, "trend": "stable", "change": 0}
-            return {"current": current, "trend": "up" if current > 0 else "down", "change": round(current - previous, 2)}
+    def calculate_trend(metric: str, *denominators: str) -> dict:
+        current, previous = kpis[metric], previous_kpis[metric]
+        available = any(kpis[key] for key in denominators)
+        comparable = available and any(previous_kpis[key] for key in denominators)
         change = round(current - previous, 2)
         trend = "up" if change > 0 else "down" if change < 0 else "stable"
-        return {"current": current, "trend": trend, "change": change}
+        return {"current": current if available else None, "trend": trend if comparable else None,
+                "change": change if comparable else None}
     
     # Get recent activity data
-    today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     test_runs_today = db.query(TestRun).filter(
         TestRun.project_id == project_id,
-        TestRun.created_at >= today_start
+        TestRun.created_at >= today_start, TestRun.created_at < now,
     ).count()
     
     # Get tests executed today
-    tests_executed_today = db.query(TestResult).join(TestRun).join(
-        TestCase, TestCase.id == TestResult.test_case_id
-    ).filter(
-        TestRun.project_id == project_id,
-        TestResult.executed_at >= today_start,
-        (TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False)),
-    ).count()
+    tests_executed_today = period_results(db, project_id, today_start, now).count()
     
     # Get defects logged today from the defects table (actual defects, not failed runs)
     defects_found_today = db.query(Defect).filter(
         Defect.project_id == project_id,
-        Defect.created_at >= today_start
+        Defect.created_at >= today_start, Defect.created_at < now,
     ).count()
     
-    # Get team performance data for the selected period. Prefer actual executors; fallback to assigned runs.
-    active_testers = db.query(TestResult.executed_by).join(TestRun).filter(
-        TestRun.project_id == project_id,
-        TestResult.executed_at >= current_period_start,
-        TestResult.executed_by.isnot(None)
-    ).distinct().count()
-    # No fallback to run assignees: people who executed nothing are not
-    # "active testers", and counting them would inflate the KPI.
-    
-    # Get upcoming items
-    scheduled_runs = db.query(TestRun).filter(
-        TestRun.project_id == project_id,
-        TestRun.status == 'scheduled'
-    ).count()
-    
-    # Get pending reviews (test cases with status 'pending_review' or similar)
-    # TestCase doesn't have direct project_id, need to join through TestSuite
-    pending_reviews = db.query(TestCase).join(TestSuite).filter(
-        TestSuite.project_id == project_id,
-        TestCase.status.in_(['pending_review', 'draft']),
-        TestCase.is_deleted.is_not(True),
-    ).count()
-    
-    # Release deadline - derived from the nearest upcoming, not-yet-finished milestone.
-    release_deadline = "N/A"
-    try:
-        from ..models import Milestone, MilestoneStatus
-        upcoming_milestone = db.query(Milestone).filter(
-            Milestone.project_id == project_id,
-            Milestone.target_date.isnot(None),
-            Milestone.target_date >= datetime.now(),
-            Milestone.status.notin_([MilestoneStatus.COMPLETED, MilestoneStatus.CANCELLED]),
-        ).order_by(Milestone.target_date.asc()).first()
-        if upcoming_milestone and upcoming_milestone.target_date:
-            release_deadline = upcoming_milestone.target_date.strftime("%Y-%m-%d")
-    except Exception as exc:
-        logger.warning(f"Could not determine release deadline for project {project_id}: {exc}")
-        release_deadline = "N/A"
+    runs, reviews, milestone = upcoming_queries(db, project_id)
     
     return {
         "project_id": project_id,
         "time_period": time_period,
-        "generated_at": datetime.now().isoformat(),
+        "generated_at": now.isoformat(),
         "kpi_data": {
-            "coverage": calculate_trend(kpis["coverage"], previous_kpis["coverage"]),
-            "passRate": calculate_trend(kpis["pass_rate"], previous_kpis["pass_rate"]),
-            "failureTrends": calculate_trend(kpis["failure_trends"], previous_kpis["failure_trends"]),
-            "flakiness": calculate_trend(kpis["flakiness"], previous_kpis["flakiness"]),
-            "cycleTime": calculate_trend(kpis["cycle_time"], previous_kpis["cycle_time"]),
-            "defectDensity": calculate_trend(kpis["defect_density"], previous_kpis["defect_density"])
+            "coverage": calculate_trend("coverage", "total_test_cases"),
+            "passRate": calculate_trend("pass_rate", "total_tests"),
+            "failureTrends": calculate_trend("failure_trends", "total_tests"),
+            "flakiness": calculate_trend("flakiness", "passed_tests", "failed_tests"),
+            "cycleTime": calculate_trend("cycle_time", "timed_runs"),
+            "defectDensity": calculate_trend("defect_density", "total_test_cases")
         },
         "recent_activity": {
             "test_runs_today": test_runs_today,
@@ -1298,13 +1215,15 @@ def generate_dashboard_analytics(db: Session, project_id: int, time_period: str 
             "defects_found": defects_found_today
         },
         "team_performance": {
-            "active_testers": active_testers,
-            "avg_execution_time": kpis["avg_execution_time"],
+            "active_testers": kpis["active_testers"],
+            "avg_execution_time": kpis["avg_execution_time"] if kpis["timed_results"] else None,
+            "avg_execution_seconds": kpis["avg_execution_seconds"] if kpis["timed_results"] else None,
+            "executions_per_day": round(kpis["total_tests"] / days, 2),
             "productivity_score": kpis["productivity_score"]
         },
         "upcoming_items": {
-            "scheduled_runs": scheduled_runs,
-            "pending_reviews": pending_reviews,
-            "release_deadline": release_deadline
+            "scheduled_runs": runs.count(),
+            "pending_reviews": reviews.count(),
+            "release_deadline": milestone.target_date.strftime("%Y-%m-%d") if milestone else "N/A",
         }
     }

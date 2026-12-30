@@ -46,14 +46,10 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
   const lastAppliedLayoutIds = useRef<string[] | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchParams, setSearchParams] = useSearchParams();
-  const [timeRangeState, setTimeRangeState] = useState(() => {
-    const fromUrl = searchParams.get('time_range');
-    return fromUrl && ['24h', '7d', '30d', '90d'].includes(fromUrl) ? fromUrl : '7d';
-  });
-  const timeRange = timeRangeState;
+  const fromUrl = searchParams.get('time_range');
+  const timeRange = fromUrl && ['24h', '7d', '30d', '90d'].includes(fromUrl) ? fromUrl : '7d';
   // Keep the range in the URL (linkable / refresh-safe); replace so no history spam.
   const setTimeRange = useCallback((value: string) => {
-    setTimeRangeState(value);
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       if (value === '7d') next.delete('time_range'); else next.set('time_range', value);
@@ -175,9 +171,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
         analyticsAPI.getAnalyticsTimeSeries(selectedProject, timeRange),
       ]);
       if (!isLatestRequest('dashboard', seq)) return false;
-      // Keep previously loaded data on a failed refresh (stale + error banner beats blank).
-      setDashboardAnalytics((prev) => data.status === 'fulfilled' ? data.value : prev);
-      setAnalyticsTimeSeries((prev) => timeSeries.status === 'fulfilled' ? timeSeries.value : prev);
+      setDashboardAnalytics(data.status === 'fulfilled' ? data.value : null);
+      setAnalyticsTimeSeries(timeSeries.status === 'fulfilled' ? timeSeries.value : null);
       return recordPartialFailures('dashboard', t('reports_errorDashboardAnalytics'), [data, timeSeries]);
     } finally {
       endRequest('dashboard', seq);
@@ -208,7 +203,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load granular insights:', err);
       if (!isLatestRequest('granular', seq)) return false;
-      // keep previous insights on transient failure
+      setGranularInsights(null);
       setError('granular', t('reports_errorGranularInsights'));
       return false;
     } finally {
@@ -248,35 +243,29 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     }
   };
 
+  const fetchMatrixPage = (project: number, page: number) => analyticsAPI.getTraceabilityMatrix(project, {
+    priority: traceabilityFilters.priority === 'all' ? undefined : traceabilityFilters.priority,
+    coverage_status: traceabilityFilters.coverage_status === 'all' ? undefined : traceabilityFilters.coverage_status,
+    test_status: traceabilityFilters.test_status === 'all' ? undefined : traceabilityFilters.test_status,
+    search: traceabilityFilters.search.trim() || undefined,
+    skip: page * TRACEABILITY_PAGE_SIZE,
+    limit: TRACEABILITY_PAGE_SIZE,
+  });
+
   const loadTraceabilityData = async (): Promise<boolean> => {
     if (!selectedProject) return false;
     const seq = beginRequest('traceability');
     setError('traceability', null);
     try {
-      const data = await analyticsAPI.getTraceabilityMatrix(selectedProject, {
-        priority: traceabilityFilters.priority === 'all' ? undefined : traceabilityFilters.priority,
-        coverage_status: traceabilityFilters.coverage_status === 'all' ? undefined : traceabilityFilters.coverage_status,
-        test_status: traceabilityFilters.test_status === 'all' ? undefined : traceabilityFilters.test_status,
-        search: traceabilityFilters.search.trim() || undefined,
-        skip: traceabilityPage * TRACEABILITY_PAGE_SIZE,
-        limit: TRACEABILITY_PAGE_SIZE,
-      });
+      const data = await fetchMatrixPage(selectedProject, traceabilityPage);
       if (!isLatestRequest('traceability', seq)) return false;
       const matched = data?.matched_requirements;
       if (typeof matched === 'number') {
         const lastPage = Math.max(0, Math.ceil(matched / TRACEABILITY_PAGE_SIZE) - 1);
         if (traceabilityPage > lastPage) {
           setTraceabilityPage(lastPage);
-          const clamped = await analyticsAPI.getTraceabilityMatrix(selectedProject, {
-            priority: traceabilityFilters.priority === 'all' ? undefined : traceabilityFilters.priority,
-            coverage_status: traceabilityFilters.coverage_status === 'all' ? undefined : traceabilityFilters.coverage_status,
-            test_status: traceabilityFilters.test_status === 'all' ? undefined : traceabilityFilters.test_status,
-            search: traceabilityFilters.search.trim() || undefined,
-            skip: lastPage * TRACEABILITY_PAGE_SIZE,
-            limit: TRACEABILITY_PAGE_SIZE,
-          });
-          if (!isLatestRequest('traceability', seq)) return false;
-          setTraceabilityData(clamped);
+          // Changing the page triggers the fetch through the effect below.
+          setTraceabilityData(null);
           return true;
         }
       }
@@ -285,7 +274,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load traceability data:', err);
       if (!isLatestRequest('traceability', seq)) return false;
-      // keep previous traceability data on transient failure
+      setTraceabilityData(null);
       setError('traceability', t('reports_errorTraceabilityData'));
       return false;
     } finally {
@@ -307,8 +296,8 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       ]);
       if (!isLatestRequest('coverage', seq)) return false;
       const reports = coverage.status === 'fulfilled' ? coverage.value : null;
-      if (coverage.status === 'fulfilled') setCoverageReports((Array.isArray(reports) ? reports : [reports]).filter(Boolean));
-      setTestExecutionStatus((prev) => executionStatus.status === 'fulfilled' ? executionStatus.value : prev);
+      setCoverageReports((Array.isArray(reports) ? reports : [reports]).filter(Boolean));
+      setTestExecutionStatus(executionStatus.status === 'fulfilled' ? executionStatus.value : null);
       return recordPartialFailures('coverage', t('reports_errorCoverageData'), [coverage, executionStatus]);
     } finally {
       endRequest('coverage', seq);
@@ -328,7 +317,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load activity statistics:', err);
       if (!isLatestRequest('activity', seq)) return false;
-      // keep previous activity stats on transient failure
+      setActivityStats(null);
       setError('activity', t('reports_errorActivityStatistics'));
       return false;
     } finally {
@@ -351,7 +340,7 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
     } catch (err) {
       console.error('Failed to load test activity:', err);
       if (!isLatestRequest('test-activity', seq)) return false;
-      // keep previous test activity on transient failure
+      setTestActivity(null);
       setError('test-activity', t('reports_errorTestActivity'));
       return false;
     } finally {
@@ -493,6 +482,10 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
 
   const handleExportReport = async () => {
     if (sectionLoading(activeSection)) return;
+    if (error || (activeSection === 'coverage-risk' && searchQuery.trim() !== traceabilityFilters.search)) {
+      toast({ title: t('reports_toast_exportFailed'), description: error || t('reports_toast_loadDataFirst'), variant: 'destructive' });
+      return;
+    }
     let entry = buildExport(activeSection);
     if (!entry) {
       toast({
@@ -507,20 +500,18 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       // the page currently on screen.
       const matched = traceabilityData?.matched_requirements as number | undefined;
       if (activeSection === 'coverage-risk' && selectedProject != null && typeof matched === 'number' && matched > TRACEABILITY_PAGE_SIZE) {
-        const requirements = [...(traceabilityData.requirements || [])];
-        const pages = Math.min(Math.ceil(matched / TRACEABILITY_PAGE_SIZE), 40);
-        for (let page = 1; page < pages; page += 1) {
-          const data = await analyticsAPI.getTraceabilityMatrix(selectedProject, {
-            priority: traceabilityFilters.priority === 'all' ? undefined : traceabilityFilters.priority,
-            coverage_status: traceabilityFilters.coverage_status === 'all' ? undefined : traceabilityFilters.coverage_status,
-            test_status: traceabilityFilters.test_status === 'all' ? undefined : traceabilityFilters.test_status,
-            search: traceabilityFilters.search.trim() || undefined,
-            skip: page * TRACEABILITY_PAGE_SIZE,
-            limit: TRACEABILITY_PAGE_SIZE,
-          });
-          requirements.push(...(data?.requirements || []));
+        const requirements: Array<{ requirement_id: number }> = [];
+        for (let page = 0; page < Math.ceil(matched / TRACEABILITY_PAGE_SIZE); page += 1) {
+          const data = page === traceabilityPage ? traceabilityData : await fetchMatrixPage(selectedProject, page);
+          if (data.matched_requirements !== matched || data.skip !== requirements.length) {
+            throw new Error('Traceability matrix changed during export');
+          }
+          requirements.push(...data.requirements);
         }
-        entry = { ...entry, data: { ...entry.data, traceability: { ...traceabilityData, requirements } } };
+        if (requirements.length !== matched || new Set(requirements.map(row => row.requirement_id)).size !== matched) {
+          throw new Error('Incomplete traceability matrix');
+        }
+        entry = { ...entry, data: { ...entry.data, traceability: { ...traceabilityData, skip: 0, limit: matched, requirements } } };
       }
       const blob = new Blob([JSON.stringify(entry.data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -546,15 +537,6 @@ export function useReportsData(selectedProject: number | null, activeSection: Se
       description: t('reports_toast_exportReadyDesc', { filename: entry.filename }),
     });
   };
-
-  // Back/forward or a hand-edited URL must move the range too; setTimeRange
-  // writes the URL, so this only fires for external navigations.
-  useEffect(() => {
-    const fromUrl = searchParams.get('time_range');
-    if (fromUrl && ['24h', '7d', '30d', '90d'].includes(fromUrl) && fromUrl !== timeRangeState) {
-      setTimeRangeState(fromUrl);
-    }
-  }, [searchParams, timeRangeState]);
 
   useEffect(() => {
     if (activeSection === 'overview') void loadDashboardAnalytics();

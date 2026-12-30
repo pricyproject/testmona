@@ -30,6 +30,11 @@ from ..crud import (
     generate_dashboard_analytics
 )
 from ..services.analytics_shared import (
+    REPORT_DAYS,
+    upcoming_queries,
+    daily_results,
+    period_results,
+    run_cycle_hours,
     add_legacy_reference_links,
     get_linked_requirement_test_case_ids,
     normalize_result_status,
@@ -314,42 +319,16 @@ def _metrics_for_period(db, project_id, start_at, end_at):
         models.TestSuite.project_id == project_id,
         (models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False)),
     ).count()
-    results = db.query(models.TestResult).join(models.TestRun).join(
-        models.TestCase, models.TestCase.id == models.TestResult.test_case_id
-    ).filter(
-        models.TestRun.project_id == project_id,
-        models.TestResult.executed_at >= start_at,
-        models.TestResult.executed_at < end_at,
-        # Soft-deleted cases are ghosts: keep coverage/member stats consistent
-        # with the execution views.
-        (models.TestCase.is_deleted.is_(None)) | (models.TestCase.is_deleted.is_(False)),
-    ).all()
-    executed_statuses = {"passed", "failed", "blocked", "skipped"}
+    results = period_results(db, project_id, start_at, end_at).all()
     statuses = [normalize_result_status(result.status) for result in results]
-    executed_results = [
-        result for result in results
-        if normalize_result_status(result.status) in executed_statuses
-    ]
-    total_tests = len(executed_results)
+    total_tests = len(results)
     passed = statuses.count("passed")
     failed = statuses.count("failed")
     blocked = statuses.count("blocked")
     skipped = statuses.count("skipped")
-    executed_cases = len({result.test_case_id for result in executed_results})
-    execution_times = [result.execution_time for result in executed_results if result.execution_time is not None]
-    completed_runs = db.query(models.TestRun).filter(
-        models.TestRun.project_id == project_id,
-        models.TestRun.completed_at >= start_at,
-        models.TestRun.completed_at < end_at,
-        models.TestRun.status.in_(["completed", "passed", "failed"]),
-        models.TestRun.created_at.isnot(None),
-        models.TestRun.completed_at.isnot(None),
-    ).all()
-    cycle_times = [
-        (run.completed_at - run.created_at).total_seconds() / 3600
-        for run in completed_runs
-        if run.created_at and run.completed_at
-    ]
+    executed_cases = len({result.test_case_id for result in results})
+    execution_times = [result.execution_time for result in results if result.execution_time is not None]
+    cycle_times = run_cycle_hours(db, project_id, start_at, end_at)
     status_by_case = {}
     for result in results:
         status = normalize_result_status(result.status)
@@ -427,31 +406,12 @@ def _team_performance_for_period(metrics):
 
 
 def _upcoming_items(db, project_id):
-    scheduled_runs = db.query(models.TestRun).filter(
-        models.TestRun.project_id == project_id,
-        models.TestRun.status == "scheduled",
-    ).order_by(models.TestRun.created_at.asc()).limit(10).all()
-    pending_reviews = db.query(models.TestCase).join(models.TestSuite).filter(
-        models.TestSuite.project_id == project_id,
-        models.TestCase.status.in_(["pending_review", "draft"]),
-        models.TestCase.is_deleted.is_not(True),
-    ).order_by(models.TestCase.created_at.desc()).limit(10).all()
-    milestone = db.query(models.Milestone).filter(
-        models.Milestone.project_id == project_id,
-        models.Milestone.target_date.isnot(None),
-        models.Milestone.target_date >= datetime.now(),
-        models.Milestone.status.notin_([models.MilestoneStatus.COMPLETED, models.MilestoneStatus.CANCELLED]),
-    ).order_by(models.Milestone.target_date.asc()).first()
+    runs, reviews, milestone = upcoming_queries(db, project_id)
+    scheduled_runs = runs.order_by(models.TestRun.created_at.asc()).limit(10).all()
+    pending_reviews = reviews.order_by(models.TestCase.created_at.desc()).limit(10).all()
     return {
-        "scheduled_runs_count": db.query(models.TestRun).filter(
-            models.TestRun.project_id == project_id,
-            models.TestRun.status == "scheduled",
-        ).count(),
-        "pending_reviews_count": db.query(models.TestCase).join(models.TestSuite).filter(
-            models.TestSuite.project_id == project_id,
-            models.TestCase.status.in_(["pending_review", "draft"]),
-            models.TestCase.is_deleted.is_not(True),
-        ).count(),
+        "scheduled_runs_count": runs.count(),
+        "pending_reviews_count": reviews.count(),
         "release_deadline": milestone.target_date.strftime("%Y-%m-%d") if milestone and milestone.target_date else "N/A",
         "milestone": {
             "id": milestone.id,
@@ -812,8 +772,13 @@ def register_analytics_dashboard_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
-        """Get dashboard analytics for a project with time range filtering"""
-        if time_range not in {"24h", "7d", "30d", "90d"}:
+        """UTC rolling metrics. Rates use completed results (including blocked and skipped).
+        Coverage counts distinct executed cases. Undefined metrics or changes return null.
+        Cycle time uses runs started and completed with valid timings, grouped by completion.
+        Team executions_per_day is the mean over the entire selected window.
+        avg_execution_seconds averages measured durations only. Upcoming runs include pending runs.
+        """
+        if time_range not in REPORT_DAYS:
             raise HTTPException(status_code=400, detail="time_range must be one of 24h, 7d, 30d, or 90d")
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
@@ -833,7 +798,7 @@ def register_analytics_dashboard_routes(app):
         current_user: schemas.User = Depends(get_current_active_user)
     ):
         """Daily project quality trend for reports overview charts."""
-        if time_range not in {"24h", "7d", "30d", "90d"}:
+        if time_range not in REPORT_DAYS:
             raise HTTPException(status_code=400, detail="time_range must be one of 24h, 7d, 30d, or 90d")
         if granularity != "day":
             raise HTTPException(status_code=400, detail="Only day granularity is currently supported")
@@ -841,9 +806,9 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         from sqlalchemy import func
-        from ..models import Defect, TestCase, TestResult, TestRun, TestSuite
+        from ..models import Defect, TestCase, TestSuite
 
-        days = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}[time_range]
+        days = REPORT_DAYS[time_range]
         end_dt = datetime.now(UTC)
         start_dt = end_dt - timedelta(days=days)
         test_suite_ids = [row.id for row in db.query(TestSuite.id).filter(TestSuite.project_id == project_id).all()]
@@ -854,19 +819,7 @@ def register_analytics_dashboard_routes(app):
             if test_suite_ids else 0
         )
 
-        result_rows = db.query(
-            func.date(TestResult.executed_at).label("date"),
-            TestResult.status.label("status"),
-            func.count(TestResult.id).label("count"),
-        ).join(TestRun).join(
-            TestCase, TestCase.id == TestResult.test_case_id
-        ).filter(
-            TestRun.project_id == project_id,
-            TestResult.executed_at >= start_dt,
-            TestResult.executed_at <= end_dt,
-            TestResult.executed_at.isnot(None),
-            (TestCase.is_deleted.is_(None)) | (TestCase.is_deleted.is_(False)),
-        ).group_by(func.date(TestResult.executed_at), TestResult.status).all()
+        result_rows = daily_results(db, project_id, start_dt, end_dt)
 
         added_rows = db.query(
             func.date(TestCase.created_at).label("date"),
@@ -874,7 +827,7 @@ def register_analytics_dashboard_routes(app):
         ).join(TestSuite).filter(
             TestSuite.project_id == project_id,
             TestCase.created_at >= start_dt,
-            TestCase.created_at <= end_dt,
+            TestCase.created_at < end_dt,
             TestCase.is_deleted.is_not(True),
         ).group_by(func.date(TestCase.created_at)).all()
 
@@ -884,7 +837,7 @@ def register_analytics_dashboard_routes(app):
         ).filter(
             Defect.project_id == project_id,
             Defect.created_at >= start_dt,
-            Defect.created_at <= end_dt,
+            Defect.created_at < end_dt,
         ).group_by(func.date(Defect.created_at)).all()
 
         by_date: dict[str, dict[str, int]] = {}
@@ -946,8 +899,8 @@ def register_analytics_dashboard_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
-        """Get granular quality insights with real period-over-period trends."""
-        if time_range not in {"24h", "7d", "30d", "90d"}:
+        """Rolling KPI values and changes. Missing observations or comparisons return null."""
+        if time_range not in REPORT_DAYS:
             raise HTTPException(status_code=400, detail="time_range must be one of 24h, 7d, 30d, or 90d")
         if filter_type not in {"all", "failed", "slow"}:
             raise HTTPException(status_code=400, detail="filter_type must be one of all, failed, or slow")
@@ -960,29 +913,30 @@ def register_analytics_dashboard_routes(app):
         analytics = generate_dashboard_analytics(db, project_id, time_range)
         kpi = analytics["kpi_data"]
 
-        def insight(category, metric, metric_key, suffix, detail_unit):
-            data = kpi.get(metric_key) or {"current": 0, "trend": "stable", "change": 0}
-            change = data.get("change", 0)
+        def insight(category: str, metric: str, metric_key: str, suffix: str) -> dict:
+            data = kpi[metric_key]
+            change = data["change"]
+            detail_unit = " pp" if suffix == "%" else suffix
             return {
                 "category": category,
                 "category_key": {"Test Execution": "execution", "Test Stability": "stability", "Defect Analysis": "defect"}.get(category, "execution"),
                 "metric": metric,
                 "metric_key": metric_key,
-                "value": f"{data.get('current', 0)}{suffix}",
-                "trend": data.get("trend", "stable"),
+                "value": f"{data['current']}{suffix}" if data["current"] is not None else None,
+                "trend": data["trend"],
                 "change": change,
-                "details": f"{change}{detail_unit} vs the previous period",
+                "details": f"{change}{detail_unit} vs the previous period" if change is not None else None,
             }
 
         insights = [
             # kpi_data["coverage"] is execution coverage (test cases executed / total),
             # NOT requirement coverage — keep the label honest and distinct.
-            insight("Test Execution", "Execution Coverage", "coverage", "%", "%"),
-            insight("Test Execution", "Pass Rate", "passRate", "%", "%"),
-            insight("Test Execution", "Failure Rate", "failureTrends", "%", "%"),
-            insight("Test Stability", "Flakiness", "flakiness", "%", "%"),
-            insight("Test Execution", "Cycle Time", "cycleTime", "h", "h"),
-            insight("Defect Analysis", "Defect Density", "defectDensity", "", ""),
+            insight("Test Execution", "Execution Coverage", "coverage", "%"),
+            insight("Test Execution", "Pass Rate", "passRate", "%"),
+            insight("Test Execution", "Failure Rate", "failureTrends", "%"),
+            insight("Test Stability", "Flakiness", "flakiness", "%"),
+            insight("Test Execution", "Cycle Time", "cycleTime", "h"),
+            insight("Defect Analysis", "Defect Density", "defectDensity", ""),
         ]
 
         # filter_type narrows the insights to the metrics relevant to that view.
@@ -1029,7 +983,7 @@ def register_analytics_dashboard_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
-        """Get test execution status for a project."""
+        """Latest completed outcome per live case across all runs. Cases without an outcome are not started."""
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -1146,7 +1100,7 @@ def register_analytics_dashboard_routes(app):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         time_period = request.get("time_period", "7d")
-        if time_period not in {"24h", "7d", "30d", "90d"}:
+        if not isinstance(time_period, str) or time_period not in REPORT_DAYS:
             raise HTTPException(status_code=400, detail="time_period must be one of 24h, 7d, 30d, or 90d")
 
         try:
@@ -1448,9 +1402,12 @@ def register_analytics_dashboard_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
+        """Return period KPIs, live case count, timed run/result counts, active testers and mean execution seconds."""
         if not rbac.has_permission(current_user, "read", project_id, db):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         
+        if time_period not in REPORT_DAYS:
+            raise HTTPException(status_code=400, detail="time_period must be one of 24h, 7d, 30d, or 90d")
         kpis = calculate_project_kpis(db, project_id, time_period)
         return {"project_id": project_id, "time_period": time_period, "kpis": kpis}
 
@@ -2240,10 +2197,12 @@ def register_analytics_dashboard_routes(app):
         db: Session = Depends(get_db),
         current_user: schemas.User = Depends(get_current_active_user)
     ):
-        """Get project-scoped test case activity over time."""
+        """Daily UTC activity from start_date (inclusive) to end_date (exclusive).
+        Executions count completed outcomes on live cases. Modified groups cases by latest update.
+        """
         from sqlalchemy import func
         from datetime import datetime, timedelta, UTC
-        from ..models import TestCase, TestResult, TestSuite, TestRun, AuditTrail, AuditAction, EntityType
+        from ..models import TestCase, TestSuite, AuditTrail, AuditAction, EntityType
         
         if granularity != "day":
             raise HTTPException(status_code=400, detail="Only day granularity is currently supported")
@@ -2269,7 +2228,7 @@ def register_analytics_dashboard_routes(app):
         ).join(TestSuite).filter(
             TestSuite.project_id == project_id,
             TestCase.created_at >= start_dt,
-            TestCase.created_at <= end_dt,
+            TestCase.created_at < end_dt,
             TestCase.is_deleted.is_not(True),
         ).group_by(func.date(TestCase.created_at)).all()
         
@@ -2279,21 +2238,12 @@ def register_analytics_dashboard_routes(app):
         ).join(TestSuite).filter(
             TestSuite.project_id == project_id,
             TestCase.updated_at >= start_dt,
-            TestCase.updated_at <= end_dt,
+            TestCase.updated_at < end_dt,
             TestCase.updated_at.isnot(None),
             TestCase.is_deleted.is_not(True),
         ).group_by(func.date(TestCase.updated_at)).all()
         
-        test_executions = db.query(
-            func.date(TestResult.executed_at).label('date'),
-            TestResult.status,
-            func.count(TestResult.id).label('count')
-        ).join(TestRun).filter(
-            TestRun.project_id == project_id,
-            TestResult.executed_at >= start_dt,
-            TestResult.executed_at <= end_dt,
-            TestResult.executed_at.isnot(None)
-        ).group_by(func.date(TestResult.executed_at), TestResult.status).all()
+        test_executions = daily_results(db, project_id, start_dt, end_dt)
         
         # Test cases deleted are soft-deletes with no per-row timestamp, so the
         # delete date is sourced from the audit trail (action=DELETE, entity=test_case).
@@ -2305,16 +2255,15 @@ def register_analytics_dashboard_routes(app):
             AuditTrail.entity_type == EntityType.TEST_CASE,
             AuditTrail.action == AuditAction.DELETE,
             AuditTrail.created_at >= start_dt,
-            AuditTrail.created_at <= end_dt,
+            AuditTrail.created_at < end_dt,
         ).group_by(func.date(AuditTrail.created_at)).all()
 
         added_dict = {str(item.date): item.count for item in test_cases_added}
         modified_dict = {str(item.date): item.count for item in test_cases_modified}
         executed_dict: dict[str, int] = {}
         for item in test_executions:
-            if normalize_result_status(item.status) in {"passed", "failed", "blocked", "skipped"}:
-                date_key = str(item.date)
-                executed_dict[date_key] = executed_dict.get(date_key, 0) + item.count
+            date_key = str(item.date)
+            executed_dict[date_key] = executed_dict.get(date_key, 0) + item.count
         deleted_dict = {str(item.date): item.count for item in test_cases_deleted}
         
         activity_data = []

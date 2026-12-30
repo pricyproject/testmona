@@ -2,6 +2,15 @@ import {
   CheckCircle, XCircle, AlertCircle, Clock, TrendingUp, TrendingDown, Activity,
 } from 'lucide-react';
 import { parseServerDate } from '@/utils/datetime';
+import type { useTranslation } from '@/hooks/useTranslation';
+
+export function formatReportMetric(
+  key: string, value: string, t: ReturnType<typeof useTranslation>['t'], change = false,
+): string {
+  if (key === 'cycleTime') return t('hoursShort', { count: value });
+  if (key === 'defectDensity') return value;
+  return change ? t('reports_percentagePoints', { value }) : `${value}%`;
+}
 
 // The reports page is organised around three user-task sections rather than one
 // tab per backing report. Each section pulls together several analytics queries.

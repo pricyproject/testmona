@@ -34,7 +34,7 @@ def register_traceability_coverage_routes(app):
         project_id: int,
         priority: Optional[str] = Query(None, description="Filter by requirement priority (low/medium/high/critical)"),
         coverage_status: Optional[str] = Query(None, description="'covered' or 'uncovered'"),
-        test_status: Optional[str] = Query(None, description="Show requirements that have a TC with this status"),
+        test_status: Optional[str] = Query(None, description="Latest completed outcome of a linked case; not_started means no completed outcome"),
         search: Optional[str] = Query(None, description="Substring match on requirement title or key, or linked test case title"),
         skip: int = Query(0, ge=0),
         limit: int = Query(50, ge=1, le=200),
@@ -138,7 +138,6 @@ def register_traceability_coverage_routes(app):
                 "failed": {"fail", "failed"},
                 "blocked": {"block", "blocked"},
                 "skipped": {"skip", "skipped"},
-                "not_started": {"not_started"},
             }
             latest_result_rank = rank_project_test_results(project_id).join(
                 TestCase,
@@ -150,19 +149,11 @@ def register_traceability_coverage_routes(app):
                 TestSuite.project_id == project_id,
                 TestCase.is_deleted.is_not(True),
             ).subquery()
-            matching_status_test_cases = select(latest_result_rank.c.test_case_id).where(
-                latest_result_rank.c.result_rank == 1,
-                latest_result_rank.c.status.in_(status_aliases.get(ts, {ts})),
-            )
-            test_case_status_condition = TestCase.id.in_(matching_status_test_cases)
+            latest = select(latest_result_rank.c.test_case_id).where(latest_result_rank.c.result_rank == 1)
             if ts == "not_started":
-                test_case_status_condition = or_(
-                    test_case_status_condition,
-                    ~select(literal(1)).select_from(TestResult).join(TestRun, TestRun.id == TestResult.test_run_id).where(
-                        TestResult.test_case_id == TestCase.id,
-                        TestRun.project_id == project_id,
-                    ).correlate(TestCase).exists(),
-                )
+                test_case_status_condition = ~TestCase.id.in_(latest)
+            else:
+                test_case_status_condition = TestCase.id.in_(latest.where(latest_result_rank.c.status.in_(status_aliases[ts])))
             requirements_query = requirements_query.filter(linked_requirement_exists(test_case_status_condition))
         if search:
             q = search.strip().lower()

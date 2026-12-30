@@ -1,13 +1,68 @@
 """Shared analytics, coverage, and traceability helpers."""
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Iterable
 
 from sqlalchemy import Select, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session
 
 from .. import models
+from .execution_timing import COMPLETED_RESULT_STATUSES
+
+
+REPORT_DAYS = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
+
+
+def upcoming_queries(db: Session, project_id: int) -> tuple[Query, Query, models.Milestone | None]:
+    run, case, suite, milestone = models.TestRun, models.TestCase, models.TestSuite, models.Milestone
+    # New runs start as pending; scheduled is a legacy status.
+    runs = db.query(run).filter(run.project_id == project_id, run.status.in_(("pending", "scheduled")))
+    reviews = db.query(case).join(suite).filter(
+        suite.project_id == project_id, case.status.in_(("pending_review", "draft")), case.is_deleted.is_not(True),
+    )
+    upcoming = db.query(milestone).filter(
+        milestone.project_id == project_id,
+        milestone.target_date >= datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0),
+        milestone.status.notin_((models.MilestoneStatus.COMPLETED, models.MilestoneStatus.CANCELLED)),
+    ).order_by(milestone.target_date, milestone.id).first()
+    return runs, reviews, upcoming
+
+
+def completed_result() -> Any:
+    # Planned run rows can have an executed_at server default even before a test starts.
+    return func.lower(func.trim(models.TestResult.status)).in_(COMPLETED_RESULT_STATUSES)
+
+
+def period_results(db: Session, project_id: int, start: datetime, end: datetime) -> Query:
+    """Completed outcomes for live project cases in a half-open time window."""
+    result, run = models.TestResult, models.TestRun
+    case, suite = models.TestCase, models.TestSuite
+    return db.query(result).join(run, run.id == result.test_run_id).join(
+        case, case.id == result.test_case_id
+    ).join(suite, suite.id == case.test_suite_id).filter(
+        run.project_id == project_id, suite.project_id == project_id,
+        case.is_deleted.is_not(True), completed_result(),
+        result.executed_at >= start, result.executed_at < end,
+    )
+
+
+def daily_results(db: Session, project_id: int, start: datetime, end: datetime) -> list[Any]:
+    result = models.TestResult
+    day = func.date(result.executed_at)
+    return period_results(db, project_id, start, end).with_entities(
+        day.label("date"), result.status, func.count(result.id).label("count"),
+    ).group_by(day, result.status).all()
+
+
+def run_cycle_hours(db: Session, project_id: int, start: datetime, end: datetime) -> list[float]:
+    run = models.TestRun
+    timings = db.query(run.started_at, run.completed_at).filter(
+        run.project_id == project_id, run.status.in_(("completed", "passed", "failed")),
+        run.completed_at >= start, run.completed_at < end,
+        run.completed_at >= run.started_at,
+    )
+    return [(finish - begin).total_seconds() / 3600 for begin, finish in timings]
 
 
 def normalize_result_status(status: str | None) -> str:
@@ -37,9 +92,11 @@ def rank_project_test_results(project_id: int) -> Select:
         func.lower(func.trim(result.status)).label("status"),
         func.row_number().over(
             partition_by=result.test_case_id,
-            order_by=(result.executed_at.desc(), result.created_at.desc(), result.id.desc()),
+            order_by=(result.executed_at.is_(None), result.executed_at.desc(), result.created_at.desc(), result.id.desc()),
         ).label("result_rank"),
-    ).select_from(result).join(run, run.id == result.test_run_id).where(run.project_id == project_id)
+    ).select_from(result).join(run, run.id == result.test_run_id).where(
+        run.project_id == project_id, completed_result(),
+    )
 
 
 def enum_value(value: Any) -> Any:
@@ -91,22 +148,6 @@ def _unique_ids(ids: Iterable[int | None]) -> list[int]:
     return list(dict.fromkeys(value for value in ids if value is not None))
 
 
-def _datetime_sort_value(value: Any) -> float:
-    if value is None:
-        return 0.0
-    if hasattr(value, "timestamp"):
-        return float(value.timestamp())
-    return 0.0
-
-
-def _result_sort_key(result: Any) -> tuple[float, float, int]:
-    return (
-        _datetime_sort_value(getattr(result, "executed_at", None)),
-        _datetime_sort_value(getattr(result, "created_at", None)),
-        int(getattr(result, "id", 0) or 0),
-    )
-
-
 def get_linked_requirement_test_case_ids(db: Session, requirement_ids: list[int], project_test_case_ids: list[int]) -> dict[int, set[int]]:
     requirement_ids = _unique_ids(requirement_ids)
     project_test_case_ids = _unique_ids(project_test_case_ids)
@@ -136,7 +177,7 @@ def get_linked_requirement_test_case_ids(db: Session, requirement_ids: list[int]
 
 
 def build_coverage_report(db: Session, project_id: int, generated: bool = False) -> dict[str, Any]:
-    from ..models import TestCase, TestSuite, TestResult, TestRun, Requirement
+    from ..models import TestCase, TestSuite, TestResult, Requirement
 
     test_suite_ids = _unique_ids(row.id for row in db.query(TestSuite.id).filter(TestSuite.project_id == project_id).all())
     test_cases_query = db.query(TestCase).filter(TestCase.test_suite_id.in_(test_suite_ids), TestCase.is_deleted.is_not(True))
@@ -144,27 +185,12 @@ def build_coverage_report(db: Session, project_id: int, generated: bool = False)
     test_case_ids = _unique_ids(test_case.id for test_case in test_cases)
     total_test_cases = len(test_cases)
 
-    test_run_ids = _unique_ids(row.id for row in db.query(TestRun.id).filter(TestRun.project_id == project_id).all())
-    # Only live (non-deleted) cases: ghost results must not inflate coverage.
-    test_results = (
-        db.query(TestResult)
-        .filter(TestResult.test_run_id.in_(test_run_ids), TestResult.test_case_id.in_(test_case_ids))
-        .all()
-        if test_run_ids and test_case_ids
-        else []
-    )
-    latest_by_test_case: dict[int, Any] = {}
-    for result in test_results:
-        test_case_id = getattr(result, "test_case_id", None)
-        if test_case_id is None:
-            continue
-        current = latest_by_test_case.get(test_case_id)
-        if current is None or _result_sort_key(result) > _result_sort_key(current):
-            latest_by_test_case[test_case_id] = result
-
-    normalized_statuses = [normalize_result_status(result.status) for result in latest_by_test_case.values()]
-    executed_statuses = {"passed", "failed", "blocked", "skipped"}
-    executed_test_cases = len([status for status in normalized_statuses if status in executed_statuses])
+    ranked = rank_project_test_results(project_id).where(TestResult.test_case_id.in_(test_case_ids)).subquery()
+    latest = db.query(TestResult.status, TestResult.blocker_reason).join(
+        ranked, ranked.c.id == TestResult.id,
+    ).filter(ranked.c.result_rank == 1).all() if test_case_ids else []
+    normalized_statuses = [normalize_result_status(result.status) for result in latest]
+    executed_test_cases = len(latest)
     passed_test_cases = normalized_statuses.count("passed")
     failed_test_cases = normalized_statuses.count("failed")
     blocked_test_cases = normalized_statuses.count("blocked")
@@ -172,7 +198,7 @@ def build_coverage_report(db: Session, project_id: int, generated: bool = False)
     not_started_cases = max(total_test_cases - executed_test_cases, 0)
 
     blocker_reason_counts: dict[str, int] = {}
-    for result in latest_by_test_case.values():
+    for result in latest:
         if normalize_result_status(result.status) != "blocked":
             continue
         reason = (getattr(result, "blocker_reason", None) or "unspecified").strip().lower() or "unspecified"
@@ -214,10 +240,11 @@ def build_coverage_report(db: Session, project_id: int, generated: bool = False)
             "total": total_priority,
         }
 
+    now = datetime.now(UTC)
     return {
-        "id": f"COV-{datetime.now().strftime('%Y%m%d%H%M%S%f')}" if generated else "COV-DYNAMIC",
-        "title": f"Coverage Report - {datetime.now().strftime('%Y-%m-%d')}" if generated else "Current Coverage Report",
-        "generated_at": datetime.now().isoformat(),
+        "id": f"COV-{now.strftime('%Y%m%d%H%M%S%f')}" if generated else "COV-DYNAMIC",
+        "title": f"Coverage Report - {now.strftime('%Y-%m-%d')}" if generated else "Current Coverage Report",
+        "generated_at": now.isoformat(),
         "coverage_percentage": round(coverage_percentage, 2),
         "total_requirements": total_requirements,
         "covered_requirements": covered_requirements,

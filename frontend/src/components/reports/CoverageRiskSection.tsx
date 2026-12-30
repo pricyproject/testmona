@@ -7,13 +7,15 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Activity, AlertCircle, BarChart3, Download, Loader2, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
 import { ReportsData } from '@/hooks/useReportsData';
+import { formatReportMetric } from './reportsUtils';
+import { useLocation } from 'react-router-dom';
 import { formatNumber } from '@/utils/datetime';
 import { TraceabilityMatrixPanel } from '@/components/reports/TraceabilityMatrixPanel';
 import { CollapsibleSection } from '@/components/reports/CollapsibleSection';
 
 export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
   const { t, language } = useTranslation();
-  const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 1 });
+  const fmtNum = (v: unknown) => formatNumber(Number(v ?? 0), language, { maximumFractionDigits: 2 });
   const { formatDateTime } = useDateFormat();
   const {
     coverageReports, testExecutionStatus, handleGenerateCoverageReport, handleExportReport, errorByTab,
@@ -25,9 +27,16 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
 
   const matrixRef = useRef<HTMLDivElement>(null);
   const latestCoverage = coverageReports[coverageReports.length - 1];
-  const [coverageOpen, setCoverageOpen] = useState(true);
+  const { hash } = useLocation();
+  const [coverageOpen, setCoverageOpen] = useState(hash !== '#insights');
   const [matrixOpen, setMatrixOpen] = useState(false);
-  const [granularOpen, setGranularOpen] = useState(false);
+  const [granularOpen, setGranularOpen] = useState(hash === '#insights');
+  useEffect(() => {
+    if (hash !== '#insights') return;
+    setGranularOpen(true);
+    setCoverageOpen(false);
+    setMatrixOpen(false);
+  }, [hash]);
 
   const coveragePct = Math.max(0, Math.min(100, Number(latestCoverage?.coverage_percentage) || 0));
   // Animate the coverage ring from 0 whenever the coverage value arrives/changes.
@@ -66,7 +75,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
         <div key={status} className="space-y-1">
           <div className="flex justify-between gap-2 text-sm">
             <span>{label}</span>
-            <span className="font-bold">{Math.round(percentage)}% ({t('reports_testsCount', { count: fmtNum(count) })})</span>
+            <span className="font-bold">{fmtNum(percentage)}% ({t('reports_testsCount', { count: fmtNum(count) })})</span>
           </div>
           <div className="h-2 w-full rounded-full bg-gray-100 dark:bg-gray-800">
             <div className={`h-2 rounded-full ${color}`} style={{ width: `${Math.min(100, Math.max(0, percentage))}%` }} />
@@ -130,7 +139,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                       />
                     </svg>
                     <div className="absolute inset-0 flex flex-col items-center justify-center">
-                      <span className="text-4xl font-bold">{Math.round(coveragePct)}%</span>
+                      <span className="text-4xl font-bold">{latestCoverage.total_requirements ? `${fmtNum(coveragePct)}%` : '—'}</span>
                       <span className="text-xs text-gray-500">{t('reports_totalCoverage')}</span>
                     </div>
                   </div>
@@ -153,7 +162,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                 <CardTitle className="text-lg">{t('reports_testExecutionStatus')}</CardTitle>
               </CardHeader>
               <CardContent>
-                {testExecutionStatus?.summary ? (
+                {testExecutionStatus?.summary?.total_test_cases > 0 ? (
                   <div className="space-y-4 py-4">
                     <div className="grid grid-cols-2 gap-4 mb-4">
                       <div className="text-center p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
@@ -168,7 +177,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
 
                     <div className="text-center p-3 bg-green-50 dark:bg-green-900/20 rounded-lg mb-4">
                       <p className="text-lg font-bold text-green-600">
-                        {testExecutionStatus?.execution_rate !== undefined ? Math.round(testExecutionStatus.execution_rate) + '%' : '—'}
+                        {fmtNum(testExecutionStatus.execution_rate)}%
                       </p>
                       <p className="text-xs text-gray-600">
                         {t('reports_testsExecutedOf', {
@@ -339,8 +348,9 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                 </CardHeader>
                 <CardContent>
                   <div className="flex items-center gap-2">
-                    <span className="text-2xl font-bold">{insight.value}</span>
-                    {(() => {
+                    <bdi className="text-2xl font-bold">{insight.value == null ? t('notAvailable')
+                      : formatReportMetric(insight.metric_key, fmtNum(parseFloat(insight.value)), t)}</bdi>
+                    {insight.trend && (() => {
                       const known = ['up', 'down', 'stable'].includes(insight.trend);
                       const trendLabel = known ? t(`reports_trend_${insight.trend}` as any) : String(insight.trend || '');
                       const TrendIcon = insight.trend === 'up' ? TrendingUp : insight.trend === 'down' ? TrendingDown : Activity;
@@ -357,7 +367,7 @@ export function CoverageRiskSection({ ctx }: { ctx: ReportsData }) {
                     })()}
                   </div>
                   {typeof insight.change === 'number'
-                    ? <p className="text-xs text-gray-500 mt-2">{t('reports_granularVsPrevious', { change: `${fmtNum(insight.change)}${insight.metric_key === 'cycleTime' ? 'h' : insight.metric_key === 'defectDensity' ? '' : '%'}` })}</p>
+                    ? <p className="text-xs text-gray-500 mt-2">{t('reports_granularVsPrevious', { change: formatReportMetric(insight.metric_key, fmtNum(insight.change), t, true) })}</p>
                     : insight.details && <p className="text-xs text-gray-500 mt-2">{insight.details}</p>}
                 </CardContent>
               </Card>
