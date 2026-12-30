@@ -795,10 +795,11 @@ export function TestCaseEdit() {
   const getEffectiveCustomFieldValue = (field: CustomFieldDefinition): string =>
     customFieldValues[field.id] ?? field.default_value ?? '';
 
-  const handleCustomFieldMultiSelectToggle = (fieldId: number, option: string, checked: boolean) => {
+  const handleCustomFieldMultiSelectToggle = (field: CustomFieldDefinition, option: string, checked: boolean) => {
+    const fieldId = field.id;
     setTouchedCustomFields((prev) => ({ ...prev, [fieldId]: true }));
     setCustomFieldValues((prev) => {
-      const current = parseMultiSelectValues(prev[fieldId]);
+      const current = parseMultiSelectValues(prev[fieldId] ?? field.default_value ?? '');
       const next = checked
         ? [...current, option]
         : current.filter((value) => value !== option);
@@ -839,10 +840,7 @@ export function TestCaseEdit() {
       // Only sync fields the user actually changed: re-saving untouched
       // legacy values would fail the whole save if rules tightened since.
       const initialRaw = initialCustomFieldValues[field.id] ?? field.default_value ?? '';
-      const initialValue = field.field_type === 'multiselect'
-        ? formatMultiSelectValues(parseMultiSelectValues(initialRaw).filter((option) => new Set(parseCustomFieldOptions(field.options)).has(option)))
-        : initialRaw;
-      if (value === initialValue) return;
+      if (rawValue === initialRaw) return;
       const existingValueId = existingCustomFieldValueIds[field.id];
 
       if (existingValueId && value.trim() === '') {
@@ -1490,7 +1488,7 @@ export function TestCaseEdit() {
                                   <Checkbox
                                     checked={true}
                                     disabled={!canWrite}
-                                    onCheckedChange={(checked) => handleCustomFieldMultiSelectToggle(field.id, option, checked === true)}
+                                    onCheckedChange={(checked) => handleCustomFieldMultiSelectToggle(field, option, checked === true)}
                                   />
                                   <span>{option}</span>
                                 </label>
@@ -1502,7 +1500,7 @@ export function TestCaseEdit() {
                                     <Checkbox
                                       checked={isChecked}
                                       disabled={!canWrite}
-                                      onCheckedChange={(checked) => handleCustomFieldMultiSelectToggle(field.id, option, checked === true)}
+                                      onCheckedChange={(checked) => handleCustomFieldMultiSelectToggle(field, option, checked === true)}
                                     />
                                     <span>{option}</span>
                                   </label>
