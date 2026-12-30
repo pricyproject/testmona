@@ -272,7 +272,7 @@ export function TestCases() {
   // Enum options - fetched from API
   const [priorityOptions, setPriorityOptions] = useState<Array<{value: string, label: string}>>([]);
   const [testTypeOptions, setTestTypeOptions] = useState<Array<{value: string, label: string}>>([]);
-  const [isEnumsLoading, setIsEnumsLoading] = useState(false);
+  const [isEnumsLoading, setIsEnumsLoading] = useState(true);
   const [isCreatingTestType, setIsCreatingTestType] = useState(false);
   const [isCreatingPriority, setIsCreatingPriority] = useState(false);
   const [newTestTypeName, setNewTestTypeName] = useState('');
@@ -508,15 +508,15 @@ export function TestCases() {
         setTestTypeOptions(testTypeOptions);
 
         const defaultPriority = prioritiesData.find((p: any) => p.is_default && p.is_active);
-        if (defaultPriority) {
-          setTestCaseForm(prev => ({ ...prev, priority: defaultPriority.name.toLowerCase() }));
-        } else if (priorityOptions.length > 0) {
-          setTestCaseForm(prev => ({ ...prev, priority: priorityOptions[0].value }));
-        }
+        const priority = defaultPriority?.name.toLowerCase() ?? priorityOptions[0]?.value ?? '';
+        initialCreatePriority.current = priority;
+        setTestCaseForm(prev => ({ ...prev, priority }));
       } catch (error) {
         console.error('Failed to load enum definitions:', error);
         setPriorityOptions([]);
         setTestTypeOptions([]);
+        initialCreatePriority.current = '';
+        setTestCaseForm(prev => ({ ...prev, priority: '' }));
         toast({
           title: t('error'),
           description: t('failedToLoadEnums'),
@@ -1541,7 +1541,7 @@ export function TestCases() {
     const defaultPriority = dbPriorities.find((p: any) => p.is_default);
     const defaultPriorityValue = defaultPriority
       ? defaultPriority.name.toLowerCase()
-      : (priorityOptions.length > 0 ? priorityOptions[0].value : 'medium');
+      : (priorityOptions[0]?.value ?? '');
 
     setTestCaseForm({
       title: '',
