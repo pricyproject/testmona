@@ -44,6 +44,7 @@ import { useDateFormat } from '@/hooks/useDateFormat';
 import { useToast } from '@/hooks/use-toast';
 import { api, datasetsAPI, getApiErrorMessage, sectionsAPI, testCasesAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useTestCaseCustomFields } from '@/hooks/queries/testCaseCustomFields';
+import { parseCustomFieldDate, parseMultiSelectValues } from '@/lib/customFieldValidation';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { entityKey, entitySeq, testCaseAutomationToken } from '@/lib/utils';
@@ -83,7 +84,9 @@ const formatStatusLabel = (status: string | null | undefined, unknownLabel = 'â€
 export function TestCaseDetail() {
   const queryClient = useQueryClient();
   const { t, isRTL } = useTranslation();
-  const { formatDateTime: fmtDateTime } = useDateFormat();
+  const { formatDateTime: fmtDateTime, formatDate } = useDateFormat();
+  const formatFieldDate = (value: string) =>
+    formatDate(Date.parse(value.trim().slice(0, 10)), { dateStyle: 'medium', timeZone: 'UTC' });
   const formatDateTime = (value?: string | null) =>
     value
       ? fmtDateTime(value, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) || 'N/A'
@@ -993,29 +996,13 @@ export function TestCaseDetail() {
                 <CardContent>
                   {customFieldsLoading ? (
                     <p className="text-sm text-slate-500">{t('loadingCustomFields')}</p>
-                  ) : customFieldsError ? (
-                    <div className="space-y-3">
+                  ) : customFieldsError && (
+                    <div className="mb-3 space-y-3">
                       <p className="text-sm text-destructive" role="alert">{t('failedToLoadCustomFields')}</p>
                       <Button variant="outline" disabled={customFieldsQuery.isFetching} onClick={() => void customFieldsQuery.refetch()}>{t('retry')}</Button>
-                      {customFieldRows.length > 0 && (
-                        <div className="space-y-3">
-                          {customFieldRows.map((row) => (
-                            <CustomFieldValueRow
-                              key={`${row.fieldDefinitionId}-${row.valueId || 'definition'}`}
-                              row={row}
-                              notSetLabel={t('notSet')}
-                              trueLabel={t('true')}
-                              falseLabel={t('false')}
-                              requiredLabel={t('requiredBadge')}
-                              invalidLabel={t('customFieldInvalidValue')}
-                              formatDateValue={formatDateTime}
-                              fallbackNameLabel={t('customFieldFallbackName', { id: row.fieldDefinitionId })}
-                            />
-                          ))}
-                        </div>
-                      )}
                     </div>
-                  ) : (
+                  )}
+                  {!customFieldsLoading && (
                     <div className="space-y-3">
                       {customFieldRows.map((row) => (
                         <CustomFieldValueRow
@@ -1026,7 +1013,7 @@ export function TestCaseDetail() {
                           falseLabel={t('false')}
                           requiredLabel={t('requiredBadge')}
                           invalidLabel={t('customFieldInvalidValue')}
-                          formatDateValue={formatDateTime}
+                          formatDateValue={formatFieldDate}
                           fallbackNameLabel={t('customFieldFallbackName', { id: row.fieldDefinitionId })}
                         />
                       ))}
@@ -1277,7 +1264,8 @@ function CustomFieldValueDisplay({
   }
 
   if (field?.field_type === 'multiselect') {
-    const selectedValues = Array.from(new Set(value.split(',').map((item) => item.trim()).filter(Boolean)));
+    const selectedValues = parseMultiSelectValues(value);
+    if (!selectedValues.length) return <p className="text-sm text-slate-500">{notSetLabel}</p>;
     const knownOptions = parseCustomFieldOptions(field.options);
     return (
       <div className="flex flex-wrap gap-2">
@@ -1292,7 +1280,7 @@ function CustomFieldValueDisplay({
 
   if (field?.field_type === 'select') {
     const knownOptions = parseCustomFieldOptions(field.options);
-    const isKnown = knownOptions.length === 0 || knownOptions.includes(value);
+    const isKnown = knownOptions.length === 0 || knownOptions.includes(value.trim());
     return (
       <span className="inline-flex items-center gap-2">
         <Badge variant="secondary" className={isKnown ? undefined : 'border-destructive text-destructive'}>{value}</Badge>
@@ -1302,10 +1290,10 @@ function CustomFieldValueDisplay({
   }
 
   if (field?.field_type === 'date' && formatDateValue) {
-    const parsed = new Date(value);
-    if (!Number.isNaN(parsed.getTime())) {
+    if (Number.isFinite(parseCustomFieldDate(value))) {
       return <p className="text-sm leading-6 text-slate-700 dark:text-slate-300">{formatDateValue(value)}</p>;
     }
+    return <p className="wrap-break-word text-sm text-destructive">{value} ({invalidLabel})</p>;
   }
 
   return <p className="whitespace-pre-wrap wrap-break-word text-sm leading-6 text-slate-700 dark:text-slate-300">{value}</p>;
