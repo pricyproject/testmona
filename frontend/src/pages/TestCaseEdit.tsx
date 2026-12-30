@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { getStepError } from '@/utils/testCaseSteps';
-import { CASE_TEXT_LIMIT, caseTextError } from '@/utils/testCaseValidation';
+import { CASE_TAG_COUNT_LIMIT, CASE_TEXT_LIMIT, caseTagError, caseTextError } from '@/utils/testCaseValidation';
 import { decodeStoredText } from '@/utils/testSuites';
 import { invalidateSuiteProjectData, useTestSuites } from '@/hooks/queries/testSuites';
 import { useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
@@ -693,6 +693,11 @@ export function TestCaseEdit() {
       const originTag = aiAssistantAction === 'add_negative_cases' ? 'negative' : aiAssistantAction === 'split_broad_case' ? 'split' : '';
       const draftTags: string[] = Array.isArray(draft.tags) ? draft.tags : String(draft.tags ?? '').split(',');
       const tags = [...new Set([...draftTags, originTag].map(value => value.trim()).filter(Boolean))];
+      const tagsError = caseTagError(tags);
+      if (tagsError) {
+        toast({ variant: 'destructive', title: t('validationError'), description: t(tagsError, { max: CASE_TAG_COUNT_LIMIT }) });
+        return null;
+      }
       const created = await testCasesAPI.create({
         title,
         description: draft.description || '',
@@ -942,11 +947,12 @@ export function TestCaseEdit() {
       return;
     }
 
-    if (formData.tags.join(', ').length > 500) {
+    const tagsError = caseTagError(formData.tags);
+    if (tagsError) {
       toast({
         variant: 'destructive',
         title: t('validationError'),
-        description: t('tagLengthExceeded', { max: 500 }),
+        description: t(tagsError, { max: CASE_TAG_COUNT_LIMIT }),
       });
       return;
     }

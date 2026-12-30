@@ -106,7 +106,7 @@ import { CustomFieldDefinition, SharedStep, TestCase } from '@/types';
 import { useRequirementOptions } from '@/hooks/queries/requirements';
 import { Section } from '@/types/testCases';
 import { getStepError } from '@/utils/testCaseSteps';
-import { CASE_TEXT_LIMIT, caseTextError, exceedsCaseTextLimit } from '@/utils/testCaseValidation';
+import { CASE_TAG_COUNT_LIMIT, CASE_TEXT_LIMIT, caseTagError, caseTextError, exceedsCaseTextLimit } from '@/utils/testCaseValidation';
 import { invalidateSuiteProjectData } from '@/hooks/queries/testSuites';
 import { SortableTestCaseRow } from '@/components/TestCases/SortableTestCaseRow';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
@@ -1188,11 +1188,10 @@ export function TestCases() {
           return t('priorityRequired');
         }
         return '';
-      case 'tags':
-        if (Array.isArray(value) && value.length > 30) {
-          return t('tagCountExceeded', { max: 30 });
-        }
-        return '';
+      case 'tags': {
+        const error = caseTagError(value);
+        return error ? t(error, { max: CASE_TAG_COUNT_LIMIT }) : '';
+      }
       default:
         return '';
     }
