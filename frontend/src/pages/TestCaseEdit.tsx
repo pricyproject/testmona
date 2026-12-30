@@ -303,6 +303,7 @@ export function TestCaseEdit() {
         };
         setFormData(loadedFormData);
         setCustomFieldValues(existingCustomValues.fieldValues);
+        setTouchedCustomFields({});
         setInitialCustomFieldValues(existingCustomValues.fieldValues);
         setExistingCustomFieldValueIds(existingCustomValues.valueIds);
 
@@ -877,15 +878,15 @@ export function TestCaseEdit() {
       }
     });
 
-    if (failedFields.length === 0) {
-      setInitialCustomFieldValues((prev) => {
-        const next = { ...prev };
-        customFields.forEach((field) => {
-          next[field.id] = getEffectiveCustomFieldValue(field);
-        });
-        return next;
+    setInitialCustomFieldValues((prev) => {
+      const next = { ...prev };
+      results.forEach((outcome, index) => {
+        if (outcome.status !== 'fulfilled') return;
+        const field = customFields[index];
+        next[field.id] = getEffectiveCustomFieldValue(field);
       });
-    }
+      return next;
+    });
 
     return { failedFields };
   };
@@ -978,6 +979,9 @@ export function TestCaseEdit() {
 
       await testCasesAPI.update(numericId, payload);
       caseUpdated = true;
+      // Until all writes succeed, even reverting to the original form may
+      // require another save to undo changes already persisted on the server.
+      pristineSnapshot.current = '';
 
       // The step endpoint replaces every row, including its database identity.
       if (stepsChanged) {
