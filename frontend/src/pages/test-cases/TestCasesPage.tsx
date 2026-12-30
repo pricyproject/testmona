@@ -2494,7 +2494,7 @@ export function TestCases() {
               </DialogHeader>
 
               {/* Scrollable body */}
-              <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+              <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5" inert={isCreating} aria-busy={isCreating}>
                 {/* Basic Information */}
                 <section className="overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-md">
                   <header className="flex items-center gap-2.5 border-b bg-muted/40 px-4 py-3">
@@ -3020,7 +3020,7 @@ export function TestCases() {
                   <Info className="h-3.5 w-3.5" />
                   {t('toSubmit')}
                 </div>
-                <Button variant="outline" onClick={handleCloseModal}>
+                <Button variant="outline" onClick={handleCloseModal} disabled={isCreating}>
                   {t('cancel')}
                 </Button>
                  <Button onClick={handleCreateTestCase} disabled={isCreating || customFieldsUnavailable || isEnumsLoading} className="gap-2 transition-all duration-200">

@@ -200,6 +200,7 @@ export function TestCaseEdit() {
   // Leaving with unsaved edits asks first; saving clears the snapshot so the
   // post-save navigation isn't challenged.
   const requestNavigateBack = () => {
+    if (saving) return;
     if (isDirty) {
       setShowDiscardDialog(true);
       return;
@@ -1079,7 +1080,7 @@ export function TestCaseEdit() {
   return (
     <div className="container mx-auto p-6" dir={isRTL ? 'rtl' : 'ltr'}>
       <div className="flex items-center gap-4 mb-6">
-        <Button variant="ghost" size="sm" onClick={requestNavigateBack}>
+        <Button variant="ghost" size="sm" onClick={requestNavigateBack} disabled={saving}>
           <ArrowLeft className={`h-4 w-4 ${isRTL ? 'mr-0 ml-2' : 'mr-2'}`} />
           {t('back')}
         </Button>
@@ -1096,7 +1097,7 @@ export function TestCaseEdit() {
             </p>
           )}
         </CardHeader>
-        <CardContent className="space-y-6" inert={!canWrite}>
+        <CardContent className="space-y-6" inert={!canWrite || saving} aria-busy={saving}>
           <div className="rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50/80 to-purple-50/40 p-4 dark:border-indigo-900/60 dark:from-indigo-950/30 dark:to-purple-950/20">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
