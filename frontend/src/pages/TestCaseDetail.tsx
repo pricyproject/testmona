@@ -1264,7 +1264,7 @@ function CustomFieldValueDisplay({
   }
 
   if (field?.field_type === 'multiselect') {
-    const selectedValues = parseMultiSelectValues(value);
+    const selectedValues = parseMultiSelectValues(value, field);
     if (!selectedValues.length) return <p className="text-sm text-slate-500">{notSetLabel}</p>;
     const knownOptions = parseCustomFieldOptions(field.options);
     return (

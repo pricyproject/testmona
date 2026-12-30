@@ -4,6 +4,7 @@ from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
+import json
 import re
 from .. import schemas
 from ..services.execution_timing import apply_test_result_execution_timing
@@ -521,6 +522,26 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+def _selection_options(field: CustomFieldDefinition) -> list[str]:
+    options = field.options
+    if isinstance(options, dict):
+        options = options.get("values") or options.get("options") or []
+    return [str(item).strip() for item in options] if isinstance(options, list) else []
+
+
+def _multiselect_tokens(text: str, field: CustomFieldDefinition) -> list[str]:
+    text = text.strip()
+    tokens = text.split(",")
+    if text.startswith("[") and text not in _selection_options(field):
+        try:
+            legacy = json.loads(text)
+        except (ValueError, RecursionError):
+            legacy = None
+        if isinstance(legacy, list) and all(isinstance(item, str) for item in legacy):
+            tokens = legacy
+    return list(dict.fromkeys(item.strip() for item in tokens if item.strip()))
+
+
 def validate_custom_field_value(value: Optional[str], field_definition: CustomFieldDefinition) -> Optional[str]:
     """
     Validate a custom field value against its definition's validation rules.
@@ -545,7 +566,7 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
 
     field_type = field_definition.field_type
     if field_type == CustomFieldType.MULTISELECT:
-        selected_values = list(dict.fromkeys(v.strip() for v in value_str.split(',') if v.strip()))
+        selected_values = _multiselect_tokens(value_str, field_definition)
         if not selected_values:
             return f"Field '{field_definition.name}' must contain a selection"
     else:
@@ -576,10 +597,7 @@ def validate_custom_field_value(value: Optional[str], field_definition: CustomFi
     if field_type in (CustomFieldType.SELECT, CustomFieldType.MULTISELECT) and field_definition.options:
         # Legacy rows may still hold {"values": [...]} / {"options": [...]} dicts;
         # membership must test the option list, not the dict keys.
-        raw_options = field_definition.options
-        if isinstance(raw_options, dict):
-            raw_options = raw_options.get('values') or raw_options.get('options') or []
-        valid_options = [str(o).strip() for o in raw_options] if isinstance(raw_options, list) else []
+        valid_options = _selection_options(field_definition)
         invalid_values = [v for v in selected_values if v not in valid_options]
         if invalid_values:
             return (
@@ -686,7 +704,7 @@ def _canonicalize_custom_field_value(raw_value, field_definition: CustomFieldDef
     if field_definition.field_type == CustomFieldType.BOOLEAN:
         return text.strip().lower() or None
     if field_definition.field_type == CustomFieldType.MULTISELECT:
-        tokens = list(dict.fromkeys(t.strip() for t in text.split(',') if t.strip()))
+        tokens = _multiselect_tokens(text, field_definition)
         return ', '.join(tokens) or None
     if field_definition.field_type == CustomFieldType.SELECT:
         return text.strip() or None

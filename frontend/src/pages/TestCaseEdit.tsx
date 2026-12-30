@@ -795,7 +795,7 @@ export function TestCaseEdit() {
     const fieldId = field.id;
     setTouchedCustomFields((prev) => ({ ...prev, [fieldId]: true }));
     setCustomFieldValues((prev) => {
-      const current = parseMultiSelectValues(prev[fieldId] ?? missingFieldValue(field));
+      const current = parseMultiSelectValues(prev[fieldId] ?? missingFieldValue(field), field);
       const next = checked
         ? [...current, option]
         : current.filter((value) => value !== option);
@@ -1353,7 +1353,7 @@ export function TestCaseEdit() {
                   const fieldError = customFieldValidationErrors[field.id];
                   const fieldOptions = parseCustomFieldOptions(field.options);
                   const effectiveValue = getEffectiveCustomFieldValue(field);
-                  const selectedValues = parseMultiSelectValues(effectiveValue);
+                  const selectedValues = field.field_type === 'multiselect' ? parseMultiSelectValues(effectiveValue, field) : [];
 
                   return (
                     <div key={field.id} className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-800 dark:bg-slate-950/60">

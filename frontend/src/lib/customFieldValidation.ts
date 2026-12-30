@@ -10,7 +10,7 @@ export function normalizeCustomFieldValue(field: CustomFieldDefinition, raw?: st
   switch (field.field_type) {
     case 'boolean': return value.trim().toLowerCase();
     case 'select': return value.trim();
-    case 'multiselect': return formatMultiSelectValues(parseMultiSelectValues(value));
+    case 'multiselect': return formatMultiSelectValues(parseMultiSelectValues(value, field));
     default: return value;
   }
 }
@@ -30,10 +30,11 @@ export function caseFieldPayload(
   return changes;
 }
 
-export const parseMultiSelectValues = (value: string | undefined | null): string[] => {
+export const parseMultiSelectValues = (value: string | undefined | null, field?: CustomFieldDefinition): string[] => {
   if (!value) return [];
   const trimmed = value.trim();
   if (trimmed.startsWith('[')) {
+    if (field && parseCustomFieldOptions(field.options).includes(trimmed)) return [trimmed];
     try {
       const parsed = JSON.parse(trimmed);
       if (Array.isArray(parsed)) {
@@ -84,7 +85,7 @@ export function getCustomFieldValidationError(
   const options = parseCustomFieldOptions(field.options);
 
   if (field.field_type === 'multiselect' || field.field_type === 'select') {
-    const selected = field.field_type === 'multiselect' ? parseMultiSelectValues(value) : [trimmed];
+    const selected = field.field_type === 'multiselect' ? parseMultiSelectValues(value, field) : [trimmed];
     if (options.length > 0) {
       const invalid = selected.filter((option) => !options.includes(option));
       if (invalid.length > 0) {

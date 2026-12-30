@@ -977,7 +977,7 @@ export function TestCases() {
     const rawValue = getTestCaseCustomFieldValue(testCase, selectedCustomFieldFilter.id);
     const normalizedValue = normalizeSearchValue(rawValue);
     const choices = selectedCustomFieldFilter.field_type === 'multiselect'
-      ? parseMultiSelectValues(String(rawValue ?? '')) : undefined;
+      ? parseMultiSelectValues(String(rawValue ?? ''), selectedCustomFieldFilter) : undefined;
     const hasValue = choices ? choices.length > 0 : !!normalizedValue;
     const normalizedFilterValue = normalizeSearchValue(customFieldFilterValue);
 
@@ -2903,7 +2903,7 @@ export function TestCases() {
                           const id = `field-${field.id}`;
                           const value = customFieldValues[field.id] ?? field.default_value ?? '';
                           const error = validationErrors[`custom_${field.id}`];
-                          const selectedOptions = field.field_type === 'multiselect' ? parseMultiSelectValues(value) : [];
+                          const selectedOptions = field.field_type === 'multiselect' ? parseMultiSelectValues(value, field) : [];
                           const options = [...new Set([...parseCustomFieldOptions(field.options), ...selectedOptions])];
                           return (
                             <div key={field.id} className="space-y-1.5">
