@@ -30,7 +30,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { ArrowLeft, Save, Trash2, Plus, AlertTriangle, RefreshCw, Loader2, Sparkles, ListChecks, Target, FileCode2, Split, ShieldAlert, Check, CopyPlus, ExternalLink, type LucideIcon } from 'lucide-react';
 import { ToastAction } from '@/components/ui/toast';
-import { aiManagerAPI, AIManagerStatus, testCasesAPI, testSuitesAPI, customFieldsAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
+import { aiManagerAPI, AIManagerStatus, getApiErrorMessage, testCasesAPI, testSuitesAPI, customFieldsAPI, enumsAPI, datasetsAPI, parseCustomFieldOptions, type TestDataset, type GlobalParameter } from '@/lib/api';
 import { useResolvedEntityId } from '@/hooks/useResolvedEntityId';
 import { useProjectPermissions } from '@/hooks/useProjectPermissions';
 import { loadProjectParameters } from '@/utils/parameters';
@@ -147,6 +147,7 @@ export function TestCaseEdit() {
   const [loadingAIStatus, setLoadingAIStatus] = useState(false);
   const [creatingDraftIndex, setCreatingDraftIndex] = useState<number | null>(null);
   const [creatingAllDrafts, setCreatingAllDrafts] = useState(false);
+  const creatingDrafts = creatingAllDrafts || creatingDraftIndex !== null;
   const [createdDraftInfo, setCreatedDraftInfo] = useState<Record<number, { id: number; project_seq?: number | null; title: string }>>({});
   const [draftTitleOverrides, setDraftTitleOverrides] = useState<Record<number, string>>({});
   // Suggest Steps: how to apply (replace vs append) and which steps are selected.
@@ -663,6 +664,7 @@ export function TestCaseEdit() {
   // current suite/section without disturbing the case being edited. New cases
   // inherit the source case's reference (traceability) and carry an origin tag.
   const createDraftAsTestCase = async (draft: any, index: number) => {
+    if (!canWrite) return null;
     if (!formData.test_suite_id) {
       toast({ variant: 'destructive', title: t('validationError'), description: t('testSuiteRequired') });
       return null;
@@ -671,9 +673,19 @@ export function TestCaseEdit() {
     setCreatingDraftIndex(index);
     try {
       const draftSteps = Array.isArray(draft.test_steps) ? normalizeAISteps(draft.test_steps) : [];
-      const title = (draftTitleOverrides[index] ?? draft.title ?? '').trim() || draft.title || 'Generated test case';
+      const title = (draftTitleOverrides[index] ?? draft.title ?? '').trim();
+      const stepError = draftSteps.length > 0 && getStepError(draftSteps);
+      if (!title || stepError) {
+        toast({
+          variant: 'destructive',
+          title: t('validationError'),
+          description: stepError ? t(stepError.key, { row: stepError.row }) : t('titleRequired'),
+        });
+        return null;
+      }
       const originTag = aiAssistantAction === 'add_negative_cases' ? 'negative' : aiAssistantAction === 'split_broad_case' ? 'split' : '';
-      const tags = [draft.tags, originTag].map((value) => (value || '').trim()).filter(Boolean).join(',');
+      const draftTags: string[] = Array.isArray(draft.tags) ? draft.tags : String(draft.tags ?? '').split(',');
+      const tags = [...new Set([...draftTags, originTag].map(value => value.trim()).filter(Boolean))];
       const created = await testCasesAPI.create({
         title,
         description: draft.description || '',
@@ -699,7 +711,7 @@ export function TestCaseEdit() {
       toast({
         variant: 'destructive',
         title: t('saveFailed'),
-        description: error.response?.data?.detail || t('aiAssistantFailed'),
+        description: getApiErrorMessage(error, t('failedToCreateTestCase')),
       });
       return null;
     } finally {
@@ -775,7 +787,7 @@ export function TestCaseEdit() {
       toast({
         variant: 'destructive',
         title: t('error'),
-        description: error.response?.data?.detail || t('aiAssistantFailed'),
+        description: getApiErrorMessage(error, t('aiAssistantFailed')),
       });
     } finally {
       setAiAssistantLoading(false);
@@ -1006,7 +1018,7 @@ export function TestCaseEdit() {
       toast({
         variant: 'destructive',
         title: t('saveFailed'),
-        description: t('failedToSaveTestCase'),
+        description: getApiErrorMessage(error, t('failedToSaveTestCase')),
       });
     } finally {
       if (caseUpdated) {
@@ -1053,7 +1065,7 @@ export function TestCaseEdit() {
     );
   }
 
-  const aiActionsDisabled = loadingAIStatus || aiStatus?.available === false || !canWrite || !currentProjectId;
+  const aiActionsDisabled = creatingDrafts || loadingAIStatus || aiStatus?.available === false || !canWrite || !currentProjectId;
 
   return (
     <div className="container mx-auto p-6" dir={isRTL ? 'rtl' : 'ltr'}>
@@ -1827,7 +1839,7 @@ export function TestCaseEdit() {
                     size="sm"
                     variant="outline"
                     onClick={createAllDrafts}
-                    disabled={creatingAllDrafts || aiAssistantResult.drafts.every((_: any, index: number) => !!createdDraftInfo[index])}
+                    disabled={creatingDrafts || aiAssistantResult.drafts.every((_: any, index: number) => !!createdDraftInfo[index])}
                   >
                     {creatingAllDrafts ? <Loader2 className={`h-4 w-4 animate-spin ${isRTL ? 'ml-2' : 'mr-2'}`} /> : <CopyPlus className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />}
                     {t('aiCreateAll')}
@@ -1844,7 +1856,7 @@ export function TestCaseEdit() {
                         <Input
                           value={draftTitleOverrides[index] ?? draft.title ?? ''}
                           onChange={(event) => setDraftTitleOverrides((prev) => ({ ...prev, [index]: event.target.value }))}
-                          disabled={created}
+                          disabled={created || creatingDrafts}
                           maxLength={255}
                           className="h-8 max-w-md flex-1 text-sm font-medium"
                         />
@@ -1857,7 +1869,7 @@ export function TestCaseEdit() {
                           type="button"
                           size="sm"
                           variant={created ? 'outline' : 'default'}
-                          disabled={created || creatingDraftIndex === index}
+                          disabled={created || creatingDrafts}
                           onClick={() => createDraftAsTestCase(draft, index)}
                         >
                           {creatingDraftIndex === index ? (
