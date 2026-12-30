@@ -440,6 +440,22 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
     });
   }, [allSectionIds]);
 
+  // Cases that a run started from the current view will include. Deliberately
+  // ignores search/status filters: selecting a section scopes the run to that
+  // section subtree, not to the rows that happen to pass the table filters.
+  const runScopedTestCases = useMemo(() => {
+    if (unresolvedSection) return EMPTY_CASES;
+    if (isUnsectionedSelected) {
+      return testCases.filter((tc) => !tc.section_id);
+    }
+    if (selectedSectionScope) {
+      return testCases.filter(
+        (tc) => tc.section_id !== undefined && selectedSectionScope.ids.has(tc.section_id),
+      );
+    }
+    return testCases;
+  }, [testCases, selectedSectionScope, isUnsectionedSelected, unresolvedSection]);
+
   const filteredTestCases = useMemo(() => {
     if (unresolvedSection) return EMPTY_CASES;
     let filtered = testCases;
@@ -599,17 +615,34 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
 
   const handleRunTestSuite = async () => {
     if (!canWrite || !testRunsEnabled || !testSuite || !numericProjectId || isCreatingRun) return;
-    if (testCases.length === 0) {
-      toast({ title: t('noData'), description: t('noTestCasesInSuite'), variant: 'destructive' });
+    if (selectedSectionId != null && !selectedSectionScope) {
+      toast({ title: t('error'), description: t('sectionUnavailable'), variant: 'destructive' });
+      return;
+    }
+    if (runScopedTestCases.length === 0) {
+      toast({
+        title: t('noData'),
+        description: selectedSectionScope || isUnsectionedSelected
+          ? t('noTestCasesInSelection')
+          : t('noTestCasesInSuite'),
+        variant: 'destructive',
+      });
       return;
     }
     setIsCreatingRun(true);
     try {
       const date = formatDate(new Date());
       const nameLength = 255 - Array.from(t('testRunName', { name: '', date })).length;
+      const runNameSource = selectedSectionScope
+        ? `${testSuite.name} - ${selectedSectionScope.node.name}`
+        : testSuite.name;
+      const scope: { section_id?: number; unsectioned?: boolean } = {};
+      if (selectedSectionScope) scope.section_id = selectedSectionScope.node.id;
+      else if (isUnsectionedSelected) scope.unsectioned = true;
       const newTestRun = await testSuitesAPI.createRun(testSuite.id, {
-        name: t('testRunName', { name: Array.from(testSuite.name).slice(0, nameLength).join('').trimEnd(), date }),
+        name: t('testRunName', { name: Array.from(runNameSource).slice(0, nameLength).join('').trimEnd(), date }),
         description: t('automatedTestRunDescription', { name: testSuite.name }),
+        ...scope,
       });
       if (isCurrentPage.current) {
         navigate(`/projects/${numericProjectId}/test-runs/${newTestRun.project_seq ?? newTestRun.id}`);
@@ -1032,12 +1065,20 @@ function ProjectSuiteDetail({ projectId, id }: { projectId?: string; id?: string
               className="w-full"
               variant="outline"
               onClick={handleRunTestSuite}
-              disabled={isCreatingRun || testCases.length === 0}
-              title={testCases.length === 0 ? t('noTestCasesInSuite') : undefined}
+              disabled={isCreatingRun || runScopedTestCases.length === 0}
+              title={runScopedTestCases.length === 0
+                ? t(selectedSectionScope || isUnsectionedSelected
+                  ? 'noTestCasesInSelection'
+                  : 'noTestCasesInSuite')
+                : undefined}
             >
               {isCreatingRun && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               <Play className={`h-4 w-4 ${isRTL ? 'ml-2' : 'mr-2'}`} />
-              {t('runTestSuite')}
+              {t(selectedSectionScope
+                ? 'runTestSuiteSection'
+                : isUnsectionedSelected
+                  ? 'runTestSuiteUnsectioned'
+                  : 'runTestSuite')}
             </Button>
             )}
             <Button className="w-full" variant="outline" onClick={handleExportTestSuite} disabled={isExporting}>

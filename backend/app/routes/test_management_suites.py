@@ -60,6 +60,39 @@ def _attach_suite_counts(db, suites):
         suite.section_count = section_counts.get(suite.id, 0)
 
 
+def _get_suite_run_test_cases(db, test_suite_id: int, run_data: schemas.TestSuiteRunCreate):
+    """Resolve the ordered cases in a suite, optionally scoped to a section subtree."""
+    query = db.query(models.TestCase).filter(
+        models.TestCase.test_suite_id == test_suite_id,
+        models.TestCase.is_deleted.is_not(True),
+    )
+    if run_data.section_id is not None:
+        section = db.query(models.TestCaseSection).filter(
+            models.TestCaseSection.id == run_data.section_id,
+            models.TestCaseSection.test_suite_id == test_suite_id,
+        ).first()
+        if section is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Selected section does not belong to the target test suite",
+            )
+        children_by_parent: dict[Optional[int], list[int]] = {}
+        for child_id, parent_id in db.query(
+            models.TestCaseSection.id, models.TestCaseSection.parent_section_id
+        ).filter(models.TestCaseSection.test_suite_id == test_suite_id):
+            children_by_parent.setdefault(parent_id, []).append(child_id)
+        section_ids = {section.id}
+        pending = [section.id]
+        while pending:
+            children = set(children_by_parent.get(pending.pop(), [])) - section_ids
+            section_ids.update(children)
+            pending.extend(children)
+        query = query.filter(models.TestCase.section_id.in_(section_ids))
+    elif run_data.unsectioned:
+        query = query.filter(models.TestCase.section_id.is_(None))
+    return query.order_by(models.TestCase.order_index, models.TestCase.id).all()
+
+
 def register_suite_routes(app):
     @app.post("/test-suites", response_model=schemas.TestSuite,
               dependencies=[Depends(require_project_feature("test_suites"))])
@@ -169,12 +202,15 @@ def register_suite_routes(app):
             raise HTTPException(status_code=403, detail="Not authorized to create a test run for this test suite")
 
         _validate_test_run_assignee(db, run_data.assigned_to, db_test_suite.project_id)
-        test_cases = db.query(models.TestCase).filter(
-            models.TestCase.test_suite_id == test_suite_id,
-            models.TestCase.is_deleted.is_not(True),
-        ).order_by(models.TestCase.order_index, models.TestCase.id).all()
+        test_cases = _get_suite_run_test_cases(db, test_suite_id, run_data)
         if not test_cases:
-            raise HTTPException(status_code=400, detail="Cannot create a test run for a suite with no test cases")
+            if run_data.section_id is not None:
+                detail = "Cannot create a test run for a section with no test cases"
+            elif run_data.unsectioned:
+                detail = "Cannot create a test run for a suite with no unsectioned test cases"
+            else:
+                detail = "Cannot create a test run for a suite with no test cases"
+            raise HTTPException(status_code=400, detail=detail)
 
         try:
             db_test_run = crud.create_test_suite_run(db, db_test_suite, test_cases, run_data)

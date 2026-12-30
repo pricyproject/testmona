@@ -797,6 +797,15 @@ class TestSuiteRunCreate(BaseModel):
     priority: Optional[str] = "medium"
     assigned_to: Optional[int] = Field(None, ge=1)
     estimated_duration: Optional[int] = Field(None, ge=0)
+    # Optional scope: a section (plus descendants) or fully unsectioned cases.
+    section_id: Optional[int] = Field(None, ge=1)
+    unsectioned: bool = False
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.section_id is not None and self.unsectioned:
+            raise ValueError("section_id and unsectioned cannot be combined")
+        return self
 
     @field_validator("name", mode="before")
     @classmethod
