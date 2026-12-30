@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -96,13 +96,19 @@ export function SearchableDefectSelect({
   // Closing by any path clears the search term (and any parent-owned server
   // filter) and returns focus to the trigger; previously the stale query
   // survived and kept the parent list invisibly filtered.
-  const closeDropdown = () => {
-    updateQuery('');
+  const closeDropdown = useCallback(() => {
+    setQuery('');
+    setActiveIndex(-1);
+    onSearchChange?.('');
     setIsOpen(false);
     triggerRef.current?.focus();
-  };
+  }, [onSearchChange]);
 
+  // Only listen while open: an unconditional listener focused the trigger on
+  // every mousedown anywhere on the page, scrolling it into view before mouseup
+  // and swallowing clicks on other controls.
   useEffect(() => {
+    if (!isOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         closeDropdown();
@@ -110,13 +116,13 @@ export function SearchableDefectSelect({
     };
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [onSearchChange]);
+  }, [isOpen, closeDropdown]);
 
   // If the parent disables the select while the dropdown is open, close it —
   // otherwise the option buttons stayed clickable.
   useEffect(() => {
     if (disabled && isOpen) closeDropdown();
-  }, [disabled, isOpen]);
+  }, [disabled, isOpen, closeDropdown]);
 
   const selectValue = (nextValue: string) => {
     if (disabled) return;

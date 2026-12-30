@@ -68,6 +68,7 @@ export function SearchableRequirementSelect({
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         setIsOpen(false);
@@ -76,7 +77,7 @@ export function SearchableRequirementSelect({
 
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, []);
+  }, [isOpen]);
 
   const selectValue = (nextValue: string) => {
     onChange(nextValue);
