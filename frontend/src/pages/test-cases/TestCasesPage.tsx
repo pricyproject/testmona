@@ -105,6 +105,7 @@ import { testCasesPageKeys, useProjectTestCases } from '@/hooks/queries/testCase
 import { CustomFieldDefinition, Requirement, SharedStep, TestCase } from '@/types';
 import { Section } from '@/types/testCases';
 import { getStepError } from '@/utils/testCaseSteps';
+import { invalidateSuiteProjectData } from '@/hooks/queries/testSuites';
 import { SortableTestCaseRow } from '@/components/TestCases/SortableTestCaseRow';
 import { TagChipInput } from '@/components/TestCases/TagChipInput';
 import { TestCaseSearchBar, SearchSuggestionGroup } from '@/components/TestCases/TestCaseSearchBar';
@@ -1727,7 +1728,7 @@ export function TestCases() {
       }
 
       // Refresh the test cases list and sections
-      await Promise.all([loadTestCases(), loadSections()]);
+      await Promise.all([invalidateSuiteProjectData(queryClient, currentProjectId), loadSections()]);
     } catch (error) {
       console.error('Error creating test case:', error);
       toast({

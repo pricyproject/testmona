@@ -2,10 +2,9 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { getStepError } from '@/utils/testCaseSteps';
-import { useTestSuites } from '@/hooks/queries/testSuites';
+import { invalidateSuiteProjectData, useTestSuites } from '@/hooks/queries/testSuites';
 import { useTestSuiteSections } from '@/hooks/queries/testSuiteDetail';
 import type { SectionTreeNode } from '@/components/SectionTree';
-import { testCasesPageKeys } from '@/hooks/queries/testCasesPage';
 import { testCaseRevisionKeys } from '@/hooks/queries/testCaseRevisions';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -692,7 +691,7 @@ export function TestCaseEdit() {
         test_steps: draftSteps.length > 0 ? draftSteps : undefined,
       });
       setCreatedDraftInfo((prev) => ({ ...prev, [index]: { id: created.id, project_seq: (created as any).project_seq ?? null, title } }));
-      if (currentProjectId) void queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(currentProjectId) });
+      if (currentProjectId) void invalidateSuiteProjectData(queryClient, currentProjectId);
       toast({ title: t('aiDraftCreated'), description: title });
       return { id: created.id, project_seq: (created as any).project_seq ?? null, title };
     } catch (error: any) {
@@ -1011,7 +1010,7 @@ export function TestCaseEdit() {
       });
     } finally {
       if (caseUpdated) {
-        if (currentProjectId) void queryClient.invalidateQueries({ queryKey: testCasesPageKeys.project(currentProjectId) });
+        if (currentProjectId) void invalidateSuiteProjectData(queryClient, currentProjectId);
         void queryClient.invalidateQueries({ queryKey: testCaseRevisionKeys.detail(numericId) });
       }
       setSaving(false);

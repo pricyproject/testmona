@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { isAxiosError } from 'axios';
+import { useQueryClient } from '@tanstack/react-query';
+import { invalidateSuiteProjectData } from '@/hooks/queries/testSuites';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -77,6 +79,7 @@ const formatStatusLabel = (status: string | null | undefined, unknownLabel = 'â€
 
 
 export function TestCaseDetail() {
+  const queryClient = useQueryClient();
   const { t, isRTL } = useTranslation();
   const { formatDateTime: fmtDateTime } = useDateFormat();
   const formatDateTime = (value?: string | null) =>
@@ -455,6 +458,7 @@ export function TestCaseDetail() {
     setIsDeleting(true);
     try {
       await testCasesAPI.delete(testCase.id);
+      if (effectiveProjectId) void invalidateSuiteProjectData(queryClient, Number(effectiveProjectId));
       setIsDeleteDialogOpen(false);
       toast({
         title: t('success'),
